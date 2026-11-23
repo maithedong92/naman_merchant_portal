@@ -1580,6 +1580,34 @@
         `;
     }
 
+    function formatHaravanAddress(order, fallbackText = 'Nhận tại cửa hàng / Chưa có địa chỉ') {
+        const fields = ['company', 'address1', 'address2', 'ward', 'district', 'city', 'province'];
+        const candidates = [
+            order && order.shipping_address,
+            order && order.billing_address,
+            order && order.customer && order.customer.default_address,
+        ];
+        const addr = candidates.find(a => a && typeof a === 'object' && fields.some(f => a[f] != null && String(a[f]).trim() !== ''));
+        if (!addr) return fallbackText;
+
+        const parts = [];
+        const seenTokens = new Set();
+        fields.forEach(f => {
+            const raw = addr[f];
+            if (raw == null) return;
+            const val = String(raw).replace(/\s+/g, ' ').trim();
+            if (!val) return;
+            const norm = val.toLowerCase();
+            if (seenTokens.has(norm)) return;
+            parts.push(val);
+            val.split(',').forEach(seg => {
+                const t = seg.trim().toLowerCase();
+                if (t) seenTokens.add(t);
+            });
+        });
+        return parts.length > 0 ? parts.join(', ') : fallbackText;
+    }
+
     // Render Haravan Orders Spreadsheet Table (Omnichannel Orders - Option 3 Apple Retail)
     function renderHaravanOrdersTable(orders) {
         currentOrdersCache = orders;
@@ -1613,9 +1641,7 @@
                 ? `${o.customer.first_name || ''} ${o.customer.last_name || ''}`.trim()
                 : (o.billing_address ? o.billing_address.name : 'Khách Vãng Lai');
             const custPhone = (o.shipping_address && o.shipping_address.phone) || (o.customer && o.customer.phone) || '--';
-            const deliveryAddr = o.shipping_address 
-                ? `${o.shipping_address.address1 || ''}${o.shipping_address.city ? ', ' + o.shipping_address.city : ''}`
-                : 'Nhận tại quầy / Chưa có địa chỉ';
+            const deliveryAddr = formatHaravanAddress(o, 'Nhận tại quầy / Chưa có địa chỉ');
 
             let noteHtml = '';
             if (o.note) {
@@ -1988,9 +2014,7 @@
                 ? `${o.customer.first_name || ''} ${o.customer.last_name || ''}`.trim()
                 : (o.billing_address ? o.billing_address.name : 'Khách Vãng Lai');
             const custPhone = (o.shipping_address && o.shipping_address.phone) || (o.customer && o.customer.phone) || '--';
-            const deliveryAddr = o.shipping_address 
-                ? `${o.shipping_address.address1 || ''}${o.shipping_address.city ? ', ' + o.shipping_address.city : ''}`
-                : 'Nhận tại cửa hàng / Chưa có địa chỉ';
+            const deliveryAddr = formatHaravanAddress(o, 'Nhận tại cửa hàng / Chưa có địa chỉ');
 
             // Items list preview
             let itemsHtml = '';
@@ -2851,9 +2875,7 @@
             ? `${order.customer.first_name || ''} ${order.customer.last_name || ''}`.trim()
             : (order.billing_address ? order.billing_address.name : 'Khách Vãng Lai');
         const custPhone = (order.shipping_address && order.shipping_address.phone) || (order.customer && order.customer.phone) || '--';
-        const deliveryAddr = order.shipping_address 
-            ? `${order.shipping_address.address1 || ''}${order.shipping_address.city ? ', ' + order.shipping_address.city : ''}`
-            : 'Nhận tại cửa hàng / Chưa có địa chỉ';
+        const deliveryAddr = formatHaravanAddress(order, 'Nhận tại cửa hàng / Chưa có địa chỉ');
 
         const subtotal = order.total_line_items_price || order.subtotal_price || order.total_price;
         const discount = order.total_discounts || 0;
@@ -3678,7 +3700,7 @@
                 ? `${o.customer.first_name || ''} ${o.customer.last_name || ''}`.trim()
                 : (o.billing_address ? o.billing_address.name : 'Khách Vãng Lai');
             const custPhone = (o.shipping_address && o.shipping_address.phone) || (o.customer && o.customer.phone) || '--';
-            const addr = o.shipping_address ? (o.shipping_address.address1 + (o.shipping_address.city ? ', ' + o.shipping_address.city : '')) : 'Nhận tại quầy';
+            const addr = formatHaravanAddress(o, 'Nhận tại quầy');
 
             summary.innerHTML = `
                 <div><span class="text-[#787774]">Khách hàng:</span> <strong class="text-[#37352F]">${escapeHtml(custName)}</strong></div>

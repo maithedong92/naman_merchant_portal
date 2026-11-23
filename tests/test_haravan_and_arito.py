@@ -465,4 +465,92 @@ async def test_haravan_sync_once_skips_unchanged_orders():
         assert mock_upsert.call_count == 2
 
 
+def test_haravan_full_address_helper_renders_ward_district_province():
+    """Verify formatHaravanAddress in orders.html renders full Vietnam address hierarchy without prefix collision or duplication."""
+    import json
+    import pathlib
+    import re
+    import subprocess
+
+    html = (pathlib.Path(__file__).resolve().parent.parent / "app" / "templates" / "orders.html").read_text(encoding="utf-8")
+
+    # Ensure legacy address1+city snippet is completely replaced
+    assert "shipping_address.address1" not in html
+    assert html.count("formatHaravanAddress(") >= 5  # definition + 4 Haravan call sites
+
+    # Extract JS function cleanly
+    m = re.search(r"function formatHaravanAddress\([^)]*\)\s*\{", html)
+    assert m, "formatHaravanAddress helper not found in orders.html"
+    brace_start = html.find("{", m.start())
+    depth = 0
+    fn_end = -1
+    for i in range(brace_start, len(html)):
+        if html[i] == "{":
+            depth += 1
+        elif html[i] == "}":
+            depth -= 1
+            if depth == 0:
+                fn_end = i + 1
+                break
+    assert fn_end > brace_start
+    fn_src = html[m.start():fn_end]
+
+    script = f"""
+{fn_src}
+const cases = {{
+  na245663: formatHaravanAddress({{
+    shipping_address: {{
+      address1: "14 Bà Huyện Thanh Quan, Phường Xuân Hòa",
+      address2: null,
+      city: null,
+      ward: "Phường 06",
+      district: "Quận 3",
+      province: "Hồ Chí Minh"
+    }}
+  }}),
+  dedup_exact: formatHaravanAddress({{
+    shipping_address: {{
+      company: "Công ty Nam An",
+      address1: "123 Lê Lợi, Quận 1",
+      address2: "Tầng 3",
+      ward: "Phường Bến Nghé",
+      district: "Quận 1",
+      city: "Hồ Chí Minh",
+      province: "Hồ Chí Minh"
+    }}
+  }}),
+  no_prefix_collision: formatHaravanAddress({{
+    shipping_address: {{
+      address1: "100 Đường ABC, Phường 10",
+      ward: "Phường 1",
+      district: "Quận 3",
+      province: "Hồ Chí Minh"
+    }}
+  }}),
+  fallback_default_addr: formatHaravanAddress({{
+    shipping_address: {{}},
+    billing_address: null,
+    customer: {{
+      default_address: {{
+        address1: "90/12/2 Lữ Gia",
+        ward: "Phường 9",
+        district: "Thành phố Đà Lạt",
+        province: "Lâm Đồng"
+      }}
+    }}
+  }}),
+  fallback_empty: formatHaravanAddress({{ shipping_address: null }}, "Nhận tại quầy")
+}};
+console.log(JSON.stringify(cases));
+"""
+    proc = subprocess.run(["node", "-e", script], capture_output=True, text=True, check=True, timeout=15)
+    out = json.loads(proc.stdout.strip())
+    assert out["na245663"] == "14 Bà Huyện Thanh Quan, Phường Xuân Hòa, Phường 06, Quận 3, Hồ Chí Minh"
+    assert out["dedup_exact"] == "Công ty Nam An, 123 Lê Lợi, Quận 1, Tầng 3, Phường Bến Nghé, Hồ Chí Minh"
+    assert out["no_prefix_collision"] == "100 Đường ABC, Phường 10, Phường 1, Quận 3, Hồ Chí Minh"
+    assert out["fallback_default_addr"] == "90/12/2 Lữ Gia, Phường 9, Thành phố Đà Lạt, Lâm Đồng"
+    assert out["fallback_empty"] == "Nhận tại quầy"
+
+
+
 
