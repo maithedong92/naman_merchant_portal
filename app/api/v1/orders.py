@@ -61,6 +61,8 @@ async def get_order_summary(
         from sqlalchemy import select
         res = await db.execute(select(Store.id).where(Store.code == store_code))
         effective_store_id = res.scalar_one_or_none()
+        if not effective_store_id:
+            return APIResponse.ok(data=OrderSummaryResponse())
 
     if channel_code:
         summary = await OrderService.get_order_summary(effective_store_id, db, channel_code=channel_code)

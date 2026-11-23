@@ -409,21 +409,26 @@ class ShopeeMartChannelAdapter(BaseChannelAdapter):
         auto_confirm = await channel_service.is_feature_enabled(self.channel_code, "auto_confirm_enabled", db)
 
         # Standard Shopee status mapping
-        raw_status = data.get("status") or data.get("order_status") or "READY_TO_SHIP"
+        raw_status = str(data.get("status") or data.get("order_status") or "READY_TO_SHIP").strip().upper()
         status_map = {
             "UNPAID": UnifiedOrderStatus.PENDING,
             "READY_TO_SHIP": UnifiedOrderStatus.ACCEPTED,
+            "RETRY_SHIP": UnifiedOrderStatus.ACCEPTED,
             "PROCESSED": UnifiedOrderStatus.PREPARING,
             "SHIPPED": UnifiedOrderStatus.PICKED_UP,
+            "TO_CONFIRM_RECEIVE": UnifiedOrderStatus.PICKED_UP,
+            "TO_RETURN": UnifiedOrderStatus.DELIVERED,
             "COMPLETED": UnifiedOrderStatus.DELIVERED,
             "CANCELLED": UnifiedOrderStatus.CANCELLED,
             "IN_CANCEL": UnifiedOrderStatus.CANCELLED,
         }
-        # Terminal or explicit states take priority over auto_confirm
+        # Terminal and post-acceptance progression states take priority over auto_confirm
         if raw_status in ("CANCELLED", "IN_CANCEL"):
             order_status = UnifiedOrderStatus.CANCELLED
-        elif raw_status in ("COMPLETED", "SHIPPED", "PROCESSED"):
-            order_status = status_map.get(raw_status, UnifiedOrderStatus.ACCEPTED)
+        elif raw_status in ("COMPLETED", "TO_RETURN", "SHIPPED", "TO_CONFIRM_RECEIVE", "PROCESSED"):
+            order_status = status_map[raw_status]
+        elif raw_status == "UNPAID":
+            order_status = UnifiedOrderStatus.PENDING
         elif auto_confirm:
             order_status = UnifiedOrderStatus.ACCEPTED
         else:

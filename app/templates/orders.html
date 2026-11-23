@@ -156,9 +156,9 @@
                 <span class="text-xs font-bold uppercase tracking-wider text-slate-500">5. Doanh Thu Ngày</span>
                 <span class="w-2 h-2 rounded-full bg-emerald-600"></span>
             </div>
-            <div class="mt-2 flex items-baseline justify-between">
-                <span id="kpi-revenue-today" class="text-xl font-black font-mono text-emerald-700">0 ₫</span>
-                <span id="kpi-delivered-count" class="text-[11px] font-bold text-slate-500">0 đơn</span>
+            <div class="mt-2 flex items-baseline justify-between gap-1.5">
+                <span id="kpi-revenue-today" class="text-lg font-black font-mono text-emerald-700 whitespace-nowrap">0 ₫</span>
+                <span id="kpi-delivered-count" class="text-[11px] font-bold text-slate-500 whitespace-nowrap shrink-0">0 đơn</span>
             </div>
         </button>
 
@@ -832,6 +832,8 @@
     let knownHaravanIds = new Set();
     let _haravanInitialLoadDone = false;
     let _isLoadingFeed = false;
+    let _feedRequestSeq = 0;
+    let _feedAbortController = null;
     let _lastFeedLoadTime = 0;
     let _searchDebounceTimer = null;
     let currentCancellingOrderId = null;
@@ -844,6 +846,19 @@
         const u = (typeof TokenManager !== 'undefined' ? TokenManager.getUser() : null) || window.currentUser || {};
         return u.role === 'READ_ONLY' && !u.is_superuser;
     };
+
+    function isShopeeMartChannel(code) {
+        const c = String(code || '').toUpperCase();
+        return c === 'SHOPEEMART' || c === 'SHOPEE_MART' || c === 'SHOPEE_FRESH';
+    }
+
+    function getEffectiveHaravanStatus(order) {
+        const raw = (order && order.internal && order.internal.order_processing_status) || 'Đơn hàng mới';
+        if (raw !== 'Hoàn thành' && String((order && order.cancelled_status) || '').toLowerCase() === 'cancelled') {
+            return 'Đã hủy';
+        }
+        return raw;
+    }
 
     function onSearchInput() {
         if (_searchDebounceTimer) clearTimeout(_searchDebounceTimer);
@@ -1012,6 +1027,7 @@
                 <option value="INCOMPLETE">Chưa hoàn thành (Đang xử lý)</option>
                 <option value="">Tất cả trạng thái</option>
                 <option value="PENDING">Chờ duyệt (PENDING)</option>
+                <option value="ACCEPTED,PREPARING">Đang soạn hàng (ACCEPTED + PREPARING)</option>
                 <option value="ACCEPTED">Đã nhận (ACCEPTED)</option>
                 <option value="PREPARING">Đang soạn hàng (PREPARING)</option>
                 <option value="READY">Sẵn sàng (READY)</option>
@@ -1026,7 +1042,8 @@
     // Check Haravan unassigned count for notification badge
     async function checkHaravanUnassignedCount() {
         try {
-            const res = await authFetch('/api/v1/haravan/orders?unassigned_only=true&page=1&page_size=1');
+            const storeParam = currentFilter.store_code ? `&store_code=${encodeURIComponent(currentFilter.store_code)}` : '';
+            const res = await authFetch(`/api/v1/haravan/orders?unassigned_only=true&page=1&page_size=1${storeParam}`);
             if (res.ok) {
                 const json = await res.json();
                 const total = (json.data && json.data.total) || 0;
@@ -1153,7 +1170,7 @@
             if (stage === 'URGENT') {
                 currentFilter.status = 'PENDING';
             } else if (stage === 'PREPARING') {
-                currentFilter.status = 'PREPARING';
+                currentFilter.status = 'ACCEPTED,PREPARING';
             } else if (stage === 'READY') {
                 currentFilter.status = 'READY';
             } else if (stage === 'DELIVERING') {
@@ -1244,8 +1261,16 @@
         `;
     }
 
-    async function loadOrdersFeed(isManual = false) {
-        if (_isLoadingFeed && !isManual) return;
+    async function loadOrdersFeed(isManual = false, isAutoRefresh = false) {
+        if (isAutoRefresh && _isLoadingFeed) return;
+        if (!isAutoRefresh && _feedAbortController) {
+            try { _feedAbortController.abort(); } catch (_) {}
+        }
+        const reqSeq = ++_feedRequestSeq;
+        const controller = new AbortController();
+        _feedAbortController = controller;
+        const signal = controller.signal;
+
         _isLoadingFeed = true;
         _lastFeedLoadTime = Date.now();
 
@@ -1275,12 +1300,14 @@
                 const summaryQuery = summaryParams.toString() ? `?${summaryParams.toString()}` : '';
 
                 const [res, summaryRes] = await Promise.all([
-                    authFetch(`/api/v1/haravan/orders?${params.toString()}`),
-                    authFetch(`/api/v1/haravan/summary${summaryQuery}`)
+                    authFetch(`/api/v1/haravan/orders?${params.toString()}`, { signal }),
+                    authFetch(`/api/v1/haravan/summary${summaryQuery}`, { signal })
                 ]);
+                if (reqSeq !== _feedRequestSeq) return;
 
                 if (res.ok) {
                     const json = await res.json();
+                    if (reqSeq !== _feedRequestSeq) return;
                     if (json.success && json.data) {
                         const items = json.data.items || [];
                         renderHaravanOrders(items);
@@ -1294,6 +1321,7 @@
                     }
                 } else {
                     const errJson = await res.json().catch(() => ({}));
+                    if (reqSeq !== _feedRequestSeq) return;
                     const errMsg = errJson.detail || errJson.message || `Lỗi máy chủ khi tải đơn Haravan (HTTP ${res.status})`;
                     renderOrdersFeedError(errMsg);
                     if (isManual) showToast(errMsg, 'error');
@@ -1301,6 +1329,7 @@
 
                 if (summaryRes.ok) {
                     const summaryJson = await summaryRes.json();
+                    if (reqSeq !== _feedRequestSeq) return;
                     if (summaryJson.success && summaryJson.data) {
                         renderHaravanSummary(summaryJson.data);
                     }
@@ -1321,12 +1350,14 @@
                 const summaryQuery = summaryParams.toString() ? `?${summaryParams.toString()}` : '';
 
                 const [ordersRes, summaryRes] = await Promise.all([
-                    authFetch(`/api/v1/orders?${params.toString()}`),
-                    authFetch(`/api/v1/orders/summary${summaryQuery}`)
+                    authFetch(`/api/v1/orders?${params.toString()}`, { signal }),
+                    authFetch(`/api/v1/orders/summary${summaryQuery}`, { signal })
                 ]);
+                if (reqSeq !== _feedRequestSeq) return;
 
                 if (ordersRes.ok) {
                     const ordersJson = await ordersRes.json();
+                    if (reqSeq !== _feedRequestSeq) return;
                     if (ordersJson.success && ordersJson.data) {
                         renderOrders(ordersJson.data.items || []);
                         renderPagination(ordersJson.data.meta);
@@ -1334,6 +1365,7 @@
                     }
                 } else {
                     const errJson = await ordersRes.json().catch(() => ({}));
+                    if (reqSeq !== _feedRequestSeq) return;
                     const errMsg = errJson.detail || errJson.message || `Lỗi máy chủ khi tải đơn sàn (HTTP ${ordersRes.status})`;
                     renderOrdersFeedError(errMsg);
                     if (isManual) showToast(errMsg, 'error');
@@ -1341,19 +1373,27 @@
 
                 if (summaryRes.ok) {
                     const summaryJson = await summaryRes.json();
+                    if (reqSeq !== _feedRequestSeq) return;
                     if (summaryJson.success && summaryJson.data) {
                         renderSummary(summaryJson.data);
                     }
                 }
             }
         } catch(e) {
+            if (e && e.name === 'AbortError') return;
+            if (reqSeq !== _feedRequestSeq) return;
             console.error("Lỗi khi tải đơn hàng:", e);
             renderOrdersFeedError('Lỗi kết nối mạng khi tải danh sách đơn hàng.');
             if (isManual) showToast('Lỗi kết nối mạng khi tải đơn hàng.', 'error');
         } finally {
-            _isLoadingFeed = false;
-            if (spinner && isManual) {
-                setTimeout(() => spinner.classList.remove('animate-spin'), 400);
+            if (reqSeq === _feedRequestSeq) {
+                _isLoadingFeed = false;
+                if (_feedAbortController === controller) {
+                    _feedAbortController = null;
+                }
+                if (spinner && isManual) {
+                    setTimeout(() => spinner.classList.remove('animate-spin'), 400);
+                }
             }
         }
     }
@@ -1515,7 +1555,7 @@
                         </button>
                     ` : ''}
 
-                    ${o.channel_code === 'SHOPEEMART' ? `
+                    ${isShopeeMartChannel(o.channel_code) ? `
                         <button data-sn="${safeAwbSn}" onclick="openShopeeAwbModal(this.dataset.sn)" class="px-2 py-0.5 rounded-md bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 text-[11px] font-bold transition-all whitespace-nowrap" title="In Vận Đơn AWB Shopee">
                             AWB
                         </button>
@@ -1610,13 +1650,22 @@
             if (raw == null) return;
             const val = String(raw).replace(/\s+/g, ' ').trim();
             if (!val) return;
-            const norm = val.toLowerCase();
-            if (seenTokens.has(norm)) return;
-            parts.push(val);
+            const novelSegs = [];
             val.split(',').forEach(seg => {
-                const t = seg.trim().toLowerCase();
-                if (t) seenTokens.add(t);
+                const s = seg.trim();
+                const normSeg = s.toLowerCase();
+                if (!s || seenTokens.has(normSeg)) return;
+                if (['ward', 'district', 'city', 'province'].includes(f) && parts.some(p => p.toLowerCase().endsWith(' ' + normSeg))) {
+                    seenTokens.add(normSeg);
+                    return;
+                }
+                novelSegs.push(s);
+                seenTokens.add(normSeg);
             });
+            if (novelSegs.length > 0) {
+                parts.push(novelSegs.join(', '));
+                seenTokens.add(val.toLowerCase());
+            }
         });
         return parts.length > 0 ? parts.join(', ') : fallbackText;
     }
@@ -1628,11 +1677,12 @@
         const readOnlyUser = isReadOnly();
         const isSuperAdmin = currentUser.role === 'SUPER_ADMIN' || currentUser.is_superuser;
         const canDispatch = !readOnlyUser && (isSuperAdmin || currentUser.role === 'CS' || (!currentUser.store_code && currentUser.role === 'STORE_MANAGER'));
+        const canFulfillOrder = !readOnlyUser && currentUser.role !== 'CS';
 
         let rowsHtml = '';
         orders.forEach(o => {
             const internal = o.internal || {};
-            const procStatus = internal.order_processing_status || 'Đơn hàng mới';
+            const procStatus = getEffectiveHaravanStatus(o);
             const assignedStore = internal.assigned_store;
             const isUnassigned = !assignedStore;
 
@@ -1706,7 +1756,7 @@
                         </button>
                     ` : ''}
 
-                    ${!readOnlyUser && !isUnassigned && procStatus === 'Đã phân tuyến' ? `
+                    ${canFulfillOrder && !isUnassigned && procStatus === 'Đã phân tuyến' ? `
                         <button data-id="${safeHrvId}" onclick="executeHaravanPack(this.dataset.id)" class="px-2.5 py-1 rounded-lg bg-emerald-700 hover:bg-emerald-600 text-white font-bold text-xs shadow-xs transition-all hover:scale-105 active:scale-95 whitespace-nowrap">
                             Đóng Gói
                         </button>
@@ -1718,7 +1768,7 @@
                         </button>
                     ` : ''}
 
-                    ${!readOnlyUser && !isUnassigned && procStatus === 'Đã gửi vận đơn' ? `
+                    ${canFulfillOrder && !isUnassigned && (procStatus === 'Đã gửi vận đơn' || procStatus === 'Đã đóng gói') ? `
                         <button data-id="${safeHrvId}" data-code="${safeHrvNum}" data-total="${Number(totalAmount || 0)}" onclick="openHaravanCompleteModal(this.dataset.id, this.dataset.code, Number(this.dataset.total))" class="px-2.5 py-1 rounded-lg bg-slate-900 hover:bg-slate-800 text-white font-bold text-xs shadow-xs transition-all hover:scale-105 active:scale-95 whitespace-nowrap">
                             Hoàn Tất
                         </button>
@@ -1727,9 +1777,9 @@
             `;
 
             rowsHtml += `
-                <tr data-id="${safeHrvId}" onclick="handleOrderRowClick(event, this.dataset.id)" class="transition-colors cursor-pointer ${isUnassigned ? 'bg-amber-50/40 hover:bg-amber-50/70 border-l-4 border-l-amber-500' : 'hover:bg-slate-50/90'}" title="Bấm vào dòng để xem chi tiết đơn hàng">
+                <tr data-id="${safeHrvId}" onclick="handleOrderRowClick(event, this.dataset.id)" class="transition-colors cursor-pointer ${isUnassigned && procStatus !== 'Hoàn thành' && procStatus !== 'Đã hủy' ? 'bg-amber-50/40 hover:bg-amber-50/70 border-l-4 border-l-amber-500' : 'hover:bg-slate-50/90'}" title="Bấm vào dòng để xem chi tiết đơn hàng">
                     <td class="py-2.5 px-3 whitespace-nowrap">
-                        <div class="cursor-pointer group/code" data-id="${safeHrvId}" onclick="openDetailsModal(this.dataset.id)" title="Bấm để xem chi tiết đơn hàng">
+                        <div class="cursor-pointer group/code" data-id="${safeHrvId}" onclick="event.stopPropagation(); openDetailsModal(this.dataset.id)" title="Bấm để xem chi tiết đơn hàng">
                             <div class="flex items-center gap-1.5">
                                 <span class="font-mono font-bold text-slate-900 text-xs sm:text-sm group-hover/code:text-emerald-700 group-hover/code:underline flex items-center gap-1">
                                     ${escapeHtml(o.order_number || ('#' + o.id))}
@@ -1926,7 +1976,7 @@
                     <!-- Bottom Row: Action Buttons -->
                     <div class="pt-3.5 border-t border-slate-100 flex flex-wrap items-center justify-between gap-2.5">
                         <div class="flex items-center space-x-2">
-                            ${o.channel_code === 'SHOPEEMART' ? `
+                            ${isShopeeMartChannel(o.channel_code) ? `
                                 <button data-sn="${escapeHtml(o.channel_order_id || o.display_order_id)}" onclick="openShopeeAwbModal(this.dataset.sn)" class="px-3 py-1.5 rounded-xl bg-pink-50 hover:bg-pink-100 text-xs font-bold text-pink-700 border border-pink-200 transition-all flex items-center space-x-1">
                                     <span>Vận Đơn AWB</span>
                                 </button>
@@ -2002,11 +2052,12 @@
         const readOnlyUser = isReadOnly();
         const isSuperAdmin = currentUser.role === 'SUPER_ADMIN' || currentUser.is_superuser;
         const canDispatch = !readOnlyUser && (isSuperAdmin || currentUser.role === 'CS' || (!currentUser.store_code && currentUser.role === 'STORE_MANAGER'));
+        const canFulfillOrder = !readOnlyUser && currentUser.role !== 'CS';
 
         let html = '';
         orders.forEach(o => {
             const internal = o.internal || {};
-            const procStatus = internal.order_processing_status || 'Đơn hàng mới';
+            const procStatus = getEffectiveHaravanStatus(o);
             const assignedStore = internal.assigned_store;
             const isUnassigned = !assignedStore;
 
@@ -2182,7 +2233,7 @@
                                 </button>
                             ` : ''}
 
-                            ${!readOnlyUser && procStatus === 'Đã phân tuyến' ? `
+                            ${canFulfillOrder && !isUnassigned && procStatus === 'Đã phân tuyến' ? `
                                 <button data-id="${escapeHtml(o.id)}" onclick="executeHaravanPack(this.dataset.id)" class="px-4 py-2 rounded-xl bg-emerald-700 hover:bg-emerald-600 text-white text-xs font-bold transition-all shadow-sm hover:scale-105 active:scale-95 flex items-center space-x-1">
                                     <span>Đã Đóng Gói Xong</span>
                                 </button>
@@ -2194,7 +2245,7 @@
                                 </button>
                             ` : ''}
 
-                            ${!readOnlyUser && (procStatus === 'Đã gửi vận đơn' || procStatus === 'Đã đóng gói') ? `
+                            ${canFulfillOrder && !isUnassigned && (procStatus === 'Đã gửi vận đơn' || procStatus === 'Đã đóng gói') ? `
                                 <button data-id="${escapeHtml(o.id)}" data-code="${escapeHtml(o.order_number || o.id)}" data-total="${Number(totalAmount || 0)}" onclick="openHaravanCompleteModal(this.dataset.id, this.dataset.code, Number(this.dataset.total))" class="px-4 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold transition-all shadow-sm hover:scale-105 active:scale-95 flex items-center space-x-1">
                                     <span>Hoàn Tất Đơn</span>
                                 </button>
@@ -2252,6 +2303,7 @@
         currentFilter.status = '';
         updateStatusDropdown(currentFilter.is_haravan);
         updateChannelPillsActive(channelCode);
+        updatePipelineTabsUI('ALL');
         loadOrdersFeed();
     }
 
@@ -2261,8 +2313,14 @@
         currentFilter.channel_code = 'HARAVAN';
         currentFilter.page = 1;
         currentFilter.status = '';
+        const storeSelect = document.getElementById('filter-store-code');
+        if (storeSelect && !storeSelect.disabled) {
+            currentFilter.store_code = '';
+            storeSelect.value = '';
+        }
         updateStatusDropdown(true);
         updateChannelPillsActive('HARAVAN_UNASSIGNED');
+        updatePipelineTabsUI('URGENT');
         loadOrdersFeed();
     }
 
@@ -2274,6 +2332,7 @@
         currentFilter.page = 1;
         updateStatusDropdown(true);
         updateChannelPillsActive('INCOMPLETE');
+        updatePipelineTabsUI('');
         loadOrdersFeed();
     }
 
@@ -2320,12 +2379,33 @@
         }
         currentFilter.status = document.getElementById('filter-status').value;
         currentFilter.search = document.getElementById('search-input').value.trim();
-        // If user changed status dropdown directly
-        if (currentFilter.status === 'Chưa hoàn thành') {
-            updateChannelPillsActive('INCOMPLETE');
-            currentFilter.unassigned_only = false;
-        } else if (currentFilter.status && currentFilter.status !== 'Đơn hàng mới') {
-            currentFilter.unassigned_only = false;
+        currentFilter.unassigned_only = false;
+
+        if (currentFilter.is_haravan) {
+            if (currentFilter.status === 'Chưa hoàn thành') {
+                updateChannelPillsActive('INCOMPLETE');
+                updatePipelineTabsUI('');
+            } else {
+                updateChannelPillsActive('HARAVAN');
+                const hStageMap = {
+                    'Đã phân tuyến': 'PREPARING',
+                    'Đã đóng gói': 'READY',
+                    'Đã gửi vận đơn': 'DELIVERING',
+                    'Hoàn thành': 'COMPLETED',
+                    '': 'ALL'
+                };
+                updatePipelineTabsUI(hStageMap[currentFilter.status] || '');
+            }
+        } else {
+            const pStageMap = {
+                'PENDING': 'URGENT',
+                'ACCEPTED,PREPARING': 'PREPARING',
+                'READY': 'READY',
+                'PICKED_UP': 'DELIVERING',
+                'DELIVERED': 'COMPLETED',
+                '': 'ALL'
+            };
+            updatePipelineTabsUI(pStageMap[currentFilter.status] || '');
         }
         currentFilter.page = 1;
         loadOrdersFeed();
@@ -2495,6 +2575,7 @@
     window.handleDetailsBackdropClick = handleDetailsBackdropClick;
 
     function closeDetailsModal() {
+        currentDetailOrder = null;
         const modal = document.getElementById('order-details-modal');
         if (modal) {
             modal.classList.add('hidden');
@@ -2839,7 +2920,7 @@
     // Render Haravan Order Detail Dialog (Follow 100% PMDONHANG)
     function renderHaravanDetailModal(order, isLoadingLiveStock = false) {
         const internal = order.internal || {};
-        const procStatus = internal.order_processing_status || 'Đơn hàng mới';
+        const procStatus = getEffectiveHaravanStatus(order);
         const assignedStore = internal.assigned_store;
         const isUnassigned = !assignedStore;
 
@@ -3554,7 +3635,7 @@
         // FOOTER ACTIONS
         let footerHtml = `
             <div class="flex flex-wrap items-center gap-2">
-                ${order.channel_code === 'SHOPEEMART' ? `
+                ${isShopeeMartChannel(order.channel_code) ? `
                     <button data-sn="${safeSn}" onclick="openShopeeAwbModal(this.dataset.sn)" class="px-3 py-1.5 rounded-lg bg-pink-50 hover:bg-pink-100 text-[12px] font-semibold text-pink-800 border border-pink-200 transition-colors flex items-center space-x-1">
                         <span>📄</span>
                         <span>Vận Đơn AWB</span></button>
@@ -3966,8 +4047,12 @@
         document.getElementById('ship-input-tracking').value = internal.tracking_code || '';
         const carrierSelect = document.getElementById('ship-select-carrier');
         const savedCarrier = internal.shipping_carrier || internal.carrier || '';
-        if (carrierSelect && savedCarrier && Array.from(carrierSelect.options).some(opt => opt.value === savedCarrier)) {
-            carrierSelect.value = savedCarrier;
+        if (carrierSelect) {
+            if (savedCarrier && Array.from(carrierSelect.options).some(opt => opt.value === savedCarrier)) {
+                carrierSelect.value = savedCarrier;
+            } else {
+                carrierSelect.value = 'Nam An Market';
+            }
         }
         document.getElementById('ship-input-note').value = '';
         const fileInput = document.getElementById('ship-input-file');
@@ -3977,7 +4062,7 @@
         if (existingInfoEl) {
             if (internal.tracking_file) {
                 const rawUrl = String(internal.tracking_file || '').trim();
-                const safeHref = (/^https?:\/\//i.test(rawUrl) || rawUrl.startsWith('/')) ? escapeHtml(rawUrl) : '';
+                const safeHref = (/^https?:\/\//i.test(rawUrl) || (rawUrl.startsWith('/') && !rawUrl.startsWith('//'))) ? escapeHtml(rawUrl) : '';
                 const safeName = escapeHtml(internal.tracking_file_name || 'File vận đơn hiện tại');
                 existingInfoEl.innerHTML = safeHref
                     ? `Đã có file đính kèm: <a href="${safeHref}" target="_blank" rel="noopener noreferrer" class="font-bold underline text-emerald-900 hover:text-emerald-700">${safeName}</a> (chọn file mới để thay thế)`
@@ -4058,7 +4143,7 @@
                     currentDetailOrder = json.data;
                     renderHaravanDetailModal(json.data);
                 }
-                loadOrdersFeed();
+                loadOrdersFeed(true);
             } else {
                 showToast(`Lỗi: ${json.message || 'Không thể lưu vận đơn'}`, 'error');
             }
@@ -4195,10 +4280,18 @@
     function renderQrCodeSvg(text) {
         const payload = String(text || '').trim();
         if (!payload || typeof window.qrcode !== 'function') return '';
-        const qr = window.qrcode(0, 'M');
-        qr.addData(payload);
-        qr.make();
-        return qr.createSvgTag({ cellSize: 4, margin: 2, scalable: true });
+        try {
+            if (window.qrcode.stringToBytesFuncs && window.qrcode.stringToBytesFuncs['UTF-8']) {
+                window.qrcode.stringToBytes = window.qrcode.stringToBytesFuncs['UTF-8'];
+            }
+            const qr = window.qrcode(0, 'M');
+            qr.addData(payload);
+            qr.make();
+            return qr.createSvgTag({ cellSize: 4, margin: 2, scalable: true });
+        } catch (err) {
+            console.warn('renderQrCodeSvg overflow/error:', err);
+            return '';
+        }
     }
 
     async function openShopeeAwbModal(orderSn) {
@@ -4275,14 +4368,14 @@
             rawItems.forEach((it, idx) => {
                 const qty = Math.max(1, Number(it.quantity || 1));
                 const name = String(it.name || it.item_name || 'Sản phẩm ShopeeMart').trim();
-                itemsHtml += `<div>${idx + 1}. ${escapeHtml(name)},,SL: ${qty}</div>`;
+                itemsHtml += `<div>${idx + 1}. ${escapeHtml(name)} — SL: ${qty}</div>`;
             });
         } else {
-            itemsHtml = `<div>1. Đơn hàng thực phẩm tươi sống ShopeeMart,,SL: 1</div>`;
+            itemsHtml = `<div>1. Đơn hàng thực phẩm tươi sống ShopeeMart — SL: 1</div>`;
         }
 
         const selectableNoteHtml = selectableTypes.length > 0
-            ? `<div class="no-print mb-2 px-3 py-1.5 rounded-lg bg-emerald-50 border border-emerald-200 text-emerald-800 text-[11px] flex items-center justify-between">
+            ? `<div class="no-print mb-2 px-3 py-1.5 rounded-lg bg-emerald-50 border border-emerald-200 text-emerald-800 text-[11px] flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
                     <span>Shopee hỗ trợ định dạng: <strong>${escapeHtml(selectableTypes.join(', '))}</strong></span>
                     <span class="font-semibold">Bấm "Tải PDF Gốc Shopee" hoặc "In Phiếu AWB"</span>
                </div>`
@@ -5122,7 +5215,7 @@
         if (enabled) {
             autoRefreshTimer = setInterval(() => {
                 if (document.hidden || _isLoadingFeed) return;
-                loadOrdersFeed(false);
+                loadOrdersFeed(false, true);
             }, 8000);
         }
     }
@@ -5212,7 +5305,7 @@
     // Initialize Page
     document.addEventListener('DOMContentLoaded', async () => {
         updateViewModeButtons();
-        updatePipelineTabsUI(currentPipelineStage);
+        updatePipelineTabsUI('');
         updateStatusDropdown(currentFilter.is_haravan);
         updateChannelPillsActive('INCOMPLETE');
         await loadStoresForFilter();

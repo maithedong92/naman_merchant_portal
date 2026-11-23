@@ -1554,19 +1554,7 @@ class ShopeeMartClient:
             return b"%PDF-1.4\n1 0 obj<</Type/Catalog/Pages 2 0 R>>endobj\n2 0 obj<</Type/Pages/Kids[3 0 R]/Count 1>>endobj\n3 0 obj<</Type/Page/MediaBox[0 0 300 144]/Parent 2 0 R/Resources<<>>>>endobj\nxref\n0 4\n0000000000 65535 f\n0000000010 00000 n\n0000000053 00000 n\n0000000102 00000 n\ntrailer<</Size 4/Root 1 0 R>>\nstartxref\n185\n%%EOF"
 
         target_shop, access_token = await self.resolve_shop_and_token(shop_id)
-        timestamp = int(time.time())
         path = "/api/v2/logistics/download_shipping_document"
-        sign = self.generate_shop_sign(path, timestamp, access_token, target_shop)
-
-        query_params = {
-            "partner_id": self.partner_id or "SANDBOX",
-            "timestamp": timestamp,
-            "sign": sign,
-            "access_token": access_token,
-        }
-        if target_shop:
-            query_params["shop_id"] = target_shop
-
         entry: Dict[str, Any] = {
             "order_sn": order_sn,
             "shipping_document_type": document_type,
@@ -1576,17 +1564,30 @@ class ShopeeMartClient:
 
         full_url = f"{self.base_url}{path}"
         client = self._get_http_client()
-        try:
-            resp = await client.post(
-                full_url,
-                params=query_params,
-                json={"shipping_document_type": document_type, "order_list": [entry]},
-                timeout=30.0,
-            )
-            resp.raise_for_status()
-            if not resp.content.startswith(b"%PDF"):
+        for attempt in range(2):
+            timestamp = int(time.time())
+            sign = self.generate_shop_sign(path, timestamp, access_token, target_shop)
+            query_params = {
+                "partner_id": self.partner_id or "SANDBOX",
+                "timestamp": timestamp,
+                "sign": sign,
+                "access_token": access_token,
+            }
+            if target_shop:
+                query_params["shop_id"] = target_shop
+
+            try:
+                resp = await client.post(
+                    full_url,
+                    params=query_params,
+                    json={"shipping_document_type": document_type, "order_list": [entry]},
+                    timeout=30.0,
+                )
+                if resp.content.startswith(b"%PDF") and resp.status_code < 400:
+                    return resp.content
+
                 err_code = "non_pdf_response"
-                err_msg = "Shopee không trả về dữ liệu PDF vận đơn."
+                err_msg = f"HTTP {resp.status_code}" if resp.status_code >= 400 else "Shopee không trả về dữ liệu PDF vận đơn."
                 try:
                     err_json = resp.json()
                     if isinstance(err_json, dict):
@@ -1594,14 +1595,35 @@ class ShopeeMartClient:
                         err_msg = str(err_json.get("message") or err_msg)
                 except Exception:
                     pass
+
+                if (
+                    attempt == 0
+                    and target_shop
+                    and self._is_auth_token_error(resp.status_code, err_code, err_msg)
+                ):
+                    logger.warning(
+                        f"ShopeeMart token rejected at {path} (shop={target_shop}); refreshing token and retrying once..."
+                    )
+                    await self.hydrate_from_db()
+                    latest_cached = self._token_cache.get(target_shop) or {}
+                    if latest_cached.get("access_token") and latest_cached.get("access_token") != access_token:
+                        access_token = str(latest_cached["access_token"])
+                    else:
+                        refreshed = await self.refresh_access_token(target_shop)
+                        access_token = refreshed.access_token
+                    continue
+
+                if resp.status_code >= 400 and err_code == "non_pdf_response":
+                    resp.raise_for_status()
                 raise ValueError(f"Shopee AWB chưa sẵn sàng ({err_code}): {err_msg}")
-            return resp.content
-        except ValueError:
-            raise
-        except httpx.HTTPError as ex:
-            safe_ex = _redact_url_secrets(str(ex))
-            logger.error(f"ShopeeMart download_shipping_document_bytes HTTP error: {safe_ex}")
-            raise RuntimeError(f"ShopeeMart AWB download error: {safe_ex}") from None
+            except ValueError:
+                raise
+            except httpx.HTTPError as ex:
+                safe_ex = _redact_url_secrets(str(ex))
+                logger.error(f"ShopeeMart download_shipping_document_bytes HTTP error: {safe_ex}")
+                raise RuntimeError(f"ShopeeMart AWB download error: {safe_ex}") from None
+
+        raise RuntimeError("ShopeeMart AWB download failed after token retry")
 
     async def download_shipping_document(
         self,

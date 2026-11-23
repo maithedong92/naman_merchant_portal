@@ -170,13 +170,15 @@ class HaravanOrderService:
         has_global_access = self._has_global_access(current_user, allow_read_only=True)
 
         if not has_global_access:
-            if not user_store:
+            if not user_store or unassigned_only:
                 return [], 0
             # Tài khoản chi nhánh (CH10001..CH10006) chỉ thấy đơn đã phân tuyến về cửa hàng mình
             query["internal.assigned_store"] = user_store
         else:
             # SuperAdmin / Tổng đài MKT / Khối văn phòng có thể lọc theo store_code hoặc đơn chưa phân tuyến
             if unassigned_only:
+                if store_code:
+                    return [], 0
                 query["$or"] = [
                     {"internal.assigned_store": None},
                     {"internal.assigned_store": {"$exists": False}},
@@ -191,6 +193,7 @@ class HaravanOrderService:
         # 2. Bộ lọc trạng thái xử lý nội bộ (hỗ trợ filter "Chưa hoàn thành" như pmdonhang cũ)
         if incomplete_only or (status and status == "Chưa hoàn thành"):
             query["internal.order_processing_status"] = {"$nin": ["Hoàn thành", "Đã hủy"]}
+            query["cancelled_status"] = {"$ne": "cancelled"}
         elif status and status != "Tất cả trạng thái":
             query["internal.order_processing_status"] = status
 
@@ -267,7 +270,8 @@ class HaravanOrderService:
         """
         col = self._get_orders_collection()
         query: Dict[str, Any] = {
-            "internal.order_processing_status": {"$nin": ["Hoàn thành", "Đã hủy"]}
+            "internal.order_processing_status": {"$nin": ["Hoàn thành", "Đã hủy"]},
+            "cancelled_status": {"$ne": "cancelled"},
         }
         user_store = self._get_user_store(current_user)
         has_global_access = self._has_global_access(current_user, allow_read_only=True)
@@ -293,7 +297,7 @@ class HaravanOrderService:
         )
 
     @staticmethod
-    def _parse_vn_datetime(val: Any) -> Optional[datetime]:
+    def _parse_vn_datetime(val: Any, assume_vn_if_naive: bool = True) -> Optional[datetime]:
         """Parse ISO string or naive/aware datetime into Vietnam UTC+7 aware datetime."""
         vn_tz = timezone(timedelta(hours=7))
         if val is None:
@@ -313,8 +317,42 @@ class HaravanOrderService:
         else:
             return None
         if dt.tzinfo is None:
-            dt = dt.replace(tzinfo=timezone.utc)
+            dt = dt.replace(tzinfo=vn_tz if assume_vn_if_naive else timezone.utc)
         return dt.astimezone(vn_tz)
+
+    @staticmethod
+    def _parse_money(val: Any) -> Optional[float]:
+        """Parse numeric/formatted currency string; return None for blank/unparseable values."""
+        if val is None or isinstance(val, bool):
+            return None
+        if isinstance(val, (int, float)):
+            return float(val)
+        if isinstance(val, str):
+            cleaned = val.replace(",", "").strip()
+            if not cleaned:
+                return None
+            try:
+                return float(cleaned)
+            except ValueError:
+                return None
+        return None
+
+    @staticmethod
+    def _is_externally_cancelled(order: Dict[str, Any]) -> bool:
+        """True when Haravan cancelled_status is cancelled and order is not already completed."""
+        cur_status = (order.get("internal") or {}).get("order_processing_status")
+        return cur_status != "Hoàn thành" and str(order.get("cancelled_status") or "").strip().lower() == "cancelled"
+
+    def _ensure_mutable_status(self, order: Dict[str, Any], action_label: str) -> Optional[str]:
+        """Raise BadRequestError if order is internally terminal or externally cancelled on Haravan."""
+        cur_status = order.get("internal", {}).get("order_processing_status")
+        if cur_status in ("Hoàn thành", "Đã hủy"):
+            raise BadRequestError(f"Không thể {action_label} đơn hàng đã ở trạng thái '{cur_status}'.")
+        if self._is_externally_cancelled(order):
+            raise BadRequestError(
+                f"Không thể {action_label} đơn hàng đã bị hủy trên Haravan (cancelled_status=cancelled)."
+            )
+        return cur_status
 
     def get_orders_summary_sync(
         self,
@@ -421,21 +459,17 @@ class HaravanOrderService:
             internal = doc.get("internal") if isinstance(doc.get("internal"), dict) else {}
             comp_info = internal.get("completion_info") if isinstance(internal.get("completion_info"), dict) else {}
             comp_dt = (
-                self._parse_vn_datetime(internal.get("completed_at"))
-                or self._parse_vn_datetime(comp_info.get("completed_at"))
-                or self._parse_vn_datetime(doc.get("created_at"))
+                self._parse_vn_datetime(internal.get("completed_at"), assume_vn_if_naive=True)
+                or self._parse_vn_datetime(comp_info.get("completed_at"), assume_vn_if_naive=True)
+                or self._parse_vn_datetime(doc.get("created_at"), assume_vn_if_naive=False)
             )
             if comp_dt and comp_dt >= start_of_day_vn:
                 completed_today_count += 1
-                amt = comp_info.get("actual_total")
-                if amt is None:
-                    amt = internal.get("actual_total")
-                if amt is None:
-                    amt = doc.get("total_price")
-                try:
-                    revenue_today += float(amt or 0.0)
-                except (TypeError, ValueError):
-                    pass
+                for cand in (comp_info.get("actual_total"), internal.get("actual_total"), doc.get("total_price")):
+                    parsed_amt = self._parse_money(cand)
+                    if parsed_amt is not None:
+                        revenue_today += parsed_amt
+                        break
 
         return {
             "total_orders": total_orders,
@@ -594,9 +628,7 @@ class HaravanOrderService:
                 )
 
         order = await self.get_order_detail(order_id_or_sn, current_user)
-        cur_status = order.get("internal", {}).get("order_processing_status")
-        if cur_status in ("Hoàn thành", "Đã hủy"):
-            raise BadRequestError(f"Không thể phân tuyến đơn hàng đã ở trạng thái '{cur_status}'.")
+        cur_status = self._ensure_mutable_status(order, "phân tuyến")
 
         skus = [it.get("sku") for it in order.get("line_items", []) if it.get("sku")]
 
@@ -660,9 +692,7 @@ class HaravanOrderService:
         """
         self._ensure_can_mutate(current_user)
         order = await self.get_order_detail(order_id_or_sn, current_user)
-        cur_status = order.get("internal", {}).get("order_processing_status")
-        if cur_status in ("Hoàn thành", "Đã hủy"):
-            raise BadRequestError(f"Không thể yêu cầu phân tuyến lại đơn hàng đã ở trạng thái '{cur_status}'.")
+        cur_status = self._ensure_mutable_status(order, "yêu cầu phân tuyến lại")
 
         old_store = order.get("internal", {}).get("assigned_store", "Chưa gán")
 
@@ -721,9 +751,7 @@ class HaravanOrderService:
         """Chuyển trạng thái 'Đã đóng gói'."""
         self._ensure_can_mutate(current_user)
         order = await self.get_order_detail(order_id_or_sn, current_user)
-        cur_status = order.get("internal", {}).get("order_processing_status")
-        if cur_status in ("Đã hủy", "Hoàn thành"):
-            raise BadRequestError(f"Không thể đóng gói đơn hàng đang ở trạng thái '{cur_status}'.")
+        cur_status = self._ensure_mutable_status(order, "đóng gói")
 
         now_str = datetime.now(timezone.utc).isoformat()
         username = current_user.username
@@ -766,9 +794,7 @@ class HaravanOrderService:
         """Chuyển trạng thái 'Đã gửi vận đơn' kèm mã vận đơn và đơn vị ship."""
         self._ensure_can_mutate(current_user)
         order = await self.get_order_detail(order_id_or_sn, current_user)
-        cur_status = order.get("internal", {}).get("order_processing_status")
-        if cur_status in ("Đã hủy", "Hoàn thành"):
-            raise BadRequestError(f"Không thể gửi vận đơn cho đơn hàng đang ở trạng thái '{cur_status}'.")
+        cur_status = self._ensure_mutable_status(order, "gửi vận đơn cho")
 
         now_str = datetime.now(timezone.utc).isoformat()
         username = current_user.username
@@ -820,9 +846,7 @@ class HaravanOrderService:
         """
         self._ensure_can_mutate(current_user)
         order = await self.get_order_detail(order_id_or_sn, current_user)
-        cur_status = order.get("internal", {}).get("order_processing_status")
-        if cur_status in ("Hoàn thành", "Đã hủy"):
-            raise BadRequestError(f"Không thể hoàn thành đơn hàng đã ở trạng thái '{cur_status}'.")
+        cur_status = self._ensure_mutable_status(order, "hoàn thành")
 
         now_str = datetime.now(timezone.utc).isoformat()
         username = current_user.username
@@ -900,9 +924,7 @@ class HaravanOrderService:
             raise BadRequestError("Vui lòng nhập nội dung chi tiết lý do hủy đơn (tối thiểu 5 ký tự).")
 
         order = await self.get_order_detail(order_id_or_sn, current_user)
-        cur_status = order.get("internal", {}).get("order_processing_status")
-        if cur_status in ("Hoàn thành", "Đã hủy"):
-            raise BadRequestError(f"Không thể hủy đơn hàng đã ở trạng thái '{cur_status}'.")
+        cur_status = self._ensure_mutable_status(order, "hủy")
 
         now_str = datetime.now(timezone.utc).isoformat()
         username = current_user.username

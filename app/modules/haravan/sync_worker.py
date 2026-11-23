@@ -80,8 +80,11 @@ class HaravanSyncWorker:
         if not haravan_id:
             return False
 
+        is_haravan_cancelled = str(order_doc.get("cancelled_status") or "").strip().lower() == "cancelled"
+        now_utc_iso = datetime.now(timezone.utc).isoformat()
+
         default_internal = {
-            "order_processing_status": "Đơn hàng mới",
+            "order_processing_status": "Đã hủy" if is_haravan_cancelled else "Đơn hàng mới",
             "assigned_store": None,
             "assignment_reason": None,
             "assignment_note": None,
@@ -89,25 +92,56 @@ class HaravanSyncWorker:
             "assigned_by": None,
             "history": [
                 {
-                    "timestamp": datetime.now(timezone.utc).isoformat(),
-                    "action": "Đồng bộ đơn hàng từ Haravan",
+                    "timestamp": now_utc_iso,
+                    "action": "Đồng bộ hủy từ Haravan" if is_haravan_cancelled else "Đồng bộ đơn hàng từ Haravan",
                     "user": "system_haravan_sync",
-                    "details": "Đơn hàng mới được tiếp nhận qua Haravan Omnichannel",
+                    "details": (
+                        "Đơn hàng đã bị hủy trên Haravan (cancelled_status=cancelled)"
+                        if is_haravan_cancelled
+                        else "Đơn hàng mới được tiếp nhận qua Haravan Omnichannel"
+                    ),
                 }
             ],
             "sync_info": {
-                "sync_time": datetime.now(timezone.utc).isoformat(),
+                "sync_time": now_utc_iso,
                 "sync_source": "HARAVAN",
                 "sync_method": "BACKGROUND_WORKER",
             },
         }
+        if is_haravan_cancelled:
+            default_internal["cancel_reason"] = "Đồng bộ hủy từ Haravan"
+            default_internal["cancelled_by"] = "system_haravan_sync"
+            default_internal["cancelled_at"] = now_utc_iso
 
         try:
             update_op = {
                 "$set": order_doc,
                 "$setOnInsert": {"internal": default_internal},
             }
-            res = col.update_one({"id": haravan_id}, update_op, upsert=True)
+            col.update_one({"id": haravan_id}, update_op, upsert=True)
+            if is_haravan_cancelled:
+                col.update_one(
+                    {
+                        "id": haravan_id,
+                        "internal.order_processing_status": {"$nin": ["Hoàn thành", "Đã hủy"]},
+                    },
+                    {
+                        "$set": {
+                            "internal.order_processing_status": "Đã hủy",
+                            "internal.cancel_reason": "Đồng bộ hủy từ Haravan",
+                            "internal.cancelled_by": "system_haravan_sync",
+                            "internal.cancelled_at": now_utc_iso,
+                        },
+                        "$push": {
+                            "internal.history": {
+                                "timestamp": now_utc_iso,
+                                "action": "Đồng bộ hủy từ Haravan",
+                                "user": "system_haravan_sync",
+                                "details": "Đơn hàng đã bị hủy trên Haravan (cancelled_status=cancelled)",
+                            }
+                        },
+                    },
+                )
             return True
         except Exception as e:
             logger.error(f"Lỗi khi upsert đơn hàng {haravan_id}: {e}")

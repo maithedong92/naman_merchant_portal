@@ -1244,6 +1244,7 @@ async def download_shopee_awb(
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_active_user),
 ):
+    _reject_read_only(current_user)
     order = await _authorize_shopeemart_access(db, current_user, order_sn=order_sn, shop_id=shop_id)
     effective_shop = await _resolve_shop_id_for_order(db, order, shop_id)
     try:
@@ -1355,13 +1356,26 @@ async def get_shopee_awb_data(
     sender_name = getattr(store_obj, "name", None) or "Nam An Market"
     sender_address = getattr(store_obj, "address", None) or "TP. Hồ Chí Minh, Việt Nam"
 
-    receiver_name = str(recipient.get("name") or getattr(order_full, "customer_name", None) or "Khách hàng Shopee")
-    receiver_phone = str(recipient.get("phone") or getattr(order_full, "customer_phone", None) or "")
-    receiver_address = str(
-        recipient.get("full_address")
-        or getattr(order_full, "delivery_address", None)
-        or "Theo địa chỉ trên hệ thống Shopee"
-    )
+    def _is_masked_pii(val: Any) -> bool:
+        s = str(val or "").strip()
+        if not s:
+            return True
+        if set(s) <= {"*", " "}:
+            return True
+        return s.startswith("***") or s.endswith("***")
+
+    def _pick_unmasked(live_val: Any, db_val: Any, fallback: str) -> str:
+        live_s = str(live_val or "").strip()
+        db_s = str(db_val or "").strip()
+        if live_s and not _is_masked_pii(live_s):
+            return live_s
+        if db_s and not _is_masked_pii(db_s):
+            return db_s
+        return live_s or db_s or fallback
+
+    receiver_name = _pick_unmasked(recipient.get("name"), getattr(order_full, "customer_name", None), "Khách hàng Shopee")
+    receiver_phone = _pick_unmasked(recipient.get("phone"), getattr(order_full, "customer_phone", None), "")
+    receiver_address = _pick_unmasked(recipient.get("full_address"), getattr(order_full, "delivery_address", None), "Theo địa chỉ trên hệ thống Shopee")
 
     items_out = []
     if order_full and getattr(order_full, "items", None):

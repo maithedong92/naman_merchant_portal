@@ -22,14 +22,16 @@ from app.models.channel import Channel
 from app.models.order import OrderItem, UnifiedOrder, UnifiedOrderStatus
 from app.models.store import Store
 from app.models.user import User, UserRole
+from app.modules.haravan.sync_worker import HaravanSyncWorker
 from app.modules.shopeemart.adapter import ShopeeMartChannelAdapter
 from app.modules.shopeemart.service import ShopeeMartClient, shopeemart_client
-from app.schemas.order import OrderStatusUpdateSchema
+from app.schemas.order import OrderFilterParams, OrderStatusUpdateSchema
 from app.services.file_service import file_service
 from app.services.haravan_order_service import HaravanOrderService, haravan_order_service
 from app.services.order_service import OrderService
 
 ROOT_DIR = Path(__file__).resolve().parent.parent
+BASE_HTML_PATH = ROOT_DIR / "app" / "templates" / "base.html"
 ORDERS_HTML_PATH = ROOT_DIR / "app" / "templates" / "orders.html"
 QR_VENDOR_PATH = ROOT_DIR / "app" / "static" / "vendor" / "qrcode.min.js"
 
@@ -696,3 +698,310 @@ console.log(JSON.stringify({{
     assert res["hasBarcodeSvg"] is True
     assert res["xssEscaped"] is True
     assert res["hasQrSvg"] is True
+
+
+# ==============================================================================
+# 5. Deep QA Regression Fixes (CS Parity, Sync Cancel, TZ+7, Status Mapping, Z-Index)
+# ==============================================================================
+
+def test_cs_rbac_parity_and_toast_zindex_and_race_guards_in_templates():
+    base_html = BASE_HTML_PATH.read_text(encoding="utf-8")
+    orders_html = ORDERS_HTML_PATH.read_text(encoding="utf-8")
+
+    # Toast container must paint ABOVE z-[10000] modals
+    assert 'id="toast-container" class="fixed bottom-6 right-6 z-[11000]' in base_html
+
+    # CS excluded from Pack/Complete across ALL 3 views (Table, Card, Detail Modal)
+    assert orders_html.count("const canFulfillOrder = !readOnlyUser && currentUser.role !== 'CS';") == 3
+    assert orders_html.count("canFulfillOrder && !isUnassigned && procStatus === 'Đã phân tuyến'") >= 2
+    assert orders_html.count("canFulfillOrder && !isUnassigned && (procStatus === 'Đã gửi vận đơn' || procStatus === 'Đã đóng gói')") >= 2
+
+    # AbortController & sequence guard in loadOrdersFeed
+    load_fn = _extract_js_function(orders_html, "loadOrdersFeed")
+    assert "_feedAbortController" in load_fn
+    assert "new AbortController()" in load_fn
+    assert "reqSeq !== _feedRequestSeq" in load_fn
+    assert "if (isAutoRefresh && _isLoadingFeed) return;" in load_fn
+
+    # ShopeeMart alias helper supports SHOPEE_MART and SHOPEEMART
+    sm_fn = _extract_js_function(orders_html, "isShopeeMartChannel")
+    assert "SHOPEE_MART" in sm_fn and "SHOPEEMART" in sm_fn
+
+
+@pytest.mark.asyncio
+async def test_haravan_sync_worker_and_service_blocks_externally_cancelled(super_admin):
+    # 1. HaravanSyncWorker flips externally cancelled docs to 'Đã hủy' (while keeping 'Hoàn thành')
+    col = MagicMock()
+    worker = HaravanSyncWorker()
+    worker.upsert_order(col, {"id": 9991, "order_number": "#NA9991", "cancelled_status": "cancelled"})
+    assert col.update_one.call_count == 2
+    first_insert = col.update_one.call_args_list[0].args[1]["$setOnInsert"]["internal"]
+    assert first_insert["order_processing_status"] == "Đã hủy"
+    second_filter = col.update_one.call_args_list[1].args[0]
+    assert second_filter["internal.order_processing_status"] == {"$nin": ["Hoàn thành", "Đã hủy"]}
+    assert col.update_one.call_args_list[1].args[1]["$set"]["internal.order_processing_status"] == "Đã hủy"
+
+    # 2. HaravanOrderService blocks mutations on externally cancelled orders even with stale status
+    svc = HaravanOrderService()
+    ext_cancelled = {
+        "id": "9992",
+        "order_number": "#NA9992",
+        "cancelled_status": "cancelled",
+        "line_items": [],
+        "internal": {"order_processing_status": "Đơn hàng mới", "assigned_store": None},
+    }
+    with patch.object(svc, "get_order_detail", AsyncMock(return_value=ext_cancelled)):
+        with pytest.raises(BadRequestError):
+            await svc.assign_order("9992", "10001", "Test", "", super_admin)
+        with pytest.raises(BadRequestError):
+            await svc.pack_order("9992", super_admin)
+        with pytest.raises(BadRequestError):
+            await svc.ship_order("9992", "TRK1", "Grab", super_admin)
+        with pytest.raises(BadRequestError):
+            await svc.complete_order("9992", 1000.0, 0.0, "Grab", "TRK1", "Done", super_admin)
+        with pytest.raises(BadRequestError):
+            await svc.cancel_order("9992", "Khách hủy", "Khách báo hủy từ trước", super_admin)
+
+
+def test_haravan_parse_vn_datetime_naive_and_money_and_unassigned_scope(super_admin, staff_10001):
+    vn_tz = timezone(timedelta(hours=7))
+    now_vn = datetime.now(vn_tz)
+    yesterday_vn = now_vn - timedelta(days=2)
+    # Naive timestamp written at 20:08 VN 2 days ago MUST NOT shift +7h into next day
+    yesterday_naive_vn = yesterday_vn.replace(hour=20, minute=8, second=3, tzinfo=None).isoformat()
+    today_aware_utc = now_vn.astimezone(timezone.utc).isoformat().replace("+00:00", "Z")
+
+    docs = [
+        {"id": "1", "order_number": "#1", "cancelled_status": "uncancelled", "internal": {"order_processing_status": "Đơn hàng mới", "assigned_store": None}},
+        {"id": "2", "order_number": "#2", "cancelled_status": "uncancelled", "internal": {"order_processing_status": "Đã phân tuyến", "assigned_store": "10001A"}},
+        {
+            "id": "3",
+            "order_number": "#3",
+            "cancelled_status": "uncancelled",
+            "total_price": "300,000",
+            "internal": {
+                "order_processing_status": "Hoàn thành",
+                "assigned_store": "10001A",
+                "completed_at": yesterday_naive_vn,
+                "completion_info": {"actual_total": "999,000"},
+            },
+        },
+        {
+            "id": "4",
+            "order_number": "#4",
+            "cancelled_status": "uncancelled",
+            "total_price": "450000",
+            "internal": {
+                "order_processing_status": "Hoàn thành",
+                "assigned_store": "10001A",
+                "completed_at": today_aware_utc,
+                "completion_info": {"actual_total": "   "},
+                "actual_total": "1,250,000",
+            },
+        },
+    ]
+
+    svc = HaravanOrderService()
+    with patch.object(svc, "_get_orders_collection", return_value=_FakeMongoCollection(docs)):
+        sum_admin = svc.get_orders_summary_sync(super_admin)
+        assert sum_admin["completed_today_count"] == 1
+        assert sum_admin["revenue_today"] == 1250000.0
+
+        # Branch user & store-filtered admin must BOTH get 0 items for unassigned_only=True
+        items_staff, total_staff = svc.list_orders_sync(current_user=staff_10001, unassigned_only=True)
+        assert (items_staff, total_staff) == ([], 0)
+        items_adm_store, total_adm_store = svc.list_orders_sync(current_user=super_admin, store_code="10001A", unassigned_only=True)
+        assert (items_adm_store, total_adm_store) == ([], 0)
+
+
+@pytest.mark.asyncio
+async def test_platform_accepted_preparing_filter_unknown_store_and_delivered_at(client, super_admin):
+    engine = create_async_engine("sqlite+aiosqlite:///:memory:", echo=False)
+    session_local = async_sessionmaker(engine, class_=AsyncSession, expire_on_commit=False)
+    async with engine.begin() as conn:
+        await conn.run_sync(Base.metadata.create_all)
+
+    async with session_local() as db:
+        ch = Channel(id="ch-gm", code="GRABMART", name="GrabMart")
+        st = Store(id="st-10001", code="10001", name="NVT")
+        db.add_all([ch, st])
+        now_utc = datetime.now(timezone.utc)
+        yesterday_utc = now_utc - timedelta(days=3)
+        db.add_all([
+            UnifiedOrder(id="u1", order_code="GM-1", channel_order_id="1", channel_id="ch-gm", store_id="st-10001", status=UnifiedOrderStatus.ACCEPTED, total_amount=100000, subtotal_amount=100000, created_at=now_utc),
+            UnifiedOrder(id="u2", order_code="GM-2", channel_order_id="2", channel_id="ch-gm", store_id="st-10001", status=UnifiedOrderStatus.PREPARING, total_amount=120000, subtotal_amount=120000, created_at=now_utc),
+            UnifiedOrder(id="u3", order_code="GM-3", channel_order_id="3", channel_id="ch-gm", store_id="st-10001", status=UnifiedOrderStatus.DELIVERED, total_amount=200000, subtotal_amount=200000, created_at=yesterday_utc, completed_at=now_utc),
+        ])
+        await db.commit()
+
+        s = await OrderService.get_order_summary("st-10001", db, channel_code="GRABMART")
+        assert s["preparing_count"] == 2
+        assert s["delivered_today_count"] == 1
+
+        items_prep, total_prep = await OrderService.list_orders(OrderFilterParams(channel_code="GRABMART", status="ACCEPTED,PREPARING"), db)
+        assert total_prep == 2
+        assert {o.id for o in items_prep} == {"u1", "u2"}
+
+        # Unknown store_code on /api/v1/orders/summary must return all zeros instead of leaking all stores
+        app.dependency_overrides[get_current_user] = lambda: super_admin
+        app.dependency_overrides[get_db] = lambda: db
+        try:
+            res_unknown = client.get("/api/v1/orders/summary?store_code=NONEXISTENT_999")
+            assert res_unknown.status_code == 200
+            d_unk = res_unknown.json()["data"]
+            assert d_unk["total_orders"] == 0 and d_unk["pending_count"] == 0
+        finally:
+            app.dependency_overrides.clear()
+
+    await engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_shopeemart_status_mapping_awb_pii_read_only_and_retry(client, staff_10001, read_only_user):
+    # 1. TO_CONFIRM_RECEIVE -> PICKED_UP and TO_RETURN -> DELIVERED even with auto_confirm=True
+    adapter = ShopeeMartChannelAdapter()
+    captured_statuses = []
+
+    async def fake_create_or_get(*, channel_code, partner_store_id, channel_order_id, order_data, items_data, db):
+        captured_statuses.append((channel_order_id, order_data["initial_status"]))
+        return MagicMock(id="ord-1", status=order_data["initial_status"], raw_payload={}, customer_name="X", customer_phone="09", delivery_address="A"), True
+
+    with (
+        patch("app.services.channel_service.channel_service.is_feature_enabled", AsyncMock(return_value=True)),
+        patch("app.modules.shopeemart.adapter.shopeemart_client.get_order_detail", AsyncMock(side_effect=RuntimeError("skip"))),
+        patch("app.services.order_service.OrderService.create_or_get_inbound_order", side_effect=fake_create_or_get),
+    ):
+        for sn, raw_st in [("SN-1", "TO_CONFIRM_RECEIVE"), ("SN-2", "TO_RETURN"), ("SN-3", "UNPAID")]:
+            body = json.dumps({"shop_id": "1925850296", "data": {"order_sn": sn, "status": raw_st}}).encode()
+            await adapter.handle_order_webhook({}, body, AsyncMock())
+
+    assert captured_statuses == [
+        ("SN-1", UnifiedOrderStatus.PICKED_UP),
+        ("SN-2", UnifiedOrderStatus.DELIVERED),
+        ("SN-3", UnifiedOrderStatus.PENDING),
+    ]
+
+    # 2. Branch-scoped READ_ONLY blocked 403 on /download-awb
+    branch_ro = User(
+        id="ro-branch-1",
+        username="ro_10001",
+        email="ro10001@namanmarket.com",
+        role=UserRole.READ_ONLY.value,
+        store_id="st-10001",
+        is_active=True,
+        is_superuser=False,
+    )
+    app.dependency_overrides[get_current_active_user] = lambda: branch_ro
+    app.dependency_overrides[get_db] = lambda: AsyncMock()
+    try:
+        res_ro = client.get("/api/v1/shopeemart/orders/261122VQDT1H36/download-awb")
+        assert res_ro.status_code == 403
+    finally:
+        app.dependency_overrides.clear()
+
+    # 3. Masked PII "****" from live detail must NOT overwrite unmasked DB PII
+    unmasked_order = UnifiedOrder(
+        id="sm-pii",
+        order_code="NAM-SM-PII",
+        channel_order_id="261122VQDT1H36",
+        channel_id="ch-sm",
+        store_id="st-10001",
+        status=UnifiedOrderStatus.DELIVERED,
+        customer_name="Phạm Thị Bích",
+        customer_phone="0901234567",
+        delivery_address="41/34/10 Nguyễn Oanh, Gò Vấp",
+        total_amount=150000.0,
+        subtotal_amount=150000.0,
+        raw_payload={"shop_id": "1925850296"},
+        store=Store(id="st-10001", code="10001", name="Nam An Market NVT", address="303 NVT"),
+        items=[OrderItem(id="it1", item_name="Bánh Quy", sku="SKU1", quantity=1, unit_price=150000.0, total_price=150000.0)],
+    )
+    mock_db = AsyncMock()
+    mock_res = MagicMock()
+    mock_res.scalars.return_value.first.return_value = unmasked_order
+    mock_db.execute = AsyncMock(return_value=mock_res)
+
+    app.dependency_overrides[get_current_active_user] = lambda: staff_10001
+    app.dependency_overrides[get_db] = lambda: mock_db
+    try:
+        with (
+            patch("app.modules.shopeemart.router._authorize_shopeemart_access", AsyncMock(return_value=unmasked_order)),
+            patch("app.modules.shopeemart.router._resolve_shop_id_for_order", AsyncMock(return_value="1925850296")),
+            patch.object(ShopeeMartClient, "is_configured", new_callable=PropertyMock, return_value=True),
+            patch.object(shopeemart_client, "get_order_detail", AsyncMock(return_value={"response": {"order_list": [{
+                "order_sn": "261122VQDT1H36",
+                "recipient_address": {"name": "****", "phone": "****", "full_address": "******"},
+            }]}})),
+            patch.object(shopeemart_client, "get_tracking_number", AsyncMock(return_value={"response": {"tracking_number": "TRK-1"}})),
+            patch.object(shopeemart_client, "get_shipping_document_parameter", AsyncMock(return_value={"response": {"result_list": []}})),
+        ):
+            awb_res = client.get("/api/v1/shopeemart/orders/261122VQDT1H36/awb-data")
+        assert awb_res.status_code == 200
+        d = awb_res.json()["data"]
+        assert d["receiver_name"] == "Phạm Thị Bích"
+        assert d["receiver_phone"] == "0901234567"
+        assert d["receiver_address"] == "41/34/10 Nguyễn Oanh, Gò Vấp"
+    finally:
+        app.dependency_overrides.clear()
+
+    # 4. download_shipping_document_bytes retries once after 401/403 auth error
+    sc = ShopeeMartClient()
+    sc.partner_id = "123"
+    sc.partner_key = "sec"
+    sc.shop_id = "1925850296"
+    sc.access_token = "expired_tok"
+
+    resp_401 = MagicMock(status_code=401, content=b'{"error":"invalid_access_token","message":"expired"}')
+    resp_401.json.return_value = {"error": "invalid_access_token", "message": "expired"}
+    resp_ok = MagicMock(status_code=200, content=b"%PDF-1.4\nVALID")
+    fake_http = MagicMock()
+    fake_http.post = AsyncMock(side_effect=[resp_401, resp_ok])
+    refreshed_token = MagicMock(access_token="fresh_tok")
+
+    with (
+        patch.object(sc, "resolve_shop_and_token", AsyncMock(return_value=("1925850296", "expired_tok"))),
+        patch.object(sc, "_get_http_client", return_value=fake_http),
+        patch.object(sc, "hydrate_from_db", AsyncMock()),
+        patch.object(sc, "refresh_access_token", AsyncMock(return_value=refreshed_token)) as mock_ref,
+    ):
+        pdf = await sc.download_shipping_document_bytes("261122VQDT1H36", shop_id="1925850296")
+    assert pdf.startswith(b"%PDF")
+    mock_ref.assert_awaited_once_with("1925850296")
+    assert fake_http.post.await_count == 2
+
+
+def test_node_qr_overflow_guard_and_format_haravan_address_dedup():
+    orders_html = ORDERS_HTML_PATH.read_text(encoding="utf-8")
+    qr_fn = _extract_js_function(orders_html, "renderQrCodeSvg")
+    addr_fn = _extract_js_function(orders_html, "formatHaravanAddress")
+
+    node_script = f"""
+const fs = require('fs');
+const vm = require('vm');
+const window = {{}};
+vm.runInThisContext(fs.readFileSync({json.dumps(str(QR_VENDOR_PATH))}, 'utf8') + '\\n;window.qrcode = qrcode;');
+{qr_fn}
+{addr_fn}
+
+const qrOverflow = renderQrCodeSvg('X'.repeat(3500));
+const addrDedup = formatHaravanAddress({{
+  shipping_address: {{
+    address1: '123 Lê Lợi, Phường Bến Nghé, Quận 1',
+    address2: 'Phường Bến Nghé, Quận 1',
+    province: 'TP. Hồ Chí Minh'
+  }}
+}});
+const addrSuffix = formatHaravanAddress({{
+  shipping_address: {{
+    address1: '123 Lê Lợi Quận 1',
+    district: 'Quận 1',
+    city: 'Hồ Chí Minh'
+  }}
+}});
+console.log(JSON.stringify({{ qrOverflow, addrDedup, addrSuffix }}));
+"""
+    proc = subprocess.run(["node", "-e", node_script], capture_output=True, text=True, check=True, timeout=15)
+    out = json.loads(proc.stdout.strip())
+    assert out["qrOverflow"] == ""
+    assert out["addrDedup"] == "123 Lê Lợi, Phường Bến Nghé, Quận 1, TP. Hồ Chí Minh"
+    assert out["addrSuffix"] == "123 Lê Lợi Quận 1, Hồ Chí Minh"

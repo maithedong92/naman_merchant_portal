@@ -494,6 +494,15 @@ class OrderService:
                 query = query.where(
                     UnifiedOrder.status.not_in([UnifiedOrderStatus.DELIVERED, UnifiedOrderStatus.CANCELLED])
                 )
+            elif "," in params.status:
+                valid_statuses = []
+                for token in params.status.split(","):
+                    try:
+                        valid_statuses.append(UnifiedOrderStatus(token.strip().upper()))
+                    except ValueError:
+                        pass
+                if valid_statuses:
+                    query = query.where(UnifiedOrder.status.in_(valid_statuses))
             else:
                 try:
                     target_status = UnifiedOrderStatus(params.status)
@@ -582,7 +591,7 @@ class OrderService:
                 _apply_scope(
                     select(func.count(UnifiedOrder.id)).where(
                         UnifiedOrder.status == UnifiedOrderStatus.DELIVERED,
-                        UnifiedOrder.created_at >= start_of_day,
+                        func.coalesce(UnifiedOrder.completed_at, UnifiedOrder.created_at) >= start_of_day,
                     )
                 )
             )
