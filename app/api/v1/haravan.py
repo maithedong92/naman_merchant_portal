@@ -226,6 +226,30 @@ async def get_incomplete_count(
 
 
 @router.get(
+    "/summary",
+    response_model=APIResponse[Dict[str, Any]],
+    summary="Thống kê KPI theo từng giai đoạn đơn Haravan",
+    description="Đếm chính xác số lượng đơn hàng Haravan trên toàn bộ dữ liệu thuộc phân quyền (không bị giới hạn theo trang hoặc tab lọc hiện tại).",
+)
+async def get_haravan_orders_summary(
+    store_code: Optional[str] = Query(None, description="Lọc theo mã chi nhánh"),
+    source: Optional[str] = Query(None, description="Lọc theo nguồn đơn"),
+    search: Optional[str] = Query(None, description="Tìm kiếm từ khóa"),
+    current_user: User = Depends(get_current_user),
+):
+    summary = await haravan_order_service.get_orders_summary(
+        current_user=current_user,
+        store_code=store_code,
+        source=source,
+        search=search,
+    )
+    return APIResponse.ok(
+        data=summary,
+        message="Thống kê KPI đơn hàng Haravan thành công.",
+    )
+
+
+@router.get(
     "/orders/{order_id}",
     response_model=APIResponse[Dict[str, Any]],
     summary="Chi tiết đơn hàng Haravan & Tồn kho Arito",
@@ -318,7 +342,7 @@ async def pack_haravan_order(
 async def ship_haravan_order(
     order_id: str,
     payload: ShipOrderRequest,
-    current_user: User = Depends(require_staff),
+    current_user: User = Depends(require_order_operator),
 ):
     updated = await haravan_order_service.ship_order(
         order_id_or_sn=order_id,

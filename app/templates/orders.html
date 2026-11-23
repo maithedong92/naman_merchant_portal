@@ -3,6 +3,7 @@
 {% block title %}Điều Phối Đơn Hàng Hợp Nhất - Nam An Merchant Portal{% endblock %}
 
 {% block extra_head %}
+<script src="/static/vendor/qrcode.min.js"></script>
 <style>
     /* Option 3: Apple Retail & Merchant Pro Styles */
     .orders-table th, .orders-table td {
@@ -278,7 +279,7 @@
 <!-- ======================================================================= -->
 <!-- Modal 2: Cancel Order Modal -->
 <!-- ======================================================================= -->
-<div id="cancel-order-modal" class="hidden fixed inset-0 z-[9999] overflow-y-auto bg-slate-950/50 backdrop-blur-sm flex items-center justify-center p-4" style="display: none;">
+<div id="cancel-order-modal" class="hidden fixed inset-0 z-[10000] overflow-y-auto bg-slate-950/50 backdrop-blur-sm flex items-center justify-center p-4" style="display: none;">
     <div class="bg-white rounded-3xl max-w-md w-full p-6 border border-slate-200/80 apple-shadow relative text-slate-900" onclick="event.stopPropagation()">
         <div class="flex items-center justify-between pb-3.5 border-b border-slate-100">
             <h3 class="font-extrabold text-sm text-rose-700 flex items-center space-x-2">
@@ -308,8 +309,9 @@
             </div>
 
             <div>
-                <label class="block text-xs font-bold text-slate-700 mb-1">Ghi chú bổ sung (tùy chọn):</label>
-                <input type="text" id="cancel-modal-note" placeholder="Chi tiết lý do..." class="w-full px-3 py-2 rounded-xl bg-slate-100 border border-transparent text-xs text-slate-900 placeholder-slate-400 focus:bg-white focus:border-slate-300 focus:outline-none transition-all">
+                <label for="cancel-modal-note" class="block text-xs font-bold text-slate-700 mb-1">Nội dung chi tiết lý do hủy <span class="text-rose-600">(* bắt buộc)</span>:</label>
+                <textarea id="cancel-modal-note" rows="3" required placeholder="Vui lòng nhập rõ lý do/nội dung hủy (VD: Đã gọi xác nhận với khách lúc 14:15, khách đặt nhầm chi nhánh)..." class="w-full px-3 py-2 rounded-xl bg-slate-100 border border-slate-200 text-xs text-slate-900 placeholder-slate-400 focus:bg-white focus:border-slate-400 focus:outline-none transition-all"></textarea>
+                <p class="text-[11px] text-slate-500 mt-1">Bắt buộc ghi rõ nội dung hủy đơn (tối thiểu 5 ký tự), không chỉ chọn lý do mẫu.</p>
             </div>
         </div>
 
@@ -499,7 +501,7 @@
 <!-- ======================================================================= -->
 <!-- Modal 4: ShopeeMart AWB Airway Bill Print Preview (Option 3 Apple Retail) -->
 <!-- ======================================================================= -->
-<div id="shopee-awb-modal" class="hidden fixed inset-0 z-[9999] overflow-y-auto bg-slate-950/50 backdrop-blur-sm flex items-center justify-center p-4" style="display: none;">
+<div id="shopee-awb-modal" class="hidden fixed inset-0 z-[10000] overflow-y-auto bg-slate-950/50 backdrop-blur-sm flex items-center justify-center p-4" style="display: none;">
     <div class="bg-white rounded-3xl max-w-lg w-full p-6 border border-slate-200/80 apple-shadow relative text-slate-900" onclick="event.stopPropagation()">
         <div class="flex items-center justify-between pb-3.5 border-b border-slate-100 no-print">
             <div class="flex items-center space-x-2">
@@ -515,6 +517,10 @@
 
         <div class="flex items-center justify-end space-x-2 pt-4 border-t border-slate-100 no-print">
             <button onclick="closeShopeeAwbModal()" class="px-4 py-2 rounded-xl border border-slate-200 text-slate-700 text-xs font-bold hover:bg-slate-100 transition-all">Đóng</button>
+            <button id="btn-download-shopee-awb-pdf" onclick="if (currentAwbOrderSn) downloadShopeeAwbPdf(currentAwbOrderSn)" class="px-4 py-2 rounded-xl border border-pink-200 bg-pink-50 hover:bg-pink-100 text-pink-700 text-xs font-bold transition-all flex items-center space-x-1.5">
+                <span>📥</span>
+                <span>Tải PDF Gốc Shopee</span>
+            </button>
             <button onclick="window.print()" class="px-4 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold transition-all shadow-sm flex items-center space-x-2">
                 <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M17 17h2a2 2 0 002-2v-4a2 2 0 00-2-2H5a2 2 0 00-2 2v4a2 2 0 002 2h2m2 4h6a2 2 0 002-2v-4a2 2 0 00-2-2H9a2 2 0 00-2 2v4a2 2 0 002 2zm8-12V5a2 2 0 00-2-2H9a2 2 0 00-2 2v4h10z"/></svg>
                 <span>In Phiếu AWB</span>
@@ -679,7 +685,7 @@
 <!-- ======================================================================= -->
 <!-- Modal 7: Ship Order Modal (Option 3 Apple Retail) -->
 <!-- ======================================================================= -->
-<div id="haravan-ship-modal" class="hidden fixed inset-0 z-[9999] overflow-y-auto bg-slate-950/50 backdrop-blur-sm flex items-center justify-center p-4" style="display: none;">
+<div id="haravan-ship-modal" class="hidden fixed inset-0 z-[10000] overflow-y-auto bg-slate-950/50 backdrop-blur-sm flex items-center justify-center p-4" style="display: none;">
     <div class="bg-white rounded-3xl max-w-md w-full p-6 border border-slate-200/80 apple-shadow relative text-slate-900" onclick="event.stopPropagation()">
         <div class="flex items-center justify-between pb-3.5 border-b border-slate-100">
             <h3 class="font-extrabold text-sm text-purple-700 flex items-center space-x-2">
@@ -717,6 +723,13 @@
             <div>
                 <label class="block text-xs font-bold text-slate-700 mb-1">Ghi chú giao hàng:</label>
                 <input type="text" id="ship-input-note" placeholder="Tên tài xế, SĐT tài xế..." class="w-full px-3 py-2 rounded-xl bg-slate-100 border border-transparent text-xs text-slate-900 placeholder-slate-400 focus:bg-white focus:border-slate-300 focus:outline-none transition-all">
+            </div>
+
+            <div>
+                <label for="ship-input-file" class="block text-xs font-bold text-slate-700 mb-1">Đính kèm File Vận Đơn / Phiếu Gửi (PDF/Ảnh - tùy chọn):</label>
+                <div id="ship-existing-file-info" class="hidden mb-1.5 text-[11px] px-2.5 py-1.5 rounded-lg bg-emerald-50 border border-emerald-200 text-emerald-800 font-medium"></div>
+                <input type="file" id="ship-input-file" accept="application/pdf,.pdf,image/png,image/jpeg,image/webp" class="w-full text-xs text-slate-700 file:mr-3 file:py-1.5 file:px-3 file:rounded-lg file:border-0 file:text-xs file:font-bold file:bg-purple-50 file:text-purple-700 hover:file:bg-purple-100 bg-slate-100 rounded-xl p-1.5 border border-slate-200">
+                <p class="text-[11px] text-slate-500 mt-1">Tối đa 15MB. File sẽ được tự động đính kèm vào mục File Vận Đơn của đơn hàng.</p>
             </div>
         </div>
 
@@ -1247,7 +1260,7 @@
                 // Always monitor incoming GrabMart / ShopeeFood / ShopeeMart PENDING orders even on Haravan tab
                 checkUrgentPlatformOrders();
 
-                // Fetch Haravan Orders from MongoDB
+                // Fetch Haravan Orders from MongoDB + Full-Scope Summary KPIs
                 const params = new URLSearchParams();
                 params.append('page', currentFilter.page);
                 params.append('page_size', currentFilter.page_size);
@@ -1256,7 +1269,16 @@
                 if (currentFilter.search) params.append('search', currentFilter.search);
                 if (currentFilter.unassigned_only) params.append('unassigned_only', 'true');
 
-                const res = await authFetch(`/api/v1/haravan/orders?${params.toString()}`);
+                const summaryParams = new URLSearchParams();
+                if (currentFilter.store_code) summaryParams.append('store_code', currentFilter.store_code);
+                if (currentFilter.search) summaryParams.append('search', currentFilter.search);
+                const summaryQuery = summaryParams.toString() ? `?${summaryParams.toString()}` : '';
+
+                const [res, summaryRes] = await Promise.all([
+                    authFetch(`/api/v1/haravan/orders?${params.toString()}`),
+                    authFetch(`/api/v1/haravan/summary${summaryQuery}`)
+                ]);
+
                 if (res.ok) {
                     const json = await res.json();
                     if (json.success && json.data) {
@@ -1268,7 +1290,6 @@
                             total_items: json.data.total,
                             total_pages: json.data.total_pages
                         });
-                        renderHaravanSummary(items, json.data.total);
                         checkNewHaravanOrders(items);
                     }
                 } else {
@@ -1276,6 +1297,13 @@
                     const errMsg = errJson.detail || errJson.message || `Lỗi máy chủ khi tải đơn Haravan (HTTP ${res.status})`;
                     renderOrdersFeedError(errMsg);
                     if (isManual) showToast(errMsg, 'error');
+                }
+
+                if (summaryRes.ok) {
+                    const summaryJson = await summaryRes.json();
+                    if (summaryJson.success && summaryJson.data) {
+                        renderHaravanSummary(summaryJson.data);
+                    }
                 }
             } else {
                 // Fetch Platform Orders from Unified Orders API (ShopeeFood, GrabMart, ShopeeMart)
@@ -1287,10 +1315,14 @@
                 if (currentFilter.status) params.append('status', currentFilter.status);
                 if (currentFilter.search) params.append('search', currentFilter.search);
 
-                const summaryParams = currentFilter.store_code ? `?store_code=${encodeURIComponent(currentFilter.store_code)}` : '';
+                const summaryParams = new URLSearchParams();
+                if (currentFilter.store_code) summaryParams.append('store_code', currentFilter.store_code);
+                if (currentFilter.channel_code) summaryParams.append('channel_code', currentFilter.channel_code);
+                const summaryQuery = summaryParams.toString() ? `?${summaryParams.toString()}` : '';
+
                 const [ordersRes, summaryRes] = await Promise.all([
                     authFetch(`/api/v1/orders?${params.toString()}`),
-                    authFetch(`/api/v1/orders/summary${summaryParams}`)
+                    authFetch(`/api/v1/orders/summary${summaryQuery}`)
                 ]);
 
                 if (ordersRes.ok) {
@@ -1336,7 +1368,7 @@
         document.getElementById('kpi-revenue-today').textContent = formatVND(s.revenue_today);
         const totalAll = (s.pending_count || 0) + (s.preparing_count || 0) + (s.ready_count || 0) + (s.delivering_count || 0) + (s.delivered_today_count || 0);
         const allEl = document.getElementById('kpi-all-count');
-        if (allEl) allEl.textContent = totalAll;
+        if (allEl) allEl.textContent = (s.total_orders !== undefined && s.total_orders !== null) ? s.total_orders : totalAll;
 
         // Header Pending Badge & Platform Urgent Pill Badge
         const navBadge = document.getElementById('nav-pending-orders-badge');
@@ -1359,36 +1391,17 @@
         }
     }
 
-    // Render Haravan KPI Metrics
-    function renderHaravanSummary(items, total) {
-        let unassigned = 0;
-        let assigned = 0;
-        let packed = 0;
-        let shipped = 0;
-        let completed = 0;
-        let revenue = 0;
-
-        items.forEach(o => {
-            const st = (o.internal && o.internal.order_processing_status) || 'Đơn hàng mới';
-            const isAssigned = !!(o.internal && o.internal.assigned_store);
-            if (!isAssigned || st === 'Đơn hàng mới' || st === 'Yêu cầu phân tuyến lại') unassigned++;
-            if (st === 'Đã phân tuyến') assigned++;
-            if (st === 'Đã đóng gói') packed++;
-            if (st === 'Đã gửi vận đơn') shipped++;
-            if (st === 'Hoàn thành') {
-                completed++;
-                revenue += Number(o.internal?.completion_info?.actual_total ?? o.internal?.actual_total ?? o.total_price ?? 0) || 0;
-            }
-        });
-
-        document.getElementById('kpi-pending-count').textContent = unassigned;
-        document.getElementById('kpi-preparing-count').textContent = assigned;
-        document.getElementById('kpi-ready-count').textContent = packed;
-        document.getElementById('kpi-delivering-count').textContent = shipped;
-        document.getElementById('kpi-delivered-count').textContent = `${completed || 0} đơn`;
-        document.getElementById('kpi-revenue-today').textContent = formatVND(revenue);
+    // Render Haravan KPI Metrics (full backend aggregation across all matching orders)
+    function renderHaravanSummary(summary) {
+        const s = summary || {};
+        document.getElementById('kpi-pending-count').textContent = s.unassigned_count || 0;
+        document.getElementById('kpi-preparing-count').textContent = s.assigned_count || 0;
+        document.getElementById('kpi-ready-count').textContent = s.packed_count || 0;
+        document.getElementById('kpi-delivering-count').textContent = s.shipped_count || 0;
+        document.getElementById('kpi-delivered-count').textContent = `${s.completed_today_count || 0} đơn`;
+        document.getElementById('kpi-revenue-today').textContent = formatVND(s.revenue_today || 0);
         const allEl = document.getElementById('kpi-all-count');
-        if (allEl) allEl.textContent = total !== undefined ? total : items.length;
+        if (allEl) allEl.textContent = s.total_orders !== undefined ? s.total_orders : 0;
     }
 
     // Play chime & toast alert when new pending quick-commerce orders appear
@@ -1675,7 +1688,7 @@
             const safeHrvNum = escapeHtml(o.order_number || o.id);
             let actionsHtml = `
                 <div class="inline-flex items-center justify-end gap-1.5">
-                    ${canDispatch && (isUnassigned || procStatus === 'Đơn hàng mới' || procStatus === 'Yêu cầu phân tuyến lại') ? `
+                    ${canDispatch && procStatus !== 'Hoàn thành' && procStatus !== 'Đã hủy' && (isUnassigned || procStatus === 'Đơn hàng mới' || procStatus === 'Yêu cầu phân tuyến lại') ? `
                         <button data-id="${safeHrvId}" onclick="openHaravanAssignModal(this.dataset.id)" class="px-2.5 py-1 rounded-lg bg-slate-900 hover:bg-slate-800 text-white font-bold text-xs shadow-xs transition-all hover:scale-105 active:scale-95 whitespace-nowrap">
                             Phân Tuyến
                         </button>
@@ -1699,7 +1712,7 @@
                         </button>
                     ` : ''}
 
-                    ${!readOnlyUser && !isUnassigned && procStatus === 'Đã đóng gói' ? `
+                    ${!readOnlyUser && !isUnassigned && (procStatus === 'Đã phân tuyến' || procStatus === 'Đã đóng gói') ? `
                         <button data-id="${safeHrvId}" data-code="${safeHrvNum}" onclick="openHaravanShipModal(this.dataset.id, this.dataset.code)" class="px-2.5 py-1 rounded-lg bg-purple-700 hover:bg-purple-600 text-white font-bold text-xs shadow-xs transition-all hover:scale-105 active:scale-95 whitespace-nowrap">
                             Gửi VĐ
                         </button>
@@ -2151,7 +2164,7 @@
 
                         <!-- Status Action Buttons -->
                         <div class="flex flex-wrap items-center gap-2">
-                            ${canDispatch && (isUnassigned || procStatus === 'Đơn hàng mới' || procStatus === 'Yêu cầu phân tuyến lại') ? `
+                            ${canDispatch && procStatus !== 'Hoàn thành' && procStatus !== 'Đã hủy' && (isUnassigned || procStatus === 'Đơn hàng mới' || procStatus === 'Yêu cầu phân tuyến lại') ? `
                                 <button data-id="${escapeHtml(o.id)}" onclick="openHaravanAssignModal(this.dataset.id)" class="px-4 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold transition-all shadow-sm hover:scale-105 active:scale-95 flex items-center space-x-1">
                                     <span>Phân Tuyến Cửa Hàng</span>
                                 </button>
@@ -2175,7 +2188,7 @@
                                 </button>
                             ` : ''}
 
-                            ${!readOnlyUser && procStatus === 'Đã đóng gói' ? `
+                            ${!readOnlyUser && !isUnassigned && (procStatus === 'Đã phân tuyến' || procStatus === 'Đã đóng gói') ? `
                                 <button data-id="${escapeHtml(o.id)}" data-code="${escapeHtml(o.order_number || o.id)}" onclick="openHaravanShipModal(this.dataset.id, this.dataset.code)" class="px-4 py-2 rounded-xl bg-purple-700 hover:bg-purple-600 text-white text-xs font-bold transition-all shadow-sm hover:scale-105 active:scale-95 flex items-center space-x-1">
                                     <span>Gửi Vận Đơn</span>
                                 </button>
@@ -2381,8 +2394,19 @@
     async function executeCancelOrder() {
         if (!currentCancellingOrderId) return;
         const reasonSelect = document.getElementById('cancel-modal-reason').value;
-        const reasonNote = document.getElementById('cancel-modal-note').value;
-        const fullReason = reasonNote ? `${reasonSelect} (${reasonNote})` : reasonSelect;
+        const noteEl = document.getElementById('cancel-modal-note');
+        const reasonNote = (noteEl ? noteEl.value : '').trim();
+
+        if (reasonNote.length < 5) {
+            showToast('Vui lòng nhập rõ nội dung lý do hủy đơn (tối thiểu 5 ký tự), không chỉ chọn lý do mẫu.', 'warning');
+            if (noteEl) noteEl.focus();
+            return;
+        }
+
+        const fullReason = `${reasonSelect} - ${reasonNote}`;
+        const wasViewingCancelled = Boolean(
+            currentDetailOrder && String(currentDetailOrder.id) === String(currentCancellingOrderId)
+        );
 
         const btn = document.getElementById('btn-confirm-cancel');
         btn.disabled = true;
@@ -2394,13 +2418,16 @@
                     headers: { 'Content-Type': 'application/json' },
                     body: JSON.stringify({
                         reason: reasonSelect,
-                        note: reasonNote || ''
+                        note: reasonNote
                     })
                 });
                 const data = await res.json();
                 if (res.ok && data.success) {
                     showToast('Đã hủy đơn hàng Haravan thành công.', 'success');
                     closeCancelModal();
+                    if (wasViewingCancelled) {
+                        closeDetailsModal();
+                    }
                     loadOrdersFeed();
                 } else {
                     showToast(`Lỗi: ${data.message || 'Không thể hủy đơn'}`, 'error');
@@ -2411,7 +2438,7 @@
                     body: JSON.stringify({
                         new_status: 'CANCELLED',
                         cancellation_reason: fullReason,
-                        note: fullReason,
+                        note: reasonNote,
                         changed_by: 'OPERATOR_PORTAL'
                     })
                 });
@@ -2419,6 +2446,9 @@
                 if (res.ok && data.success) {
                     showToast('Đã hủy đơn hàng và đồng bộ lý do lên sàn.', 'success');
                     closeCancelModal();
+                    if (wasViewingCancelled) {
+                        closeDetailsModal();
+                    }
                     loadOrdersFeed();
                 } else {
                     showToast(`Lỗi: ${data.message || 'Không thể hủy đơn'}`, 'error');
@@ -3278,12 +3308,13 @@
 
         // 7. FOOTER ACTION BUTTONS
         const canFulfillOrder = !readOnlyUser && currentUser.role !== 'CS';
+        const canShipOrder = !readOnlyUser;
         let footerHtml = `
             <div class="flex items-center space-x-2">
                 </div>
 
             <div class="flex flex-wrap items-center gap-2">
-                ${canDispatch && (isUnassigned || procStatus === 'Đơn hàng mới' || procStatus === 'Yêu cầu phân tuyến lại') ? `
+                ${canDispatch && procStatus !== 'Hoàn thành' && procStatus !== 'Đã hủy' && (isUnassigned || procStatus === 'Đơn hàng mới' || procStatus === 'Yêu cầu phân tuyến lại') ? `
                     <button data-id="${escapeHtml(order.id)}" onclick="openHaravanAssignModal(this.dataset.id)" class="px-3.5 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-[12px] font-semibold transition-colors flex items-center space-x-1.5 shadow-sm">
                         <span>⚡</span>
                         <span>Phân Tuyến Cửa Hàng</span>
@@ -3309,8 +3340,8 @@
                     </button>
                 ` : ''}
 
-                ${canFulfillOrder && procStatus === 'Đã đóng gói' ? `
-                    <button data-id="${escapeHtml(order.id)}" data-code="${escapeHtml(order.order_number || order.id)}" onclick="openHaravanShipModal(this.dataset.id, this.dataset.code)" class="px-3.5 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-[12px] font-semibold transition-colors flex items-center space-x-1.5 shadow-sm">
+                ${canShipOrder && !isUnassigned && (procStatus === 'Đã phân tuyến' || procStatus === 'Đã đóng gói') ? `
+                    <button data-id="${escapeHtml(order.id)}" data-code="${escapeHtml(order.order_number || order.id)}" onclick="openHaravanShipModal(this.dataset.id, this.dataset.code)" class="px-3.5 py-1.5 rounded-lg bg-purple-700 hover:bg-purple-800 text-white text-[12px] font-semibold transition-colors flex items-center space-x-1.5 shadow-sm">
                         <span>🚚</span>
                         <span>Gửi Vận Đơn</span>
                     </button>
@@ -3924,13 +3955,40 @@
     // 4. Ship Order Modal Handlers
     function openHaravanShipModal(orderId, orderNumber) {
         currentHaravanOrderId = orderId;
-        if (!orderNumber) {
-            const found = currentOrdersCache.find(x => String(x.id) === String(orderId));
-            if (found) orderNumber = found.order_number || ('#' + found.id);
+        const found = (currentDetailOrder && String(currentDetailOrder.id) === String(orderId))
+            ? currentDetailOrder
+            : currentOrdersCache.find(x => String(x.id) === String(orderId));
+        if (!orderNumber && found) {
+            orderNumber = found.order_number || ('#' + found.id);
         }
         document.getElementById('ship-modal-order-number').textContent = orderNumber || orderId;
-        document.getElementById('ship-input-tracking').value = '';
+        const internal = (found && found.internal) || {};
+        document.getElementById('ship-input-tracking').value = internal.tracking_code || '';
+        const carrierSelect = document.getElementById('ship-select-carrier');
+        const savedCarrier = internal.shipping_carrier || internal.carrier || '';
+        if (carrierSelect && savedCarrier && Array.from(carrierSelect.options).some(opt => opt.value === savedCarrier)) {
+            carrierSelect.value = savedCarrier;
+        }
         document.getElementById('ship-input-note').value = '';
+        const fileInput = document.getElementById('ship-input-file');
+        if (fileInput) fileInput.value = '';
+
+        const existingInfoEl = document.getElementById('ship-existing-file-info');
+        if (existingInfoEl) {
+            if (internal.tracking_file) {
+                const rawUrl = String(internal.tracking_file || '').trim();
+                const safeHref = (/^https?:\/\//i.test(rawUrl) || rawUrl.startsWith('/')) ? escapeHtml(rawUrl) : '';
+                const safeName = escapeHtml(internal.tracking_file_name || 'File vận đơn hiện tại');
+                existingInfoEl.innerHTML = safeHref
+                    ? `Đã có file đính kèm: <a href="${safeHref}" target="_blank" rel="noopener noreferrer" class="font-bold underline text-emerald-900 hover:text-emerald-700">${safeName}</a> (chọn file mới để thay thế)`
+                    : `Đã có file đính kèm: <span class="font-bold">${safeName}</span> (chọn file mới để thay thế)`;
+                existingInfoEl.classList.remove('hidden');
+            } else {
+                existingInfoEl.innerHTML = '';
+                existingInfoEl.classList.add('hidden');
+            }
+        }
+
         const modal = document.getElementById('haravan-ship-modal');
         if (modal) {
             modal.classList.remove('hidden');
@@ -3952,16 +4010,37 @@
         const carrier = document.getElementById('ship-select-carrier').value;
         const tracking = document.getElementById('ship-input-tracking').value.trim();
         const note = document.getElementById('ship-input-note').value.trim();
+        const fileInput = document.getElementById('ship-input-file');
+        const file = fileInput && fileInput.files && fileInput.files[0];
 
         if (!tracking) {
             showToast('Vui lòng nhập mã vận đơn giao hàng.', 'warning');
             return;
         }
 
+        const wasViewingShipped = Boolean(
+            currentDetailOrder && String(currentDetailOrder.id) === String(currentHaravanOrderId)
+        );
         const btn = document.getElementById('btn-confirm-ship');
         btn.disabled = true;
 
         try {
+            if (file) {
+                showToast(`Đang tải lên file vận đơn (${file.name})...`, 'info');
+                const formData = new FormData();
+                formData.append('file', file);
+                formData.append('file_type', 'tracking');
+                const uploadRes = await authFetch(`/api/v1/haravan/orders/${encodeURIComponent(currentHaravanOrderId)}/files/upload`, {
+                    method: 'POST',
+                    body: formData,
+                });
+                const uploadJson = await uploadRes.json().catch(() => ({}));
+                if (!uploadRes.ok || !uploadJson.success) {
+                    showToast(`Lỗi tải lên file vận đơn: ${uploadJson.message || 'Không thể tải tệp'}`, 'error');
+                    return;
+                }
+            }
+
             const res = await authFetch(`/api/v1/haravan/orders/${encodeURIComponent(currentHaravanOrderId)}/ship`, {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
@@ -3975,6 +4054,10 @@
             if (res.ok && json.success) {
                 showToast('Đã lưu vận đơn và chuyển trạng thái sang "Đã gửi vận đơn"!', 'success');
                 closeHaravanShipModal();
+                if (wasViewingShipped && json.data) {
+                    currentDetailOrder = json.data;
+                    renderHaravanDetailModal(json.data);
+                }
                 loadOrdersFeed();
             } else {
                 showToast(`Lỗi: ${json.message || 'Không thể lưu vận đơn'}`, 'error');
@@ -4063,94 +4146,236 @@
         }
     }
 
-    // ShopeeMart Airway Bill Modal
+    // ShopeeMart Airway Bill Modal & Barcode/QR Generators
+    let currentAwbOrderSn = null;
+
+    const CODE128_PATTERNS = [
+        '212222','222122','222221','121223','121322','131222','122213','122312','132212','221213',
+        '221312','231212','112232','122132','122231','113222','123122','123221','223211','221132',
+        '221231','213212','223112','312131','311222','321122','321221','312212','322112','322211',
+        '212123','212321','232121','111323','131123','131321','112313','132113','132311','211313',
+        '231113','231311','112133','112331','132131','113123','113321','133121','313121','211331',
+        '231131','213113','213311','213131','311123','311321','331121','312113','312311','332111',
+        '314111','221411','431111','111224','111422','121124','121421','141122','141221','112214',
+        '112412','122114','122411','142112','142211','241211','221114','413111','241112','134111',
+        '111242','121142','121241','114212','124112','124211','411212','421112','421211','212141',
+        '214121','412121','111143','111341','131141','114113','114311','411113','411311','113141',
+        '114131','311141','411131','211412','211214','211232','2331112'
+    ];
+
+    function renderCode128Svg(text) {
+        const raw = String(text || '').replace(/[^\x20-\x7F]/g, '').trim() || 'SHOPEEMART';
+        const codes = [104]; // Start B
+        let checksum = 104;
+        for (let i = 0; i < raw.length; i++) {
+            const val = raw.charCodeAt(i) - 32;
+            codes.push(val);
+            checksum += val * (i + 1);
+        }
+        codes.push(checksum % 103);
+        codes.push(106); // Stop
+
+        const quietZone = 8;
+        let x = quietZone;
+        let rects = '';
+        for (let c = 0; c < codes.length; c++) {
+            const pattern = CODE128_PATTERNS[codes[c]] || CODE128_PATTERNS[0];
+            for (let p = 0; p < pattern.length; p++) {
+                const w = parseInt(pattern[p], 10);
+                if (p % 2 === 0) {
+                    rects += `<rect x="${x}" y="2" width="${w}" height="44" fill="#000000"/>`;
+                }
+                x += w;
+            }
+        }
+        const totalWidth = x + quietZone;
+        return `<svg viewBox="0 0 ${totalWidth} 48" preserveAspectRatio="none" class="w-full h-[46px] block" role="img" aria-label="Barcode ${escapeHtml(raw)}"><rect x="0" y="0" width="${totalWidth}" height="48" fill="#ffffff"/>${rects}</svg>`;
+    }
+
+    function renderQrCodeSvg(text) {
+        const payload = String(text || '').trim();
+        if (!payload || typeof window.qrcode !== 'function') return '';
+        const qr = window.qrcode(0, 'M');
+        qr.addData(payload);
+        qr.make();
+        return qr.createSvgTag({ cellSize: 4, margin: 2, scalable: true });
+    }
+
     async function openShopeeAwbModal(orderSn) {
+        currentAwbOrderSn = orderSn;
         const modal = document.getElementById('shopee-awb-modal');
         const container = document.getElementById('shopee-awb-content');
         if (modal) {
             modal.classList.remove('hidden');
             modal.style.display = 'flex';
         }
-        container.innerHTML = `<div class="p-8 text-center text-gray-400">Đang khởi tạo phiếu vận đơn AWB từ Shopee...</div>`;
+        container.innerHTML = `<div class="p-8 text-center text-slate-500 text-xs font-medium">Đang tải dữ liệu phiếu vận đơn ShopeeMart...</div>`;
 
+        const cachedOrder = currentOrdersCache.find(x => x.channel_order_id === orderSn || x.display_order_id === orderSn) || {};
+        let awbData = {};
         try {
-            const [trackRes, awbRes] = await Promise.all([
-                authFetch(`/api/v1/shopeemart/orders/${encodeURIComponent(orderSn)}/tracking`),
-                authFetch(`/api/v1/shopeemart/orders/${encodeURIComponent(orderSn)}/create-awb`, {
-                    method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({ document_type: 'THERMAL_AIR_WAYBILL' })
-                })
-            ]);
-            const trackData = await trackRes.json();
-            const awbData = await awbRes.json();
+            const awbRes = await authFetch(`/api/v1/shopeemart/orders/${encodeURIComponent(orderSn)}/awb-data`);
+            const awbJson = await awbRes.json().catch(() => ({}));
+            if (awbRes.ok && awbJson.success && awbJson.data) {
+                awbData = awbJson.data;
+            } else {
+                showToast(awbJson.message || 'Không thể tải đầy đủ dữ liệu từ Shopee API, hiển thị từ dữ liệu đơn hàng cục bộ.', 'warning');
+            }
+        } catch (err) {
+            console.warn('AWB data fetch fallback to cache:', err);
+        }
 
-            const trackingNo = (trackData.data && (trackData.data.tracking_number || trackData.data.tracking_no)) || ('VN-SPX-' + String(orderSn || '').slice(-8));
-            const orderObj = currentOrdersCache.find(x => x.channel_order_id === orderSn || x.display_order_id === orderSn) || {};
+        const effectiveOrderSn = String(awbData.order_sn || orderSn || '').trim();
+        const trackingNumber = String(awbData.tracking_number || effectiveOrderSn).trim();
+        const carrier = String(awbData.shipping_carrier || 'Shopee Express').trim();
+        const senderName = String(awbData.sender_name || cachedOrder.store_name || ('Nam An Market ' + (cachedOrder.store_code || ''))).trim();
+        const senderAddr = String(awbData.sender_address || cachedOrder.store_address || 'TP. Hồ Chí Minh, Việt Nam').trim();
+        const receiverName = String(awbData.receiver_name || cachedOrder.customer_name || 'Khách hàng Shopee').trim();
+        const receiverPhone = String(awbData.receiver_phone || cachedOrder.customer_phone || '').trim();
+        const receiverAddr = String(awbData.receiver_address || cachedOrder.delivery_address || 'Theo địa chỉ trên hệ thống Shopee').trim();
 
-            let itemsListHtml = '';
-            (orderObj.items || []).forEach(it => {
-                itemsListHtml += `<li class="flex justify-between py-0.5 border-b border-gray-100"><span>${Number(it.quantity || 1)}x ${escapeHtml(it.item_name)}</span><span>${formatVND(it.total_price)}</span></li>`;
+        const rawItems = (Array.isArray(awbData.items) && awbData.items.length > 0)
+            ? awbData.items
+            : (cachedOrder.items || []).map(it => ({
+                name: it.item_name || it.name || 'Sản phẩm ShopeeMart',
+                quantity: Number(it.quantity || 1)
+            }));
+        const totalQty = awbData.total_quantity !== undefined
+            ? Number(awbData.total_quantity || 0)
+            : rawItems.reduce((acc, it) => acc + Math.max(1, Number(it.quantity || 1)), 0);
+
+        const codAmount = Number(awbData.cod_amount !== undefined ? awbData.cod_amount : (awbData.cod ? (cachedOrder.total_amount || 0) : 0)) || 0;
+        const maxWeight = Number(awbData.max_weight_gram || 20000) || 20000;
+        const deliveryInstruction = String(awbData.delivery_instruction || 'Không đồng kiểm.').trim();
+        const selectableTypes = Array.isArray(awbData.selectable_document_types) ? awbData.selectable_document_types : [];
+
+        const isBeCarrier = /\bbe\b|bedelivery/i.test(carrier);
+        const carrierUpper = carrier.toUpperCase();
+        const hasHoaToc = carrierUpper.includes('HỎA TỐC') || carrierUpper.includes('HOA TOC');
+        const hasUuTien = carrierUpper.includes('ƯU TIÊN') || carrierUpper.includes('UU TIEN');
+        const carrierBrandingHtml = isBeCarrier ? `
+            <div class="flex items-center space-x-2 mt-1.5">
+                <span class="text-[#00A8E8] font-black text-2xl leading-none tracking-tighter">be</span>
+                <div class="text-[#DC2626] font-extrabold text-[11px] leading-tight uppercase">
+                    <div>${hasHoaToc ? 'HỎA TỐC' : escapeHtml(carrier)}</div>
+                    ${hasUuTien ? '<div>ƯU TIÊN</div>' : ''}
+                </div>
+            </div>
+        ` : `
+            <div class="mt-1.5 inline-flex items-center space-x-1.5">
+                <span class="px-1.5 py-0.5 rounded bg-slate-900 text-white text-[10px] font-extrabold uppercase tracking-wide">${escapeHtml(carrier)}</span>
+            </div>
+        `;
+
+        const barcodeSvg = renderCode128Svg(trackingNumber || effectiveOrderSn);
+        const qrSvg = renderQrCodeSvg(effectiveOrderSn || trackingNumber);
+
+        let itemsHtml = '';
+        if (rawItems.length > 0) {
+            rawItems.forEach((it, idx) => {
+                const qty = Math.max(1, Number(it.quantity || 1));
+                const name = String(it.name || it.item_name || 'Sản phẩm ShopeeMart').trim();
+                itemsHtml += `<div>${idx + 1}. ${escapeHtml(name)},,SL: ${qty}</div>`;
             });
+        } else {
+            itemsHtml = `<div>1. Đơn hàng thực phẩm tươi sống ShopeeMart,,SL: 1</div>`;
+        }
 
-            container.innerHTML = `
-                <div class="border-2 border-charcoal p-4 rounded-xl font-mono text-xs text-charcoal bg-white space-y-3">
-                    <div class="flex items-center justify-between border-b pb-2">
-                        <div class="flex items-center space-x-2">
-                            <span class="px-2 py-0.5 rounded bg-rose-600 text-white font-bold text-xs">ShopeeMart</span>
-                            <span class="font-bold text-sm">SPX EXPRESS</span>
+        const selectableNoteHtml = selectableTypes.length > 0
+            ? `<div class="no-print mb-2 px-3 py-1.5 rounded-lg bg-emerald-50 border border-emerald-200 text-emerald-800 text-[11px] flex items-center justify-between">
+                    <span>Shopee hỗ trợ định dạng: <strong>${escapeHtml(selectableTypes.join(', '))}</strong></span>
+                    <span class="font-semibold">Bấm "Tải PDF Gốc Shopee" hoặc "In Phiếu AWB"</span>
+               </div>`
+            : `<div class="no-print mb-2 px-3 py-1.5 rounded-lg bg-slate-50 border border-slate-200 text-slate-600 text-[11px]">
+                    Mẫu phiếu vận đơn AWB được dựng từ dữ liệu chính thức của ShopeeMart (${escapeHtml(carrier)}).
+               </div>`;
+
+        container.innerHTML = `
+            ${selectableNoteHtml}
+            <div class="border-2 border-black bg-white text-black max-w-[430px] mx-auto font-sans text-[11px] leading-snug">
+                <!-- Header: Shopee + Carrier & Barcode + Order SN -->
+                <div class="grid grid-cols-12 border-b border-dashed border-black p-2 gap-2 items-start">
+                    <div class="col-span-5">
+                        <div class="flex items-center space-x-1.5">
+                            <svg class="w-6 h-6 shrink-0" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+                                <path d="M8 7V6a4 4 0 018 0v1" stroke="#EE4D2D" stroke-width="1.8" stroke-linecap="round"/>
+                                <rect x="4" y="7" width="16" height="14" rx="2" fill="#EE4D2D"/>
+                                <text x="12" y="17.2" text-anchor="middle" fill="#FFFFFF" font-size="9.5" font-weight="bold" font-family="Arial, sans-serif">S</text>
+                            </svg>
+                            <span class="text-[#EE4D2D] text-xl font-bold tracking-tight leading-none">Shopee</span>
                         </div>
-                        <span class="font-bold text-rose-700">CHUẨN TƯƠI SỐNG</span>
+                        ${carrierBrandingHtml}
                     </div>
-
-                    <!-- Tracking Barcode Simulation -->
-                    <div class="text-center py-2.5 border-y border-dashed border-gray-300 bg-gray-50/50 rounded-lg">
-                        <div class="text-xl sm:text-2xl tracking-[4px] font-black font-mono text-charcoal">${escapeHtml(trackingNo)}</div>
-                        <div class="text-[10px] text-gray-400 mt-1 uppercase font-semibold">Mã Vận Đơn 3PL (Tracking Code)</div>
-                    </div>
-
-                    <!-- Sender & Receiver -->
-                    <div class="grid grid-cols-2 gap-3 text-[11px]">
-                        <div class="p-2.5 rounded-lg bg-surface-low space-y-1">
-                            <div class="font-bold text-gray-500 uppercase text-[9px] tracking-wider">NGƯỜI GỬI:</div>
-                            <div class="font-bold text-charcoal">Nam An Market (${escapeHtml(orderObj.store_name || 'Chi nhánh ' + (orderObj.store_code || '10001'))})</div>
-                            <div class="text-gray-600">${escapeHtml(orderObj.store_address || 'TP. Hồ Chí Minh')}</div>
-                        </div>
-                        <div class="p-2.5 rounded-lg bg-surface-low space-y-1">
-                            <div class="font-bold text-gray-500 uppercase text-[9px] tracking-wider">NGƯỜI NHẬN:</div>
-                            <div class="font-bold text-charcoal">${escapeHtml(orderObj.customer_name || 'Khách Hàng Shopee')}</div>
-                            <div class="text-gray-600 font-bold">${escapeHtml(orderObj.customer_phone || '')}</div>
-                            <div class="text-gray-600">${escapeHtml(orderObj.delivery_address || 'Theo địa chỉ ứng dụng Shopee')}</div>
-                        </div>
-                    </div>
-
-                    <!-- Items Checklist -->
-                    <div class="p-2.5 rounded-lg bg-surface-low text-[11px] space-y-1.5">
-                        <div class="font-bold text-gray-500 uppercase text-[9px] tracking-wider">MẶT HÀNG ĐÓNG GÓI:</div>
-                        <ul class="space-y-0.5 text-gray-700 max-h-24 overflow-y-auto">
-                            ${itemsListHtml || '<li>1x Đơn hàng thực phẩm tươi sống ShopeeMart</li>'}
-                        </ul>
-                    </div>
-
-                    <!-- Order Details Summary -->
-                    <div class="p-2.5 rounded-lg bg-surface-low text-[11px] flex justify-between items-center">
-                        <div>
-                            <div><strong>Mã Đơn Shopee:</strong> ${escapeHtml(orderSn)}</div>
-                            <div><strong>Trạng thái tạo:</strong> ${escapeHtml(awbData.data ? (awbData.data.status || 'READY') : 'READY')}</div>
-                        </div>
-                        <div class="text-right">
-                            <div class="text-[10px] text-gray-400 uppercase font-semibold">TỔNG THU (COD):</div>
-                            <div class="text-base font-extrabold text-primary">${formatVND(orderObj.total_amount || 0)}</div>
-                        </div>
+                    <div class="col-span-7 text-center">
+                        <div class="bg-white px-0.5">${barcodeSvg}</div>
+                        <div class="text-[11px] mt-1">Mã đơn hàng: <strong class="font-bold">${escapeHtml(effectiveOrderSn)}</strong></div>
+                        ${trackingNumber && trackingNumber !== effectiveOrderSn ? `<div class="text-[10px] text-slate-700">Mã vận đơn: <span class="font-mono font-semibold">${escapeHtml(trackingNumber)}</span></div>` : ''}
                     </div>
                 </div>
-            `;
-        } catch(e) {
-            container.innerHTML = `<div class="p-6 text-center text-rose-600 font-bold">Lỗi khi khởi tạo phiếu AWB: ${escapeHtml(e.message)}</div>`;
-        }
+
+                <!-- Sender / Receiver -->
+                <div class="grid grid-cols-2 border-b border-dashed border-black">
+                    <div class="p-2 border-r border-dashed border-black space-y-1">
+                        <div>Từ:</div>
+                        <div class="font-semibold">${escapeHtml(senderName)}</div>
+                        <div class="text-[10.5px] leading-tight whitespace-pre-line">${escapeHtml(senderAddr)}</div>
+                    </div>
+                    <div class="p-2 space-y-1">
+                        <div>Đến:</div>
+                        <div class="font-semibold">${escapeHtml(receiverName)}</div>
+                        <div class="text-[10.5px] leading-tight whitespace-pre-line">${escapeHtml(receiverAddr)}</div>
+                        ${receiverPhone ? `<div class="text-[10.5px] font-medium">SĐT: ${escapeHtml(receiverPhone)}</div>` : ''}
+                    </div>
+                </div>
+
+                <!-- Items Section Header -->
+                <div class="px-2 py-1 border-b border-dashed border-black font-bold text-[11px]">
+                    Nội dung hàng (Tổng SL sản phẩm: ${Number(totalQty)})
+                </div>
+
+                <!-- Items Body & Right QR Column -->
+                <div class="grid grid-cols-12 border-b border-dashed border-black min-h-[205px]">
+                    <div class="col-span-8 p-2 flex flex-col justify-between gap-4">
+                        <div class="space-y-1 text-[11px] leading-snug">
+                            ${itemsHtml}
+                        </div>
+                        <div class="text-[9.5px] italic leading-tight text-black pt-3">
+                            Kiểm tra tên sản phẩm và đối chiếu Mã vận đơn/Mã đơn hàng trên ứng dụng Shopee trước khi nhận hàng (Lưu ý: Một số sản phẩm có thể bị ẩn do danh sách quá dài).
+                        </div>
+                    </div>
+                    <div class="col-span-4 border-l border-dashed border-black flex flex-col">
+                        <div class="p-2.5 flex items-center justify-center border-b border-dashed border-black">
+                            <div class="w-24 h-24 sm:w-28 sm:h-28">${qrSvg}</div>
+                        </div>
+                        <div class="flex-1 min-h-[56px]"></div>
+                    </div>
+                </div>
+
+                <!-- Bottom COD, Weight, Signature & Delivery Instruction -->
+                <div class="p-2 space-y-2">
+                    <div class="grid grid-cols-2 gap-2 items-start">
+                        <div>
+                            <div>Tiền thu Người nhận:</div>
+                            <div class="text-xl sm:text-2xl font-black text-center pt-2 pb-1">${codAmount.toLocaleString('en-US')} VND</div>
+                        </div>
+                        <div>
+                            <div class="text-right text-[10.5px] mb-1">Khối lượng tối đa: ${maxWeight.toLocaleString('en-US')} g</div>
+                            <div class="border border-slate-500 px-2 py-2 text-center min-h-[68px]">
+                                <div class="font-bold text-[11px]">Chữ ký người nhận</div>
+                                <div class="text-[9.5px] italic leading-tight mt-0.5">Xác nhận hàng nguyên vẹn, không móp/méo, bể/vỡ</div>
+                            </div>
+                        </div>
+                    </div>
+                    <div class="text-[11px] pt-1">
+                        <strong>Chỉ dẫn giao hàng:</strong> ${escapeHtml(deliveryInstruction)}
+                    </div>
+                </div>
+            </div>
+        `;
     }
 
     function closeShopeeAwbModal() {
+        currentAwbOrderSn = null;
         const modal = document.getElementById('shopee-awb-modal');
         if (modal) {
             modal.classList.add('hidden');
@@ -4176,6 +4401,7 @@
     window.executeHaravanComplete = executeHaravanComplete;
     window.openShopeeAwbModal = openShopeeAwbModal;
     window.closeShopeeAwbModal = closeShopeeAwbModal;
+    window.downloadShopeeAwbPdf = downloadShopeeAwbPdf;
     window.openCancelModal = openCancelModal;
     window.openHaravanCancelModal = openHaravanCancelModal;
     window.closeCancelModal = closeCancelModal;
@@ -4236,8 +4462,11 @@
                 showToast(`Đã tải file PDF vận đơn AWB cho đơn #${orderSn}!`, 'success');
                 return;
             }
-            const data = await res.json();
-            if (res.ok && data.success) {
+            const data = await res.json().catch(() => ({}));
+            if (data.error_code === 'SHOPEE_AWB_UNAVAILABLE' || (data.data && data.data.fallback_template_available)) {
+                showToast(data.message || 'Shopee chưa cấp file PDF vận đơn gốc. Đang mở mẫu vận đơn nội bộ để in...', 'warning');
+                openShopeeAwbModal(orderSn);
+            } else if (res.ok && data.success) {
                 showToast(`Đã tải phiếu vận đơn AWB cho đơn #${orderSn}! Mở bản xem trước để in.`, 'success');
                 openShopeeAwbModal(orderSn);
             } else {

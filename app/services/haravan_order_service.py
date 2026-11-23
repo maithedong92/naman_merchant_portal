@@ -1,5 +1,5 @@
 import asyncio
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import logging
 import re
 from typing import Any, Dict, List, Optional, Tuple
@@ -290,6 +290,179 @@ class HaravanOrderService:
             self.count_incomplete_orders_sync,
             current_user,
             store_code,
+        )
+
+    @staticmethod
+    def _parse_vn_datetime(val: Any) -> Optional[datetime]:
+        """Parse ISO string or naive/aware datetime into Vietnam UTC+7 aware datetime."""
+        vn_tz = timezone(timedelta(hours=7))
+        if val is None:
+            return None
+        if isinstance(val, datetime):
+            dt = val
+        elif isinstance(val, str):
+            raw = val.strip()
+            if not raw:
+                return None
+            if raw.endswith("Z"):
+                raw = raw[:-1] + "+00:00"
+            try:
+                dt = datetime.fromisoformat(raw)
+            except ValueError:
+                return None
+        else:
+            return None
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        return dt.astimezone(vn_tz)
+
+    def get_orders_summary_sync(
+        self,
+        current_user: User,
+        store_code: Optional[str] = None,
+        source: Optional[str] = None,
+        search: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """
+        Compute live KPI summary counts across all Haravan orders in user scope
+        independent of pagination or currently selected pipeline tab.
+        """
+        col = self._get_orders_collection()
+        user_store = self._get_user_store(current_user)
+        has_global_access = self._has_global_access(current_user, allow_read_only=True)
+
+        if not has_global_access and not user_store:
+            return {
+                "total_orders": 0,
+                "unassigned_count": 0,
+                "assigned_count": 0,
+                "packed_count": 0,
+                "shipped_count": 0,
+                "completed_count": 0,
+                "completed_today_count": 0,
+                "revenue_today": 0.0,
+            }
+
+        base_clauses: List[Dict[str, Any]] = []
+        if not has_global_access:
+            base_clauses.append({"internal.assigned_store": user_store})
+        elif store_code:
+            base_clauses.append({"internal.assigned_store": store_code})
+
+        if source and source != "Tất cả nguồn":
+            base_clauses.append({"source": source.lower()})
+
+        if search and search.strip():
+            kw = re.escape(search.strip())
+            regex = {"$regex": kw, "$options": "i"}
+            base_clauses.append({
+                "$or": [
+                    {"order_number": regex},
+                    {"customer.phone": regex},
+                    {"shipping_address.phone": regex},
+                    {"customer.first_name": regex},
+                    {"customer.last_name": regex},
+                    {"billing_address.name": regex},
+                ]
+            })
+
+        def _with_extra(*extra: Dict[str, Any]) -> Dict[str, Any]:
+            clauses = [*base_clauses, *extra]
+            if not clauses:
+                return {}
+            if len(clauses) == 1:
+                return clauses[0]
+            return {"$and": clauses}
+
+        total_orders = int(col.count_documents(_with_extra()))
+
+        if has_global_access and not store_code:
+            unassigned_count = int(
+                col.count_documents(
+                    _with_extra(
+                        {
+                            "$or": [
+                                {"internal.assigned_store": None},
+                                {"internal.assigned_store": {"$exists": False}},
+                                {"internal.assigned_store": ""},
+                            ]
+                        },
+                        {"cancelled_status": {"$ne": "cancelled"}},
+                        {"internal.order_processing_status": {"$nin": ["Hoàn thành", "Đã hủy"]}},
+                    )
+                )
+            )
+        else:
+            unassigned_count = 0
+
+        assigned_count = int(col.count_documents(_with_extra({"internal.order_processing_status": "Đã phân tuyến"})))
+        packed_count = int(col.count_documents(_with_extra({"internal.order_processing_status": "Đã đóng gói"})))
+        shipped_count = int(col.count_documents(_with_extra({"internal.order_processing_status": "Đã gửi vận đơn"})))
+
+        completed_query = _with_extra({"internal.order_processing_status": "Hoàn thành"})
+        completed_cursor = col.find(
+            completed_query,
+            {
+                "internal.completed_at": 1,
+                "internal.completion_info.completed_at": 1,
+                "internal.completion_info.actual_total": 1,
+                "internal.actual_total": 1,
+                "total_price": 1,
+                "created_at": 1,
+            },
+        )
+        vn_tz = timezone(timedelta(hours=7))
+        start_of_day_vn = datetime.now(vn_tz).replace(hour=0, minute=0, second=0, microsecond=0)
+        completed_count = 0
+        completed_today_count = 0
+        revenue_today = 0.0
+        for doc in completed_cursor:
+            completed_count += 1
+            internal = doc.get("internal") if isinstance(doc.get("internal"), dict) else {}
+            comp_info = internal.get("completion_info") if isinstance(internal.get("completion_info"), dict) else {}
+            comp_dt = (
+                self._parse_vn_datetime(internal.get("completed_at"))
+                or self._parse_vn_datetime(comp_info.get("completed_at"))
+                or self._parse_vn_datetime(doc.get("created_at"))
+            )
+            if comp_dt and comp_dt >= start_of_day_vn:
+                completed_today_count += 1
+                amt = comp_info.get("actual_total")
+                if amt is None:
+                    amt = internal.get("actual_total")
+                if amt is None:
+                    amt = doc.get("total_price")
+                try:
+                    revenue_today += float(amt or 0.0)
+                except (TypeError, ValueError):
+                    pass
+
+        return {
+            "total_orders": total_orders,
+            "unassigned_count": unassigned_count,
+            "assigned_count": assigned_count,
+            "packed_count": packed_count,
+            "shipped_count": shipped_count,
+            "completed_count": completed_count,
+            "completed_today_count": completed_today_count,
+            "revenue_today": round(revenue_today, 2),
+        }
+
+    async def get_orders_summary(
+        self,
+        current_user: User,
+        store_code: Optional[str] = None,
+        source: Optional[str] = None,
+        search: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        loop = asyncio.get_running_loop()
+        return await loop.run_in_executor(
+            None,
+            self.get_orders_summary_sync,
+            current_user,
+            store_code,
+            source,
+            search,
         )
 
     def get_order_by_id_or_number_sync(self, order_id_or_sn: str) -> Optional[Dict[str, Any]]:
@@ -722,6 +895,10 @@ class HaravanOrderService:
         - Cập nhật trạng thái 'Đã hủy'
         """
         self._ensure_can_mutate(current_user)
+        clean_note = (note or "").strip()
+        if len(clean_note) < 5:
+            raise BadRequestError("Vui lòng nhập nội dung chi tiết lý do hủy đơn (tối thiểu 5 ký tự).")
+
         order = await self.get_order_detail(order_id_or_sn, current_user)
         cur_status = order.get("internal", {}).get("order_processing_status")
         if cur_status in ("Hoàn thành", "Đã hủy"):
@@ -732,14 +909,12 @@ class HaravanOrderService:
 
         cancel_info = {
             "reason": reason,
-            "note": note,
+            "note": clean_note,
             "cancelled_by": username,
             "cancelled_at": now_str,
         }
 
-        history_note = f"Hủy đơn hàng - Lý do: {reason}"
-        if note:
-            history_note += f" - Ghi chú: {note}"
+        history_note = f"Hủy đơn hàng - Lý do: {reason} - Ghi chú: {clean_note}"
 
         col = self._get_orders_collection()
         await self._atomic_find_one_and_update(
@@ -750,7 +925,7 @@ class HaravanOrderService:
                     "internal.order_processing_status": "Đã hủy",
                     "internal.cancel_info": cancel_info,
                     "internal.cancel_reason": reason,
-                    "internal.cancel_note": note,
+                    "internal.cancel_note": clean_note,
                     "internal.cancelled_by": username,
                     "internal.cancelled_at": now_str,
                 },

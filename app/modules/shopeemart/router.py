@@ -1152,6 +1152,41 @@ async def batch_update_outlet_stock_endpoint(
 # 5. Logistics, Tracking & Airway Bill (AWB) Printing Endpoints
 # ==============================================================================
 
+async def _resolve_shop_id_for_order(
+    db: AsyncSession,
+    order: Optional[UnifiedOrder],
+    explicit_shop_id: Optional[str] = None,
+) -> Optional[str]:
+    """Resolve the Shopee Outlet shop_id owning an order when shop_id query param is omitted."""
+    if explicit_shop_id and str(explicit_shop_id).strip():
+        return str(explicit_shop_id).strip()
+    if order is not None:
+        raw_p = getattr(order, "raw_payload", None)
+        if isinstance(raw_p, dict):
+            nested_data = raw_p.get("data") if isinstance(raw_p.get("data"), dict) else {}
+            raw_sid = str(raw_p.get("shop_id") or nested_data.get("shop_id") or "").strip()
+            if raw_sid.isdigit():
+                return raw_sid
+        store_id_val = getattr(order, "store_id", None)
+        if store_id_val:
+            try:
+                scm_res = await db.execute(
+                    select(StoreChannelMapping.partner_store_id)
+                    .join(Channel, Channel.id == StoreChannelMapping.channel_id)
+                    .where(
+                        Channel.code.in_(["SHOPEEMART", "SHOPEE_MART"]),
+                        StoreChannelMapping.store_id == store_id_val,
+                        StoreChannelMapping.is_active == True,
+                    )
+                )
+                mapped_sid = scm_res.scalar_one_or_none()
+                if mapped_sid:
+                    return str(mapped_sid).strip()
+            except Exception:
+                pass
+    return None
+
+
 @router.get(
     "/orders/{order_sn}/tracking",
     response_model=APIResponse[Dict[str, Any]],
@@ -1163,8 +1198,9 @@ async def get_shopee_tracking(
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_active_user),
 ):
-    await _authorize_shopeemart_access(db, current_user, order_sn=order_sn, shop_id=shop_id)
-    result = await shopeemart_client.get_tracking_number(order_sn=order_sn, shop_id=shop_id)
+    order = await _authorize_shopeemart_access(db, current_user, order_sn=order_sn, shop_id=shop_id)
+    effective_shop = await _resolve_shop_id_for_order(db, order, shop_id)
+    result = await shopeemart_client.get_tracking_number(order_sn=order_sn, shop_id=effective_shop)
     return APIResponse.ok(
         data=result,
         message=f"Đã truy vấn mã vận đơn đơn hàng #{order_sn}."
@@ -1180,13 +1216,16 @@ async def create_shopee_awb(
     order_sn: str,
     payload: Optional[ShopeeMartCreateShippingDocRequest] = None,
     shop_id: Optional[str] = Query(None),
+    db: AsyncSession = Depends(get_db),
     current_user: User = Depends(require_store_manager),
 ):
+    order = await _authorize_shopeemart_access(db, current_user, order_sn=order_sn, shop_id=shop_id)
+    effective_shop = await _resolve_shop_id_for_order(db, order, shop_id)
     doc_type = payload.document_type if payload else "THERMAL_AIR_WAYBILL"
     result = await shopeemart_client.create_shipping_document(
         order_sn=order_sn,
         document_type=doc_type,
-        shop_id=shop_id
+        shop_id=effective_shop,
     )
     return APIResponse.ok(
         data=result,
@@ -1205,17 +1244,172 @@ async def download_shopee_awb(
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_active_user),
 ):
-    await _authorize_shopeemart_access(db, current_user, order_sn=order_sn, shop_id=shop_id)
-    pdf_bytes = await shopeemart_client.download_shipping_document_bytes(
-        order_sn=order_sn,
-        document_type=document_type,
-        shop_id=shop_id,
-    )
+    order = await _authorize_shopeemart_access(db, current_user, order_sn=order_sn, shop_id=shop_id)
+    effective_shop = await _resolve_shop_id_for_order(db, order, shop_id)
+    try:
+        pdf_bytes, used_type = await shopeemart_client.fetch_or_create_shipping_document_pdf(
+            order_sn=order_sn,
+            document_type=document_type,
+            shop_id=effective_shop,
+        )
+    except (ValueError, RuntimeError) as awb_ex:
+        return JSONResponse(
+            status_code=422,
+            content=APIResponse.fail(
+                message=f"Không thể tải PDF vận đơn gốc từ Shopee ({awb_ex}). Bạn vẫn có thể dùng mẫu phiếu in nội bộ.",
+                error_code="SHOPEE_AWB_UNAVAILABLE",
+                data={
+                    "order_sn": order_sn,
+                    "fallback_template_available": True,
+                },
+            ).model_dump(),
+        )
     safe_order_sn = re.sub(r"[^A-Za-z0-9_-]", "", order_sn)
     return Response(
         content=pdf_bytes,
         media_type="application/pdf",
-        headers={"Content-Disposition": f"inline; filename=Shopee_AWB_{safe_order_sn}.pdf"},
+        headers={
+            "Content-Disposition": f"inline; filename=Shopee_AWB_{safe_order_sn}.pdf",
+            "X-Shopee-Document-Type": used_type,
+        },
+    )
+
+
+@router.get(
+    "/orders/{order_sn}/awb-data",
+    response_model=APIResponse[Dict[str, Any]],
+    summary="Lấy đầy đủ dữ liệu tạo mẫu phiếu vận đơn AWB ShopeeMart",
+)
+async def get_shopee_awb_data(
+    order_sn: str,
+    shop_id: Optional[str] = Query(None),
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_active_user),
+):
+    auth_order = await _authorize_shopeemart_access(db, current_user, order_sn=order_sn, shop_id=shop_id)
+    effective_shop = await _resolve_shop_id_for_order(db, auth_order, shop_id)
+
+    order_full: Optional[UnifiedOrder] = None
+    try:
+        full_res = await db.execute(
+            select(UnifiedOrder)
+            .where(UnifiedOrder.channel_order_id == order_sn)
+            .options(selectinload(UnifiedOrder.items), selectinload(UnifiedOrder.store))
+        )
+        order_full = full_res.scalars().first()
+    except Exception:
+        order_full = auth_order
+
+    raw_p = dict(order_full.raw_payload) if (order_full and isinstance(order_full.raw_payload, dict)) else {}
+    live_detail: Dict[str, Any] = {}
+    if shopeemart_client.is_configured:
+        try:
+            od = await shopeemart_client.get_order_detail(order_sn=order_sn, shop_id=effective_shop)
+            olist = (od.get("response") or {}).get("order_list") or []
+            if olist and isinstance(olist[0], dict):
+                live_detail = olist[0]
+        except Exception:
+            live_detail = {}
+
+    tracking_number = str(raw_p.get("tracking_number") or "").strip()
+    if not tracking_number:
+        try:
+            tr = await shopeemart_client.get_tracking_number(order_sn=order_sn, shop_id=effective_shop)
+            tracking_number = str(((tr.get("response") or {}).get("tracking_number")) or "").strip()
+        except Exception:
+            tracking_number = ""
+
+    selectable_types = []
+    if shopeemart_client.is_configured:
+        try:
+            pkgs_p = live_detail.get("package_list") or raw_p.get("package_list") or []
+            pkg_num = str(pkgs_p[0].get("package_number") or "") if (pkgs_p and isinstance(pkgs_p[0], dict)) else None
+            p_res = await shopeemart_client.get_shipping_document_parameter(
+                order_sn=order_sn, shop_id=effective_shop, package_number=pkg_num or None
+            )
+            rlist = (p_res.get("response") or {}).get("result_list") or []
+            if rlist and isinstance(rlist[0], dict):
+                selectable_types = [str(t) for t in (rlist[0].get("selectable_shipping_document_type") or []) if t]
+        except Exception:
+            selectable_types = []
+
+    merged = {**raw_p, **live_detail}
+    pkgs = merged.get("package_list") if isinstance(merged.get("package_list"), list) else []
+    pkg0 = pkgs[0] if (pkgs and isinstance(pkgs[0], dict)) else {}
+    shipping_carrier = str(
+        merged.get("shipping_carrier")
+        or pkg0.get("shipping_carrier")
+        or "Shopee Express"
+    )
+    is_cod = bool(merged.get("cod", False))
+    total_amt = float(
+        merged.get("total_amount")
+        if merged.get("total_amount") is not None
+        else (getattr(order_full, "total_amount", 0.0) or 0.0)
+    )
+    cod_amount = total_amt if is_cod else 0.0
+    weight_gram = int(pkg0.get("parcel_chargeable_weight_gram") or 0) or 20000
+
+    recipient = merged.get("recipient_address") if isinstance(merged.get("recipient_address"), dict) else {}
+    store_obj = getattr(order_full, "store", None) if order_full else None
+    sender_name = getattr(store_obj, "name", None) or "Nam An Market"
+    sender_address = getattr(store_obj, "address", None) or "TP. Hồ Chí Minh, Việt Nam"
+
+    receiver_name = str(recipient.get("name") or getattr(order_full, "customer_name", None) or "Khách hàng Shopee")
+    receiver_phone = str(recipient.get("phone") or getattr(order_full, "customer_phone", None) or "")
+    receiver_address = str(
+        recipient.get("full_address")
+        or getattr(order_full, "delivery_address", None)
+        or "Theo địa chỉ trên hệ thống Shopee"
+    )
+
+    items_out = []
+    if order_full and getattr(order_full, "items", None):
+        for it in order_full.items:
+            items_out.append({
+                "sku": it.sku,
+                "name": it.item_name,
+                "quantity": int(it.quantity or 1),
+                "total_price": float(it.total_price or 0.0),
+            })
+    else:
+        for it in (merged.get("item_list") or []):
+            if not isinstance(it, dict):
+                continue
+            qty = int(it.get("model_quantity_purchased") or it.get("quantity") or 1)
+            price = float(it.get("model_discounted_price") or it.get("price") or 0.0)
+            name = str(it.get("item_name") or it.get("model_name") or "Sản phẩm ShopeeMart").strip()
+            items_out.append({
+                "sku": str(it.get("model_sku") or it.get("item_sku") or ""),
+                "name": name,
+                "quantity": qty,
+                "total_price": price * qty,
+            })
+
+    total_qty = sum(max(1, int(it.get("quantity", 1))) for it in items_out)
+
+    return APIResponse.ok(
+        data={
+            "order_sn": order_sn,
+            "order_status": str(merged.get("order_status") or (order_full.status.value if order_full else "")),
+            "shop_id": effective_shop,
+            "tracking_number": tracking_number or order_sn,
+            "package_number": pkg0.get("package_number"),
+            "shipping_carrier": shipping_carrier,
+            "cod": is_cod,
+            "cod_amount": cod_amount,
+            "max_weight_gram": weight_gram,
+            "sender_name": sender_name,
+            "sender_address": sender_address,
+            "receiver_name": receiver_name,
+            "receiver_phone": receiver_phone,
+            "receiver_address": receiver_address,
+            "items": items_out,
+            "total_quantity": total_qty,
+            "delivery_instruction": "Không đồng kiểm.",
+            "selectable_document_types": selectable_types,
+        },
+        message=f"Đã tải dữ liệu vận đơn ShopeeMart #{order_sn}.",
     )
 
 

@@ -399,6 +399,9 @@ class ShopeeMartChannelAdapter(BaseChannelAdapter):
                         merged["recipient_address"] = fetched_detail["recipient_address"]
                     if fetched_detail.get("total_amount") is not None:
                         merged["total_amount"] = fetched_detail["total_amount"]
+                    for meta_k in ("shipping_carrier", "cod", "package_list", "buyer_username"):
+                        if fetched_detail.get(meta_k) is not None and meta_k not in data:
+                            merged[meta_k] = fetched_detail[meta_k]
                     data = merged
             except Exception as detail_ex:
                 logger.warning(f"Could not enrich ShopeeMart order {order_sn} via get_order_detail: {detail_ex}")
@@ -471,6 +474,9 @@ class ShopeeMartChannelAdapter(BaseChannelAdapter):
         raw_payload_to_store = dict(payload) if isinstance(payload, dict) else {"raw": payload}
         if raw_items and "item_list" not in raw_payload_to_store:
             raw_payload_to_store["item_list"] = raw_items
+        for meta_k in ("shipping_carrier", "cod", "package_list", "order_status", "recipient_address", "buyer_username", "tracking_number"):
+            if data.get(meta_k) is not None and meta_k not in raw_payload_to_store:
+                raw_payload_to_store[meta_k] = data[meta_k]
 
         order_data = {
             "display_order_id": order_sn[-8:] if len(order_sn) >= 8 else order_sn,
@@ -496,9 +502,29 @@ class ShopeeMartChannelAdapter(BaseChannelAdapter):
                 db=db
             )
 
+            # Enrich existing order metadata when re-polled with richer logistics/COD/address details
+            meta_updated = False
+            if not created:
+                has_rich_meta = any(data.get(k) is not None for k in ("shipping_carrier", "cod", "package_list", "recipient_address"))
+                if has_rich_meta:
+                    prev_raw = dict(order.raw_payload) if isinstance(getattr(order, "raw_payload", None), dict) else {}
+                    merged_raw = {**prev_raw, **raw_payload_to_store}
+                    if merged_raw != prev_raw:
+                        order.raw_payload = merged_raw
+                        meta_updated = True
+                if customer_name and not getattr(order, "customer_name", None):
+                    order.customer_name = customer_name
+                    meta_updated = True
+                if customer_phone and not getattr(order, "customer_phone", None):
+                    order.customer_phone = customer_phone
+                    meta_updated = True
+                if full_addr and not getattr(order, "delivery_address", None):
+                    order.delivery_address = full_addr
+                    meta_updated = True
+
             # If order already existed and status changed, update its status
             if not created and order.status != order_status:
-                await OrderService.update_order_status(
+                order = await OrderService.update_order_status(
                     order_id=order.id,
                     payload=OrderStatusUpdateSchema(
                         new_status=order_status,
@@ -508,6 +534,8 @@ class ShopeeMartChannelAdapter(BaseChannelAdapter):
                     db=db,
                     sync_to_channel=False
                 )
+            elif meta_updated:
+                await db.commit()
 
             return {
                 "code": 0,
@@ -694,7 +722,7 @@ class ShopeeMartChannelAdapter(BaseChannelAdapter):
                         "shop_id": s_id,
                         "data": {
                             "order_sn": o_sn,
-                            "status": entry.get("order_status") or "READY_TO_SHIP",
+                            "status": entry.get("order_status"),
                             "shop_id": s_id
                         }
                     }).encode("utf-8")

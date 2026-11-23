@@ -880,7 +880,10 @@ class ShopeeMartClient:
             shop_id=shop_id,
             params={
                 "order_sn_list": order_sn,
-                "response_optional_fields": "recipient_address,item_list,total_amount,buyer_user,cancel_reason"
+                "response_optional_fields": (
+                    "recipient_address,item_list,total_amount,buyer_user,"
+                    "cancel_reason,shipping_carrier,cod,package_list"
+                ),
             }
         )
 
@@ -1414,22 +1417,28 @@ class ShopeeMartClient:
         self,
         order_sn: str,
         document_type: str = "THERMAL_AIR_WAYBILL",
-        shop_id: Optional[str] = None
+        shop_id: Optional[str] = None,
+        package_number: Optional[str] = None,
+        tracking_number: Optional[str] = None,
     ) -> Dict[str, Any]:
         """
         Generate printable shipping document / AWB label.
         Endpoint: POST /api/v2/logistics/create_shipping_document
         """
+        entry: Dict[str, Any] = {
+            "order_sn": order_sn,
+            "shipping_document_type": document_type,
+        }
+        if package_number:
+            entry["package_number"] = package_number
+        if tracking_number:
+            entry["tracking_number"] = tracking_number
+
         return await self.call_api(
             method="POST",
             path="/api/v2/logistics/create_shipping_document",
             shop_id=shop_id,
-            body={
-                "order_list": [{
-                    "order_sn": order_sn,
-                    "shipping_document_type": document_type
-                }]
-            }
+            body={"order_list": [entry]},
         )
 
     async def update_price(
@@ -1489,32 +1498,44 @@ class ShopeeMartClient:
         self,
         order_sn: str,
         shop_id: Optional[str] = None,
+        package_number: Optional[str] = None,
     ) -> Dict[str, Any]:
         """
         Query available shipping document type and parameters for an order.
-        Endpoint: GET /api/v2/logistics/get_shipping_document_parameter
+        Endpoint: POST /api/v2/logistics/get_shipping_document_parameter
         """
+        entry: Dict[str, Any] = {"order_sn": order_sn}
+        if package_number:
+            entry["package_number"] = package_number
         return await self.call_api(
-            method="GET",
+            method="POST",
             path="/api/v2/logistics/get_shipping_document_parameter",
             shop_id=shop_id,
-            params={"order_sn": order_sn},
+            body={"order_list": [entry]},
         )
 
     async def get_shipping_document_result(
         self,
         order_sn: str,
+        document_type: str = "THERMAL_AIR_WAYBILL",
         shop_id: Optional[str] = None,
+        package_number: Optional[str] = None,
     ) -> Dict[str, Any]:
         """
         Check the generation status of the shipping document (AWB).
-        Endpoint: GET /api/v2/logistics/get_shipping_document_result
+        Endpoint: POST /api/v2/logistics/get_shipping_document_result
         """
+        entry: Dict[str, Any] = {
+            "order_sn": order_sn,
+            "shipping_document_type": document_type,
+        }
+        if package_number:
+            entry["package_number"] = package_number
         return await self.call_api(
-            method="GET",
+            method="POST",
             path="/api/v2/logistics/get_shipping_document_result",
             shop_id=shop_id,
-            params={"order_sn": order_sn},
+            body={"order_list": [entry]},
         )
 
     async def download_shipping_document_bytes(
@@ -1522,6 +1543,7 @@ class ShopeeMartClient:
         order_sn: str,
         document_type: str = "THERMAL_AIR_WAYBILL",
         shop_id: Optional[str] = None,
+        package_number: Optional[str] = None,
     ) -> bytes:
         """
         Download real printable Airway Bill PDF bytes directly from Shopee.
@@ -1545,17 +1567,37 @@ class ShopeeMartClient:
         if target_shop:
             query_params["shop_id"] = target_shop
 
+        entry: Dict[str, Any] = {
+            "order_sn": order_sn,
+            "shipping_document_type": document_type,
+        }
+        if package_number:
+            entry["package_number"] = package_number
+
         full_url = f"{self.base_url}{path}"
         client = self._get_http_client()
         try:
             resp = await client.post(
                 full_url,
                 params=query_params,
-                json={"order_list": [{"order_sn": order_sn, "shipping_document_type": document_type}]},
+                json={"shipping_document_type": document_type, "order_list": [entry]},
                 timeout=30.0,
             )
             resp.raise_for_status()
+            if not resp.content.startswith(b"%PDF"):
+                err_code = "non_pdf_response"
+                err_msg = "Shopee không trả về dữ liệu PDF vận đơn."
+                try:
+                    err_json = resp.json()
+                    if isinstance(err_json, dict):
+                        err_code = str(err_json.get("error") or err_code)
+                        err_msg = str(err_json.get("message") or err_msg)
+                except Exception:
+                    pass
+                raise ValueError(f"Shopee AWB chưa sẵn sàng ({err_code}): {err_msg}")
             return resp.content
+        except ValueError:
+            raise
         except httpx.HTTPError as ex:
             safe_ex = _redact_url_secrets(str(ex))
             logger.error(f"ShopeeMart download_shipping_document_bytes HTTP error: {safe_ex}")
@@ -1575,6 +1617,118 @@ class ShopeeMartClient:
             "bytes_length": len(bytes_data) if bytes_data else 0,
             "message": "sandbox_mode_success" if not self.is_configured else "download_success",
         }
+
+    async def fetch_or_create_shipping_document_pdf(
+        self,
+        order_sn: str,
+        document_type: str = "THERMAL_AIR_WAYBILL",
+        shop_id: Optional[str] = None,
+    ) -> Tuple[bytes, str]:
+        """
+        Fetch printable Shopee AWB PDF bytes, automatically calling create_shipping_document
+        + polling get_shipping_document_result if Shopee requires creating/printing first.
+        Returns: (pdf_bytes, effective_document_type).
+        """
+        if not self.is_configured:
+            pdf = await self.download_shipping_document_bytes(order_sn, document_type, shop_id)
+            return pdf, document_type
+
+        package_number: Optional[str] = None
+        tracking_number: Optional[str] = None
+        selected_doc_type = document_type or "THERMAL_AIR_WAYBILL"
+
+        try:
+            od = await self.get_order_detail(order_sn=order_sn, shop_id=shop_id)
+            olist = (od.get("response") or {}).get("order_list") or []
+            if olist and isinstance(olist[0], dict):
+                pkgs = olist[0].get("package_list") or []
+                if pkgs and isinstance(pkgs[0], dict):
+                    package_number = str(pkgs[0].get("package_number") or "").strip() or None
+        except Exception:
+            package_number = None
+
+        try:
+            tr = await self.get_tracking_number(order_sn=order_sn, shop_id=shop_id)
+            tracking_number = str(((tr.get("response") or {}).get("tracking_number")) or "").strip() or None
+        except Exception:
+            tracking_number = None
+
+        try:
+            param_res = await self.get_shipping_document_parameter(
+                order_sn=order_sn,
+                shop_id=shop_id,
+                package_number=package_number,
+            )
+            rlist = (param_res.get("response") or {}).get("result_list") or []
+            if rlist and isinstance(rlist[0], dict):
+                selectable = [str(x) for x in (rlist[0].get("selectable_shipping_document_type") or []) if x]
+                suggested = str(rlist[0].get("suggest_shipping_document_type") or "").strip()
+                if selectable and selected_doc_type not in selectable:
+                    if "THERMAL_AIR_WAYBILL" in selectable:
+                        selected_doc_type = "THERMAL_AIR_WAYBILL"
+                    elif "NORMAL_AIR_WAYBILL" in selectable:
+                        selected_doc_type = "NORMAL_AIR_WAYBILL"
+                    elif suggested and suggested in selectable:
+                        selected_doc_type = suggested
+                    else:
+                        selected_doc_type = selectable[0]
+        except Exception:
+            pass
+
+        # Step 1: Try downloading directly in case AWB was already created on Seller Centre
+        try:
+            pdf_bytes = await self.download_shipping_document_bytes(
+                order_sn=order_sn,
+                document_type=selected_doc_type,
+                shop_id=shop_id,
+                package_number=package_number,
+            )
+            return pdf_bytes, selected_doc_type
+        except Exception:
+            pass
+
+        # Step 2: Create AWB print task on Shopee and poll until READY
+        create_res = await self.create_shipping_document(
+            order_sn=order_sn,
+            document_type=selected_doc_type,
+            shop_id=shop_id,
+            package_number=package_number,
+            tracking_number=tracking_number,
+        )
+        if create_res.get("error"):
+            raise ValueError(f"Shopee từ chối tạo vận đơn ({create_res.get('error')}): {create_res.get('message')}")
+        c_list = (create_res.get("response") or {}).get("result_list") or []
+        if c_list and isinstance(c_list[0], dict) and c_list[0].get("fail_error"):
+            raise ValueError(f"Shopee từ chối tạo vận đơn ({c_list[0].get('fail_error')}): {c_list[0].get('fail_message')}")
+
+        for _ in range(5):
+            await asyncio.sleep(0.7)
+            try:
+                res_check = await self.get_shipping_document_result(
+                    order_sn=order_sn,
+                    document_type=selected_doc_type,
+                    shop_id=shop_id,
+                    package_number=package_number,
+                )
+                chk_list = (res_check.get("response") or {}).get("result_list") or []
+                if chk_list and isinstance(chk_list[0], dict):
+                    st = str(chk_list[0].get("status") or "").upper()
+                    if st == "FAILED":
+                        raise ValueError(f"Tạo PDF vận đơn Shopee thất bại: {chk_list[0].get('fail_message') or 'FAILED'}")
+                    if st == "READY":
+                        break
+            except ValueError:
+                raise
+            except Exception:
+                continue
+
+        pdf_bytes = await self.download_shipping_document_bytes(
+            order_sn=order_sn,
+            document_type=selected_doc_type,
+            shop_id=shop_id,
+            package_number=package_number,
+        )
+        return pdf_bytes, selected_doc_type
 
     # ==========================================================================
     # 7. Order Enhancements & Buyer Cancellation Handling

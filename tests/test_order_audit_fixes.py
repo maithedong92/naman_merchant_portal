@@ -500,7 +500,7 @@ async def test_haravan_rbac_regex_escape_and_state_machine(unassigned_staff_user
         return_value={"id": "1000", "order_number": "#NA1000", "internal": {"order_processing_status": "Hoàn thành"}}
     )
     with pytest.raises(BadRequestError):
-        await svc.cancel_order("1000", "Đổi ý", "Note", admin)
+        await svc.cancel_order("1000", "Đổi ý", "Khách hàng báo đổi ý hủy đơn", admin)
 
 
 @pytest.mark.asyncio

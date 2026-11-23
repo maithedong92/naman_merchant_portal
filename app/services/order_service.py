@@ -529,70 +529,91 @@ class OrderService:
     @staticmethod
     async def get_order_summary(
         store_id: Optional[str],
-        db: AsyncSession
+        db: AsyncSession,
+        channel_code: Optional[str] = None,
     ) -> Dict[str, Any]:
         """Calculate order metric counters for dashboard KPI tiles (Vietnam UTC+7 day boundary)."""
         now_vn = datetime.now(VN_TZ)
         start_of_day = now_vn.replace(hour=0, minute=0, second=0, microsecond=0).astimezone(timezone.utc)
 
+        family_codes: List[str] = []
+        if channel_code:
+            family_codes = get_channel_family_codes(channel_code) or [channel_code.upper()]
+
+        def _apply_scope(stmt):
+            if store_id:
+                stmt = stmt.where(UnifiedOrder.store_id == store_id)
+            if family_codes:
+                stmt = stmt.join(UnifiedOrder.channel).where(Channel.code.in_(family_codes))
+            return stmt
+
         # Total
-        total_stmt = select(func.count(UnifiedOrder.id))
-        if store_id:
-            total_stmt = total_stmt.where(UnifiedOrder.store_id == store_id)
-        total_orders = (await db.execute(total_stmt)).scalar() or 0
+        total_orders = (await db.execute(_apply_scope(select(func.count(UnifiedOrder.id))))).scalar() or 0
 
         # Pending
-        pending_stmt = select(func.count(UnifiedOrder.id)).where(UnifiedOrder.status == UnifiedOrderStatus.PENDING)
-        if store_id:
-            pending_stmt = pending_stmt.where(UnifiedOrder.store_id == store_id)
-        pending_count = (await db.execute(pending_stmt)).scalar() or 0
+        pending_count = (
+            await db.execute(_apply_scope(select(func.count(UnifiedOrder.id)).where(UnifiedOrder.status == UnifiedOrderStatus.PENDING)))
+        ).scalar() or 0
 
         # Preparing (ACCEPTED or PREPARING)
-        prep_stmt = select(func.count(UnifiedOrder.id)).where(
-            UnifiedOrder.status.in_([UnifiedOrderStatus.ACCEPTED, UnifiedOrderStatus.PREPARING])
-        )
-        if store_id:
-            prep_stmt = prep_stmt.where(UnifiedOrder.store_id == store_id)
-        preparing_count = (await db.execute(prep_stmt)).scalar() or 0
+        preparing_count = (
+            await db.execute(
+                _apply_scope(
+                    select(func.count(UnifiedOrder.id)).where(
+                        UnifiedOrder.status.in_([UnifiedOrderStatus.ACCEPTED, UnifiedOrderStatus.PREPARING])
+                    )
+                )
+            )
+        ).scalar() or 0
 
         # Ready
-        ready_stmt = select(func.count(UnifiedOrder.id)).where(UnifiedOrder.status == UnifiedOrderStatus.READY)
-        if store_id:
-            ready_stmt = ready_stmt.where(UnifiedOrder.store_id == store_id)
-        ready_count = (await db.execute(ready_stmt)).scalar() or 0
+        ready_count = (
+            await db.execute(_apply_scope(select(func.count(UnifiedOrder.id)).where(UnifiedOrder.status == UnifiedOrderStatus.READY)))
+        ).scalar() or 0
 
         # Delivering (PICKED_UP)
-        delivering_stmt = select(func.count(UnifiedOrder.id)).where(UnifiedOrder.status == UnifiedOrderStatus.PICKED_UP)
-        if store_id:
-            delivering_stmt = delivering_stmt.where(UnifiedOrder.store_id == store_id)
-        delivering_count = (await db.execute(delivering_stmt)).scalar() or 0
+        delivering_count = (
+            await db.execute(_apply_scope(select(func.count(UnifiedOrder.id)).where(UnifiedOrder.status == UnifiedOrderStatus.PICKED_UP)))
+        ).scalar() or 0
 
         # Delivered today
-        delivered_stmt = select(func.count(UnifiedOrder.id)).where(
-            UnifiedOrder.status == UnifiedOrderStatus.DELIVERED,
-            UnifiedOrder.created_at >= start_of_day
-        )
-        if store_id:
-            delivered_stmt = delivered_stmt.where(UnifiedOrder.store_id == store_id)
-        delivered_today_count = (await db.execute(delivered_stmt)).scalar() or 0
+        delivered_today_count = (
+            await db.execute(
+                _apply_scope(
+                    select(func.count(UnifiedOrder.id)).where(
+                        UnifiedOrder.status == UnifiedOrderStatus.DELIVERED,
+                        UnifiedOrder.created_at >= start_of_day,
+                    )
+                )
+            )
+        ).scalar() or 0
 
         # Cancelled today
-        cancelled_stmt = select(func.count(UnifiedOrder.id)).where(
-            UnifiedOrder.status == UnifiedOrderStatus.CANCELLED,
-            UnifiedOrder.created_at >= start_of_day
-        )
-        if store_id:
-            cancelled_stmt = cancelled_stmt.where(UnifiedOrder.store_id == store_id)
-        cancelled_today_count = (await db.execute(cancelled_stmt)).scalar() or 0
+        cancelled_today_count = (
+            await db.execute(
+                _apply_scope(
+                    select(func.count(UnifiedOrder.id)).where(
+                        UnifiedOrder.status == UnifiedOrderStatus.CANCELLED,
+                        UnifiedOrder.created_at >= start_of_day,
+                    )
+                )
+            )
+        ).scalar() or 0
 
         # Revenue today (exclude CANCELLED and unaccepted PENDING orders)
-        revenue_stmt = select(func.coalesce(func.sum(UnifiedOrder.total_amount), 0.0)).where(
-            UnifiedOrder.status.not_in([UnifiedOrderStatus.CANCELLED, UnifiedOrderStatus.PENDING]),
-            UnifiedOrder.created_at >= start_of_day
+        revenue_today = float(
+            (
+                await db.execute(
+                    _apply_scope(
+                        select(func.coalesce(func.sum(UnifiedOrder.total_amount), 0.0)).where(
+                            UnifiedOrder.status.not_in([UnifiedOrderStatus.CANCELLED, UnifiedOrderStatus.PENDING]),
+                            UnifiedOrder.created_at >= start_of_day,
+                        )
+                    )
+                )
+            ).scalar()
+            or 0.0
         )
-        if store_id:
-            revenue_stmt = revenue_stmt.where(UnifiedOrder.store_id == store_id)
-        revenue_today = float((await db.execute(revenue_stmt)).scalar() or 0.0)
 
         return {
             "total_orders": total_orders,
@@ -650,6 +671,14 @@ class OrderService:
                 f"Không thể chuyển trạng thái đơn hàng từ '{current_status.value}' sang '{target_status.value}'. "
                 f"Các trạng thái hợp lệ tiếp theo: {[s.value for s in allowed]}"
             )
+
+        if target_status == UnifiedOrderStatus.CANCELLED:
+            changed_by_str = str(data.changed_by or "").strip()
+            is_webhook_update = changed_by_str == "CHANNEL_WEBHOOK" or changed_by_str.endswith("_WEBHOOK")
+            if not is_webhook_update:
+                cancel_detail = str(data.cancellation_reason or data.note or "").strip()
+                if len(cancel_detail) < 5:
+                    raise ValidationError("Vui lòng nhập nội dung chi tiết lý do hủy đơn (tối thiểu 5 ký tự).")
 
         # Update order entity
         order.status = target_status

@@ -32,6 +32,7 @@ router = APIRouter(prefix="/orders", tags=["Unified Orders"])
 async def get_order_summary(
     store_id: Optional[str] = Query(None, description="Filter summary by store UUID"),
     store_code: Optional[str] = Query(None, description="Filter summary by store code e.g. 10001"),
+    channel_code: Optional[str] = Query(None, description="Filter summary by canonical channel code"),
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db)
 ):
@@ -61,7 +62,10 @@ async def get_order_summary(
         res = await db.execute(select(Store.id).where(Store.code == store_code))
         effective_store_id = res.scalar_one_or_none()
 
-    summary = await OrderService.get_order_summary(effective_store_id, db)
+    if channel_code:
+        summary = await OrderService.get_order_summary(effective_store_id, db, channel_code=channel_code)
+    else:
+        summary = await OrderService.get_order_summary(effective_store_id, db)
     return APIResponse.ok(data=OrderSummaryResponse(**summary))
 
 
