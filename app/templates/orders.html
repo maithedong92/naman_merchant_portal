@@ -21,13 +21,22 @@
         background-color: #FFFFFF !important;
     }
     @media print {
-        body * {
+        body {
+            background: #ffffff !important;
+            color: #000000 !important;
+            margin: 0 !important;
+            padding: 0 !important;
+            -webkit-print-color-adjust: exact !important;
+            print-color-adjust: exact !important;
+        }
+        body:not([data-print-target="order"]) * {
             visibility: hidden;
         }
-        #shopee-awb-modal, #shopee-awb-modal * {
+        body:not([data-print-target="order"]) #shopee-awb-modal,
+        body:not([data-print-target="order"]) #shopee-awb-modal * {
             visibility: visible;
         }
-        #shopee-awb-modal {
+        body:not([data-print-target="order"]) #shopee-awb-modal {
             position: fixed;
             inset: 0;
             background: white;
@@ -36,11 +45,62 @@
             justify-content: center !important;
             padding: 0 !important;
         }
+        body[data-print-target="order"] > :not(#order-print-modal) {
+            display: none !important;
+        }
+        body[data-print-target="order"] #order-print-modal {
+            position: static !important;
+            inset: auto !important;
+            display: block !important;
+            overflow: visible !important;
+            height: auto !important;
+            max-height: none !important;
+            background: #ffffff !important;
+            padding: 0 !important;
+            margin: 0 !important;
+        }
+        body[data-print-target="order"] #order-print-dialog,
+        body[data-print-target="order"] #order-print-preview-viewport {
+            position: static !important;
+            display: block !important;
+            overflow: visible !important;
+            width: 100% !important;
+            max-width: none !important;
+            max-height: none !important;
+            border: none !important;
+            border-radius: 0 !important;
+            box-shadow: none !important;
+            background: #ffffff !important;
+            padding: 0 !important;
+            margin: 0 !important;
+        }
+        body[data-print-target="order"] #order-print-sheet {
+            width: 100% !important;
+            max-width: none !important;
+            border: none !important;
+            box-shadow: none !important;
+            margin: 0 !important;
+            padding: 0 !important;
+        }
+        body[data-print-target="order"][data-print-paper="k80"] #order-print-sheet {
+            width: 76mm !important;
+            max-width: 76mm !important;
+            margin: 0 auto !important;
+        }
+        body[data-print-target="order"] .order-print-table thead {
+            display: table-header-group;
+        }
+        body[data-print-target="order"] .order-print-table tr,
+        body[data-print-target="order"] .print-avoid-break {
+            break-inside: avoid;
+            page-break-inside: avoid;
+        }
         .no-print {
             display: none !important;
         }
     }
 </style>
+<style id="order-print-page-style"></style>
 {% endblock %}
 
 {% block content %}
@@ -445,6 +505,10 @@
                 <span id="detail-modal-id-badge" class="px-2.5 py-0.5 rounded-full bg-slate-100 text-xs font-mono text-slate-600 font-bold border border-slate-200"></span>
             </div>
             <div class="flex items-center space-x-2">
+                <button id="detail-modal-print-btn" type="button" onclick="openOrderPrintModal()" class="px-3.5 py-1.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold transition-all shadow-sm flex items-center space-x-1.5" title="Xem trước và in phiếu đơn hàng (Khổ A4 / K80)">
+                    <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M17 17h2a2 2 0 002-2v-4a2 2 0 00-2-2H5a2 2 0 00-2 2v4a2 2 0 002 2h2m2 4h6a2 2 0 002-2v-4a2 2 0 00-2-2H9a2 2 0 00-2 2v4a2 2 0 002 2zm8-12V5a2 2 0 00-2-2H9a2 2 0 00-2 2v4h10z"/></svg>
+                    <span>In đơn hàng</span>
+                </button>
                 <button id="detail-modal-copy-btn" onclick="copyCurrentDetailOrderCode()" class="px-3.5 py-1.5 rounded-xl border border-slate-200 hover:bg-slate-100 text-xs font-bold text-slate-700 transition-all flex items-center space-x-1.5" title="Copy mã đơn hàng">
                     <svg class="w-3.5 h-3.5 text-slate-500" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M8 16H6a2 2 0 01-2-2V6a2 2 0 012-2h8a2 2 0 012 2v2m-6 12h8a2 2 0 002-2v-8a2 2 0 00-2-2h-8a2 2 0 00-2 2v8a2 2 0 002 2z"/></svg>
                     <span id="detail-modal-copy-text">Copy mã đơn</span>
@@ -521,7 +585,7 @@
                 <span>📥</span>
                 <span>Tải PDF Gốc Shopee</span>
             </button>
-            <button onclick="window.print()" class="px-4 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold transition-all shadow-sm flex items-center space-x-2">
+            <button onclick="printShopeeAwb()" class="px-4 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold transition-all shadow-sm flex items-center space-x-2">
                 <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M17 17h2a2 2 0 002-2v-4a2 2 0 00-2-2H5a2 2 0 00-2 2v4a2 2 0 002 2h2m2 4h6a2 2 0 002-2v-4a2 2 0 00-2-2H9a2 2 0 00-2 2v4a2 2 0 002 2zm8-12V5a2 2 0 00-2-2H9a2 2 0 00-2 2v4h10z"/></svg>
                 <span>In Phiếu AWB</span>
             </button>
@@ -796,6 +860,75 @@
             <button id="btn-confirm-complete" onclick="executeHaravanComplete()" class="px-4 py-2 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-bold transition-all shadow-sm">
                 Hoàn Thành Đơn
             </button>
+        </div>
+    </div>
+</div>
+
+<!-- ======================================================================= -->
+<!-- Modal 3B: Professional Order Print Preview Modal (A4/A5 & K80 Thermal)  -->
+<!-- ======================================================================= -->
+<div id="order-print-modal" onclick="handleOrderPrintBackdropClick(event)" class="hidden fixed inset-0 z-[10000] overflow-y-auto bg-slate-950/60 backdrop-blur-sm flex items-center justify-center p-3 sm:p-5" style="display: none;">
+    <div id="order-print-dialog" class="bg-white rounded-3xl max-w-4xl w-full p-5 sm:p-6 border border-slate-200/80 apple-shadow relative text-slate-900 max-h-[94vh] flex flex-col" onclick="event.stopPropagation()">
+        <!-- Header -->
+        <div class="flex items-center justify-between pb-3.5 border-b border-slate-100 shrink-0 no-print">
+            <div class="flex items-center space-x-2.5">
+                <span class="w-2.5 h-2.5 rounded-full bg-emerald-600 shrink-0"></span>
+                <div>
+                    <h3 class="font-extrabold text-sm sm:text-base text-slate-900 leading-tight">Xem Trước &amp; In Phiếu Đơn Hàng</h3>
+                    <p id="order-print-modal-subtitle" class="text-[11px] font-mono text-slate-500 mt-0.5">--</p>
+                </div>
+            </div>
+            <button type="button" onclick="closeOrderPrintModal()" class="w-8 h-8 rounded-xl flex items-center justify-center text-slate-400 hover:text-slate-700 hover:bg-slate-100 text-sm transition-all" title="Đóng xem trước">✕</button>
+        </div>
+
+        <!-- Print Controls Toolbar -->
+        <div class="pt-3 pb-1 flex flex-wrap items-center justify-between gap-2.5 shrink-0 no-print">
+            <div class="inline-flex items-center p-1 rounded-xl bg-slate-100 border border-slate-200/80">
+                <button id="btn-print-format-a4" type="button" onclick="setOrderPrintFormat('a4')" class="px-3 py-1.5 rounded-lg text-xs font-bold transition-all bg-slate-900 text-white shadow-sm">
+                    Khổ A4 / A5
+                </button>
+                <button id="btn-print-format-k80" type="button" onclick="setOrderPrintFormat('k80')" class="px-3 py-1.5 rounded-lg text-xs font-semibold transition-all text-slate-700 hover:text-slate-900">
+                    Khổ K80 (Bill nhiệt)
+                </button>
+            </div>
+
+            <div class="flex flex-wrap items-center gap-x-4 gap-y-1.5 text-xs text-slate-700 font-medium">
+                <label class="inline-flex items-center space-x-1.5 cursor-pointer select-none">
+                    <input id="opt-print-show-prices" type="checkbox" checked data-opt="showPrices" onchange="toggleOrderPrintOption(this.dataset.opt, this.checked)" class="w-3.5 h-3.5 rounded border-slate-300 text-emerald-700 focus:ring-emerald-600">
+                    <span>Hiện giá tiền</span>
+                </label>
+                <label class="inline-flex items-center space-x-1.5 cursor-pointer select-none">
+                    <input id="opt-print-show-internal" type="checkbox" data-opt="showInternalNotes" onchange="toggleOrderPrintOption(this.dataset.opt, this.checked)" class="w-3.5 h-3.5 rounded border-slate-300 text-emerald-700 focus:ring-emerald-600">
+                    <span>Ghi chú nội bộ</span>
+                </label>
+                <label class="inline-flex items-center space-x-1.5 cursor-pointer select-none">
+                    <input id="opt-print-show-checklist" type="checkbox" checked data-opt="showChecklist" onchange="toggleOrderPrintOption(this.dataset.opt, this.checked)" class="w-3.5 h-3.5 rounded border-slate-300 text-emerald-700 focus:ring-emerald-600">
+                    <span>Ô kiểm &amp; Chữ ký</span>
+                </label>
+                <label class="inline-flex items-center space-x-1.5 cursor-pointer select-none">
+                    <input id="opt-print-show-codes" type="checkbox" checked data-opt="showCodes" onchange="toggleOrderPrintOption(this.dataset.opt, this.checked)" class="w-3.5 h-3.5 rounded border-slate-300 text-emerald-700 focus:ring-emerald-600">
+                    <span>Mã vạch &amp; QR</span>
+                </label>
+            </div>
+        </div>
+
+        <!-- Scrollable Live Paper Preview -->
+        <div id="order-print-preview-viewport" class="flex-1 overflow-y-auto bg-slate-100/90 border border-slate-200/80 rounded-2xl p-4 sm:p-6 my-3.5">
+            <div id="order-print-sheet" class="mx-auto">
+                <!-- Injected via JS -->
+            </div>
+        </div>
+
+        <!-- Footer -->
+        <div class="pt-3 border-t border-slate-100 flex flex-wrap items-center justify-between gap-2 shrink-0 no-print">
+            <p class="text-[11px] text-slate-500">Mẹo: Bỏ chọn &quot;Hiện giá tiền&quot; khi in phiếu soạn kho hoặc đơn quà tặng.</p>
+            <div class="flex items-center space-x-2">
+                <button type="button" onclick="closeOrderPrintModal()" class="px-4 py-2 rounded-xl border border-slate-200 text-slate-700 text-xs font-bold hover:bg-slate-100 transition-all">Đóng</button>
+                <button id="btn-execute-order-print" type="button" onclick="executeOrderPrint()" class="px-4 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold transition-all shadow-sm flex items-center space-x-2">
+                    <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M17 17h2a2 2 0 002-2v-4a2 2 0 00-2-2H5a2 2 0 00-2 2v4a2 2 0 002 2h2m2 4h6a2 2 0 002-2v-4a2 2 0 00-2-2H9a2 2 0 00-2 2v4a2 2 0 002 2zm8-12V5a2 2 0 00-2-2H9a2 2 0 00-2 2v4h10z"/></svg>
+                    <span>In Phiếu Ngay</span>
+                </button>
+            </div>
         </div>
     </div>
 </div>
@@ -3751,6 +3884,10 @@
                             const idx = currentOrdersCache.findIndex(x => String(x.id) === String(orderId));
                             if (idx !== -1) currentOrdersCache[idx] = json.data;
                             renderHaravanDetailModal(json.data, false);
+                            const printModalEl = document.getElementById('order-print-modal');
+                            if (printModalEl && !printModalEl.classList.contains('hidden')) {
+                                refreshOrderPrintPreview();
+                            }
                         }
                     }
                 } catch (e) {
@@ -4296,6 +4433,12 @@
 
     async function openShopeeAwbModal(orderSn) {
         currentAwbOrderSn = orderSn;
+        if (document.body) {
+            document.body.dataset.printTarget = 'awb';
+            delete document.body.dataset.printPaper;
+        }
+        const pageStyleEl = document.getElementById('order-print-page-style');
+        if (pageStyleEl) pageStyleEl.textContent = '';
         const modal = document.getElementById('shopee-awb-modal');
         const container = document.getElementById('shopee-awb-content');
         if (modal) {
@@ -4474,6 +4617,953 @@
             modal.classList.add('hidden');
             modal.style.display = 'none';
         }
+        if (document.body && document.body.dataset.printTarget === 'awb') {
+            delete document.body.dataset.printTarget;
+        }
+    }
+
+    // =========================================================================
+    // PROFESSIONAL ORDER PRINT ENGINE (A4/A5 PACKING INVOICE & K80 RECEIPT)
+    // =========================================================================
+    const NAMAN_PRINT_BRANCHES = {
+        '10001': {
+            code: '10001',
+            name: 'Nam An Market - 21 Thảo Điền',
+            address: '21 Thảo Điền, P. Thảo Điền, TP. Thủ Đức, TP.HCM',
+            phone: '028 3519 2200'
+        },
+        '10004': {
+            code: '10004',
+            name: 'Nam An Market - 46 Hưng Phúc',
+            address: '46 Hưng Phúc, Phú Mỹ Hưng, P. Tân Phong, Q.7, TP.HCM',
+            phone: '028 5413 8899'
+        },
+        '10005': {
+            code: '10005',
+            name: 'Nam An Market - 17 Mai Chí Thọ',
+            address: '17 Mai Chí Thọ, P. An Khánh, TP. Thủ Đức, TP.HCM',
+            phone: '028 3620 4455'
+        },
+        '10006': {
+            code: '10006',
+            name: 'Nam An Market - 303 Nguyễn Văn Trỗi',
+            address: '303 Nguyễn Văn Trỗi, P. 1, Q. Tân Bình, TP.HCM',
+            phone: '028 3997 7889'
+        },
+        '10008': {
+            code: '10008',
+            name: 'Nam An Market - Kho Online Ecom',
+            address: 'Kho Online Ecom, TP.HCM',
+            phone: '028 3519 2200'
+        }
+    };
+
+    const ORDER_PRINT_PREFS_KEY = 'naman_order_print_prefs';
+    const DEFAULT_ORDER_PRINT_PREFS = {
+        format: 'a4',
+        showPrices: true,
+        showInternalNotes: false,
+        showChecklist: true,
+        showCodes: true
+    };
+
+    function getOrderPrintPrefs() {
+        try {
+            const raw = localStorage.getItem(ORDER_PRINT_PREFS_KEY);
+            if (!raw) return { ...DEFAULT_ORDER_PRINT_PREFS };
+            const parsed = JSON.parse(raw);
+            return {
+                format: parsed && parsed.format === 'k80' ? 'k80' : 'a4',
+                showPrices: parsed && typeof parsed.showPrices === 'boolean' ? parsed.showPrices : true,
+                showInternalNotes: parsed && typeof parsed.showInternalNotes === 'boolean' ? parsed.showInternalNotes : false,
+                showChecklist: parsed && typeof parsed.showChecklist === 'boolean' ? parsed.showChecklist : true,
+                showCodes: parsed && typeof parsed.showCodes === 'boolean' ? parsed.showCodes : true
+            };
+        } catch (err) {
+            return { ...DEFAULT_ORDER_PRINT_PREFS };
+        }
+    }
+
+    function saveOrderPrintPrefs(prefs) {
+        try {
+            localStorage.setItem(ORDER_PRINT_PREFS_KEY, JSON.stringify(prefs));
+        } catch (err) {
+            // Ignore storage errors in restricted environments
+        }
+    }
+
+    function resolvePrintStoreInfo(storeCode, fallbackName, fallbackAddress) {
+        const cleanCode = String(storeCode || '').trim().replace(/A$/i, '');
+        const list = Array.isArray(availableStores) ? availableStores : [];
+        const dbMatch = cleanCode ? list.find(s => String(s && s.code || '').trim().replace(/A$/i, '') === cleanCode) : null;
+        const staticMatch = cleanCode ? (NAMAN_PRINT_BRANCHES[cleanCode] || null) : null;
+
+        return {
+            code: cleanCode || '',
+            name: String((dbMatch && dbMatch.name) || fallbackName || (staticMatch && staticMatch.name) || 'Nam An Market').trim(),
+            address: String((dbMatch && dbMatch.address) || fallbackAddress || (staticMatch && staticMatch.address) || 'Hệ thống siêu thị thực phẩm sạch TP.HCM').trim(),
+            phone: String((dbMatch && dbMatch.phone) || (staticMatch && staticMatch.phone) || '0903 166 228').trim()
+        };
+    }
+
+    function formatPrintDateTimeRaw(dateStr) {
+        if (!dateStr) return '--';
+        try {
+            const d = new Date(dateStr);
+            if (isNaN(d.getTime())) return String(dateStr);
+            try {
+                const timePart = d.toLocaleTimeString('vi-VN', { hour: '2-digit', minute: '2-digit', timeZone: 'Asia/Ho_Chi_Minh' });
+                const datePart = d.toLocaleDateString('vi-VN', { timeZone: 'Asia/Ho_Chi_Minh' });
+                return `${timePart} ${datePart}`;
+            } catch (tzErr) {
+                return d.toLocaleTimeString('vi-VN', { hour: '2-digit', minute: '2-digit' }) + ' ' + d.toLocaleDateString('vi-VN');
+            }
+        } catch (err) {
+            return String(dateStr);
+        }
+    }
+
+    function resolvePlatformChannelLabel(code) {
+        const c = String(code || '').toUpperCase();
+        if (c === 'GRABMART' || c === 'GRAB' || c === 'GRAB_MART') return 'GrabMart';
+        if (c === 'SHOPEEFOOD' || c === 'SHOPEE_FOOD') return 'ShopeeFood';
+        if (c === 'SHOPEEMART' || c === 'SHOPEE_MART' || c === 'SHOPEE_FRESH') return 'ShopeeMart';
+        return c || 'Đối tác';
+    }
+
+    function resolvePlatformStatusLabel(status) {
+        const map = {
+            PENDING: 'Chờ duyệt',
+            ACCEPTED: 'Đã nhận',
+            PREPARING: 'Đang soạn hàng',
+            READY: 'Sẵn sàng giao',
+            PICKED_UP: 'Đang vận chuyển',
+            DELIVERED: 'Giao thành công',
+            CANCELLED: 'Đã hủy'
+        };
+        return map[String(status || '').toUpperCase()] || String(status || 'Chờ xử lý');
+    }
+
+    function resolveHaravanPaymentInfo(order, isCancelled, totalAmount) {
+        const rawStatus = String((order && order.financial_status) || '').toLowerCase().trim();
+        const gateway = String((order && (order.gateway || order.payment_gateway_names?.[0])) || '').trim();
+        const cleanTotal = Number(totalAmount || 0) || 0;
+
+        if (rawStatus === 'paid') {
+            return { statusLabel: 'Đã thanh toán', gateway, codAmount: 0 };
+        }
+        if (rawStatus === 'partially_paid') {
+            return { statusLabel: 'Thanh toán một phần', gateway, codAmount: isCancelled ? 0 : cleanTotal };
+        }
+        if (rawStatus === 'refunded' || rawStatus === 'partially_refunded') {
+            return { statusLabel: 'Đã hoàn tiền', gateway, codAmount: 0 };
+        }
+        if (rawStatus === 'voided') {
+            return { statusLabel: 'Đã hủy thanh toán', gateway, codAmount: 0 };
+        }
+        return {
+            statusLabel: rawStatus ? `Chờ thanh toán (${rawStatus})` : 'Chưa thanh toán (Thu COD)',
+            gateway,
+            codAmount: isCancelled ? 0 : cleanTotal
+        };
+    }
+
+    function normalizeHaravanPrintItems(order) {
+        const rawItems = Array.isArray(order && order.line_items) ? order.line_items : [];
+        let totalQty = 0;
+        const items = rawItems.map((it, idx) => {
+            const qty = Math.max(1, Number((it && it.quantity) || 1));
+            const unitPrice = Number((it && it.price) || 0) || 0;
+            const variant = (it && it.variant_title && String(it.variant_title).trim() !== 'Default Title')
+                ? String(it.variant_title).trim()
+                : '';
+            const props = Array.isArray(it && it.properties)
+                ? it.properties
+                    .filter(p => p && p.name && p.value)
+                    .map(p => `${String(p.name).trim()}: ${String(p.value).trim()}`)
+                    .join('; ')
+                : '';
+            totalQty += qty;
+            return {
+                index: idx + 1,
+                sku: String((it && it.sku) || '').trim(),
+                name: String((it && (it.title || it.name)) || 'Sản phẩm').trim(),
+                variant,
+                modifiersText: props,
+                itemNote: String((it && it.note) || '').trim(),
+                quantity: qty,
+                unitPrice,
+                lineTotal: unitPrice * qty
+            };
+        });
+        return { items, totalLines: items.length, totalQty };
+    }
+
+    function normalizePlatformPrintItems(order) {
+        const rawItems = Array.isArray(order && order.items) ? order.items : [];
+        const grabCtxItems = (order && order.grab_edit_context && Array.isArray(order.grab_edit_context.items))
+            ? order.grab_edit_context.items
+            : [];
+        let totalQty = 0;
+        const items = rawItems.map((it, idx) => {
+            const qty = Math.max(1, Number((it && it.quantity) || 1));
+            const unitPrice = Number((it && (it.unit_price ?? it.price)) || 0) || 0;
+            const computedTotal = unitPrice * qty;
+            const lineTotal = (it && it.total_price !== undefined && it.total_price !== null)
+                ? (Number(it.total_price) || 0)
+                : computedTotal;
+            const ctxItem = grabCtxItems.find(c => String((c && c.sku) || '') === String((it && it.sku) || '')) || grabCtxItems[idx] || null;
+
+            const modParts = [];
+            if (Array.isArray(it && it.modifiers) && it.modifiers.length) {
+                modParts.push(it.modifiers.map(m => `+ ${String((m && m.name) || m || '').trim()}`).filter(Boolean).join(', '));
+            }
+            if (ctxItem && ctxItem.soldByWeight) {
+                modParts.push(`Bán theo ký${ctxItem.weight ? ` (${Number(ctxItem.weight)})` : ''}`);
+            }
+
+            let noteText = String((it && (it.notes || it.note)) || '').trim();
+            const oos = ctxItem && ctxItem.outOfStockInstruction ? ctxItem.outOfStockInstruction : null;
+            if (oos && typeof oos === 'object') {
+                const replList = Array.isArray(oos.replacementItems) ? oos.replacementItems : [];
+                const replSkus = [];
+                if (oos.replacementItemID) replSkus.push(String(oos.replacementItemID));
+                replList.forEach(r => {
+                    if (r && r.replacementItemID) replSkus.push(`${String(r.replacementItemID)} x${Number(r.quantity || 1)}`);
+                });
+                const oosLabel = replSkus.length
+                    ? `Khi hết hàng đổi sang: ${replSkus.join(', ')}`
+                    : (oos.title || oos.instructionType ? `Khi hết hàng: ${String(oos.title || oos.instructionType)}` : '');
+                if (oosLabel) {
+                    noteText = noteText ? `${noteText} | ${oosLabel}` : oosLabel;
+                }
+            }
+
+            totalQty += qty;
+            return {
+                index: idx + 1,
+                sku: String((it && it.sku) || '').trim(),
+                name: String((it && (it.item_name || it.name || it.title)) || 'Sản phẩm').trim(),
+                variant: '',
+                modifiersText: modParts.filter(Boolean).join(' · '),
+                itemNote: noteText,
+                quantity: qty,
+                unitPrice,
+                lineTotal
+            };
+        });
+        return { items, totalLines: items.length, totalQty };
+    }
+
+    function buildPrintableOrderData(order) {
+        const srcOrder = order && typeof order === 'object' ? order : {};
+        const isHaravan = !!(
+            srcOrder.source ||
+            srcOrder.line_items ||
+            srcOrder.order_number ||
+            (srcOrder.channel_code && String(srcOrder.channel_code).toUpperCase().includes('HARAVAN'))
+        );
+
+        const currentUser = (typeof TokenManager !== 'undefined' ? TokenManager.getUser() : null) || {};
+        const printedBy = String(currentUser.full_name || currentUser.username || 'Nhân viên').trim();
+        const printedAt = formatPrintDateTimeRaw(new Date().toISOString());
+
+        if (isHaravan) {
+            const internal = srcOrder.internal || {};
+            const procStatus = getEffectiveHaravanStatus(srcOrder);
+            const isCancelled = procStatus === 'Đã hủy';
+            const compInfo = internal.completion_info || {};
+            const cancelInfo = internal.cancel_info || {};
+
+            const orderCode = String(srcOrder.order_number || (`#${srcOrder.id || ''}`)).trim();
+            const sourceUpper = String(srcOrder.source || 'WEBSITE').trim().toUpperCase();
+            const secondaryCode = srcOrder.id ? `#${String(srcOrder.id)}` : '';
+            const store = resolvePrintStoreInfo(internal.assigned_store, '', '');
+
+            const custName = (srcOrder.customer && (srcOrder.customer.first_name || srcOrder.customer.last_name))
+                ? `${srcOrder.customer.first_name || ''} ${srcOrder.customer.last_name || ''}`.trim()
+                : ((srcOrder.billing_address && srcOrder.billing_address.name) || 'Khách vãng lai');
+            const custPhone = String(
+                (srcOrder.shipping_address && srcOrder.shipping_address.phone) ||
+                (srcOrder.customer && srcOrder.customer.phone) ||
+                '--'
+            ).trim();
+            const custAddr = formatHaravanAddress(srcOrder, 'Nhận tại cửa hàng / Chưa có địa chỉ');
+
+            const subtotal = Number(srcOrder.total_line_items_price || srcOrder.subtotal_price || srcOrder.total_price || 0) || 0;
+            const discount = Number(srcOrder.total_discounts || 0) || 0;
+            const shippingFee = Number((srcOrder.shipping_lines && srcOrder.shipping_lines[0] && srcOrder.shipping_lines[0].price) || 0) || 0;
+            const total = Number(srcOrder.total_price || 0) || 0;
+            const actualTotal = compInfo.actual_total !== undefined
+                ? Number(compInfo.actual_total)
+                : (internal.actual_total !== undefined ? Number(internal.actual_total) : null);
+            const actualShipping = compInfo.actual_shipping !== undefined
+                ? Number(compInfo.actual_shipping)
+                : (internal.actual_shipping !== undefined ? Number(internal.actual_shipping) : null);
+
+            const carrier = String(compInfo.actual_carrier || internal.actual_carrier || internal.shipping_carrier || internal.carrier || '').trim();
+            const trackingCode = String(compInfo.tracking_code || internal.actual_tracking_code || internal.tracking_code || '').trim();
+            const payment = resolveHaravanPaymentInfo(srcOrder, isCancelled, total);
+            const normalizedItems = normalizeHaravanPrintItems(srcOrder);
+
+            const cancelReason = String(cancelInfo.reason || internal.cancel_reason || internal.cancellation_reason || srcOrder.cancel_reason || '').trim();
+            const cancelNote = String(cancelInfo.note || internal.cancel_note || '').trim();
+            const cancelAt = cancelInfo.cancelled_at || internal.cancelled_at || srcOrder.cancelled_at;
+            const cancelBy = String(cancelInfo.cancelled_by || internal.cancelled_by || '').trim();
+
+            const barcodeCandidate = (trackingCode || orderCode.replace(/^#/, '') || String(srcOrder.id || '')).trim();
+            const qrCandidate = (orderCode || secondaryCode || barcodeCandidate).trim();
+
+            return {
+                isHaravan: true,
+                orderCode,
+                secondaryCode,
+                channelLabel: `Haravan (${sourceUpper})`,
+                createdAtText: formatPrintDateTimeRaw(srcOrder.created_at),
+                estimatedReadyText: '',
+                statusLabel: procStatus,
+                isCancelled,
+                isEdited: false,
+                store,
+                customer: {
+                    name: custName,
+                    phone: custPhone,
+                    address: custAddr,
+                    virtualPhone: '',
+                    virtualPin: '',
+                    virtualExpiredText: ''
+                },
+                logistics: {
+                    carrier,
+                    trackingCode,
+                    driverName: '',
+                    driverPhone: '',
+                    shippedAtText: internal.shipped_at ? formatPrintDateTimeRaw(internal.shipped_at) : '',
+                    shippedBy: String(internal.shipped_by || '').trim(),
+                    assignedAtText: internal.assigned_at ? formatPrintDateTimeRaw(internal.assigned_at) : '',
+                    assignedBy: String(internal.assigned_by || '').trim(),
+                    assignmentReason: String(internal.assignment_reason || '').trim()
+                },
+                payment,
+                items: normalizedItems.items,
+                totalLines: normalizedItems.totalLines,
+                totalQty: normalizedItems.totalQty,
+                financials: {
+                    subtotal,
+                    discount,
+                    shippingFee,
+                    total,
+                    actualTotal,
+                    actualShipping
+                },
+                notes: {
+                    customerNote: String(srcOrder.note || '').trim(),
+                    internalNote: [internal.admin_notes, internal.assignment_note].filter(Boolean).map(v => String(v).trim()).join(' | ')
+                },
+                cancellation: (isCancelled || cancelReason) ? {
+                    reason: cancelReason || 'Đơn hàng đã hủy',
+                    note: cancelNote,
+                    atText: cancelAt ? formatPrintDateTimeRaw(cancelAt) : '',
+                    by: cancelBy
+                } : null,
+                codes: {
+                    barcodeValue: barcodeCandidate || 'NAMANORDER',
+                    qrValue: qrCandidate || 'NAMANORDER'
+                },
+                audit: { printedBy, printedAt }
+            };
+        }
+
+        const chLabel = resolvePlatformChannelLabel(srcOrder.channel_code);
+        const orderCode = String(srcOrder.order_code || srcOrder.display_order_id || srcOrder.channel_order_id || srcOrder.id || '--').trim();
+        const secondaryCode = String(srcOrder.channel_order_id || srcOrder.display_order_id || '').trim();
+        const statusKey = String(srcOrder.status || '').toUpperCase();
+        const isCancelled = statusKey === 'CANCELLED';
+        const store = resolvePrintStoreInfo(srcOrder.store_code, srcOrder.store_name, srcOrder.store_address);
+        const vc = srcOrder.virtual_contact || null;
+
+        const subtotal = Number(srcOrder.subtotal_amount || 0) || 0;
+        const discount = Number(srcOrder.discount_amount || 0) || 0;
+        const shippingFee = Number(srcOrder.delivery_fee || 0) || 0;
+        const total = Number(srcOrder.total_amount || 0) || 0;
+        const codAmount = isCancelled ? 0 : (Number(srcOrder.cod_amount || 0) || 0);
+        const normalizedItems = normalizePlatformPrintItems(srcOrder);
+
+        const carrier = String(srcOrder.shipping_carrier || (chLabel === 'GrabMart' ? 'Tài xế GrabMart' : chLabel)).trim();
+        const trackingCode = String(srcOrder.tracking_number || srcOrder.channel_order_id || orderCode).trim();
+        const barcodeCandidate = (srcOrder.channel_order_id || orderCode).trim();
+
+        return {
+            isHaravan: false,
+            orderCode,
+            secondaryCode: secondaryCode && secondaryCode !== orderCode ? secondaryCode : '',
+            channelLabel: chLabel,
+            createdAtText: formatPrintDateTimeRaw(srcOrder.order_time || srcOrder.created_at),
+            estimatedReadyText: srcOrder.estimated_ready_time ? formatPrintDateTimeRaw(srcOrder.estimated_ready_time) : '',
+            statusLabel: resolvePlatformStatusLabel(statusKey),
+            isCancelled,
+            isEdited: Boolean(srcOrder.is_edited),
+            store,
+            customer: {
+                name: String(srcOrder.customer_name || 'Khách vãng lai').trim(),
+                phone: String(srcOrder.customer_phone || '--').trim(),
+                address: String(srcOrder.delivery_address || 'Nhận tại cửa hàng / Theo ứng dụng đối tác').trim(),
+                virtualPhone: vc && vc.phoneNumber ? String(vc.phoneNumber).trim() : '',
+                virtualPin: vc && vc.PIN ? String(vc.PIN).trim() : '',
+                virtualExpiredText: vc && vc.expiredAt ? formatPrintDateTimeRaw(vc.expiredAt) : ''
+            },
+            logistics: {
+                carrier,
+                trackingCode,
+                driverName: String(srcOrder.driver_name || '').trim(),
+                driverPhone: String(srcOrder.driver_phone || '').trim(),
+                shippedAtText: '',
+                shippedBy: '',
+                assignedAtText: '',
+                assignedBy: '',
+                assignmentReason: ''
+            },
+            payment: {
+                statusLabel: codAmount > 0 ? 'Thu tiền khi giao (COD)' : `Thanh toán qua ${chLabel}`,
+                gateway: chLabel,
+                codAmount
+            },
+            items: normalizedItems.items,
+            totalLines: normalizedItems.totalLines,
+            totalQty: normalizedItems.totalQty,
+            financials: {
+                subtotal,
+                discount,
+                shippingFee,
+                total,
+                actualTotal: null,
+                actualShipping: null
+            },
+            notes: {
+                customerNote: String(srcOrder.note || srcOrder.customer_note || '').trim(),
+                internalNote: ''
+            },
+            cancellation: (isCancelled || srcOrder.cancellation_reason) ? {
+                reason: String(srcOrder.cancellation_reason || 'Đơn hàng đã hủy').trim(),
+                note: '',
+                atText: srcOrder.updated_at ? formatPrintDateTimeRaw(srcOrder.updated_at) : '',
+                by: String(srcOrder.cancelled_by || '').trim()
+            } : null,
+            codes: {
+                barcodeValue: barcodeCandidate || 'NAMANORDER',
+                qrValue: String(srcOrder.channel_order_id || orderCode || 'NAMANORDER').trim()
+            },
+            audit: { printedBy, printedAt }
+        };
+    }
+
+    function renderPrintBarcodeAndQrHtml(codes, showCodes, layout) {
+        if (!showCodes) return '';
+        const barcodeSvg = renderCode128Svg(codes.barcodeValue);
+        const qrSvg = renderQrCodeSvg(codes.qrValue);
+        if (layout === 'k80') {
+            return `
+                <div class="border-t border-dashed border-black pt-2.5 mt-2.5 text-center space-y-1.5 print-avoid-break">
+                    <div class="bg-white px-2">${barcodeSvg}</div>
+                    <div class="text-[10px] font-mono font-bold tracking-wider">${escapeHtml(codes.barcodeValue)}</div>
+                    ${qrSvg ? `<div class="w-20 h-20 mx-auto pt-1">${qrSvg}</div>` : ''}
+                </div>
+            `;
+        }
+        return `
+            <div class="flex items-center gap-3 mt-2 pt-2 border-t border-slate-300">
+                <div class="flex-1 min-w-[140px]">
+                    <div class="bg-white">${barcodeSvg}</div>
+                    <div class="text-[10px] font-mono font-bold text-center tracking-wider mt-0.5 text-slate-800">${escapeHtml(codes.barcodeValue)}</div>
+                </div>
+                ${qrSvg ? `<div class="w-16 h-16 shrink-0 border border-slate-300 p-1 bg-white">${qrSvg}</div>` : ''}
+            </div>
+        `;
+    }
+
+    function renderOrderPrintA4Html(data, opts) {
+        const showPrices = Boolean(opts.showPrices);
+        const showInternal = Boolean(opts.showInternalNotes);
+        const showChecklist = Boolean(opts.showChecklist);
+        const showCodes = Boolean(opts.showCodes);
+        const f = data.financials;
+
+        const docTitle = showPrices ? 'PHIẾU ĐƠN HÀNG &amp; GIAO NHẬN' : 'PHIẾU SOẠN HÀNG (KHÔNG HIỆN GIÁ)';
+        const cancelBannerHtml = data.cancellation ? `
+            <div class="mb-3 p-2.5 border-2 border-rose-700 bg-rose-50 text-rose-900 rounded-lg text-[11px] print-avoid-break">
+                <div class="font-extrabold uppercase tracking-wide">⚠️ ĐƠN HÀNG ĐÃ BỊ HỦY — KHÔNG XUẤT KHO / KHÔNG GIAO</div>
+                <div class="mt-0.5">
+                    Lý do: <strong>${escapeHtml(data.cancellation.reason)}</strong>
+                    ${data.cancellation.atText ? ` · Thời gian: ${escapeHtml(data.cancellation.atText)}` : ''}
+                    ${data.cancellation.by ? ` (${escapeHtml(data.cancellation.by)})` : ''}
+                </div>
+                ${data.cancellation.note ? `<div class="mt-0.5">Chi tiết: ${escapeHtml(data.cancellation.note)}</div>` : ''}
+            </div>
+        ` : '';
+
+        const virtualContactLine = data.customer.virtualPhone ? `
+            <div class="mt-1 px-2 py-1 rounded bg-emerald-50 border border-emerald-300 text-emerald-950 text-[11px]">
+                <span class="font-bold">Số ảo GrabMart:</span> <span class="font-mono font-bold">${escapeHtml(data.customer.virtualPhone)}</span>
+                ${data.customer.virtualPin ? ` · PIN: <strong class="font-mono">${escapeHtml(data.customer.virtualPin)}</strong>` : ''}
+                ${data.customer.virtualExpiredText ? ` <span class="text-[10px]">(Hết hạn: ${escapeHtml(data.customer.virtualExpiredText)})</span>` : ''}
+            </div>
+        ` : '';
+
+        const customerNoteBox = data.notes.customerNote ? `
+            <div class="p-2.5 rounded-lg border border-amber-400 bg-amber-50/70 text-[11.5px] print-avoid-break">
+                <span class="font-extrabold uppercase text-[10px] tracking-wider text-amber-950">Ghi chú khách hàng:</span>
+                <div class="mt-0.5 font-medium text-slate-950 whitespace-pre-line">${escapeHtml(data.notes.customerNote)}</div>
+            </div>
+        ` : '';
+
+        const internalNoteBox = (showInternal && data.notes.internalNote) ? `
+            <div class="p-2.5 rounded-lg border border-slate-400 bg-slate-100 text-[11.5px] print-avoid-break">
+                <span class="font-extrabold uppercase text-[10px] tracking-wider text-slate-900">Ghi chú nội bộ / Điều phối:</span>
+                <div class="mt-0.5 font-medium text-slate-900 whitespace-pre-line">${escapeHtml(data.notes.internalNote)}</div>
+            </div>
+        ` : '';
+
+        const notesSectionHtml = (customerNoteBox || internalNoteBox)
+            ? `<div class="mb-3 space-y-2">${customerNoteBox}${internalNoteBox}</div>`
+            : '';
+
+        let itemRowsHtml = '';
+        data.items.forEach(it => {
+            const subDetails = [
+                it.variant ? `Phân loại: ${escapeHtml(it.variant)}` : '',
+                it.modifiersText ? escapeHtml(it.modifiersText) : '',
+                it.itemNote ? `Ghi chú: ${escapeHtml(it.itemNote)}` : ''
+            ].filter(Boolean);
+
+            itemRowsHtml += `
+                <tr class="border-b border-slate-300 text-[11.5px] align-top">
+                    <td class="py-2 px-2 text-center font-mono text-slate-700">${Number(it.index)}</td>
+                    <td class="py-2 px-2 font-mono text-[10.5px] font-semibold text-slate-900 whitespace-nowrap">${escapeHtml(it.sku || '--')}</td>
+                    <td class="py-2 px-2 text-slate-950">
+                        <div class="font-semibold leading-snug">${escapeHtml(it.name)}</div>
+                        ${subDetails.length ? `<div class="text-[10.5px] text-slate-700 mt-0.5 leading-snug">${subDetails.join(' · ')}</div>` : ''}
+                    </td>
+                    <td class="py-2 px-2 text-center font-mono font-extrabold text-[12px] text-slate-950">${Number(it.quantity)}</td>
+                    ${showPrices ? `<td class="py-2 px-2 text-right font-mono text-slate-800 whitespace-nowrap">${formatVND(Number(it.unitPrice || 0))}</td>` : ''}
+                    ${showPrices ? `<td class="py-2 px-2 text-right font-mono font-bold text-slate-950 whitespace-nowrap">${formatVND(Number(it.lineTotal || 0))}</td>` : ''}
+                    ${showChecklist ? `<td class="py-2 px-2 text-center"><span class="inline-block w-4 h-4 border border-slate-800 rounded-xs align-middle"></span></td>` : ''}
+                </tr>
+            `;
+        });
+
+        const totalColCount = 4 + (showPrices ? 2 : 0) + (showChecklist ? 1 : 0);
+        const financialBoxHtml = showPrices ? `
+            <div class="w-full sm:w-80 ml-auto border border-slate-800 rounded-lg p-3 space-y-1.5 text-[11.5px] bg-slate-50/70">
+                <div class="flex justify-between">
+                    <span class="text-slate-700">Tạm tính (${Number(data.totalQty)} sản phẩm):</span>
+                    <span class="font-mono font-semibold text-slate-950">${formatVND(Number(f.subtotal || 0))}</span>
+                </div>
+                ${Number(f.discount || 0) > 0 ? `
+                <div class="flex justify-between text-rose-800">
+                    <span>Giảm giá / Khuyến mãi:</span>
+                    <span class="font-mono font-semibold">-${formatVND(Number(f.discount))}</span>
+                </div>` : ''}
+                ${Number(f.shippingFee || 0) > 0 ? `
+                <div class="flex justify-between">
+                    <span class="text-slate-700">Phí vận chuyển:</span>
+                    <span class="font-mono font-semibold text-slate-950">+${formatVND(Number(f.shippingFee))}</span>
+                </div>` : ''}
+                <div class="pt-1.5 border-t border-slate-400 flex justify-between items-baseline">
+                    <span class="font-extrabold text-slate-950 uppercase text-[11px]">Tổng thanh toán:</span>
+                    <span class="font-mono font-black text-base text-slate-950">${formatVND(Number(f.total || 0))}</span>
+                </div>
+                ${f.actualTotal !== null ? `
+                <div class="flex justify-between text-emerald-900">
+                    <span class="font-semibold">Tổng thực tế sau cân/chốt:</span>
+                    <span class="font-mono font-bold">${formatVND(Number(f.actualTotal))}</span>
+                </div>` : ''}
+                <div class="pt-1.5 border-t border-dashed border-slate-400 flex justify-between items-center">
+                    <span class="font-bold text-slate-800">Tiền cần thu khách (COD):</span>
+                    <span class="font-mono font-black text-sm px-2 py-0.5 rounded ${Number(data.payment.codAmount || 0) > 0 ? 'bg-slate-900 text-white' : 'bg-emerald-100 text-emerald-900 border border-emerald-300'}">${formatVND(Number(data.payment.codAmount || 0))}</span>
+                </div>
+            </div>
+        ` : '';
+
+        const signaturesHtml = showChecklist ? `
+            <div class="grid grid-cols-3 gap-4 mt-5 pt-3 border-t border-slate-300 text-center text-[11px] print-avoid-break">
+                <div>
+                    <div class="font-bold text-slate-900">Người soạn hàng &amp; Đóng gói</div>
+                    <div class="text-[10px] text-slate-500">(Ký &amp; ghi rõ họ tên)</div>
+                    <div class="h-14"></div>
+                </div>
+                <div>
+                    <div class="font-bold text-slate-900">Tài xế / ĐVVC bàn giao</div>
+                    <div class="text-[10px] text-slate-500">(Ký &amp; xác nhận đủ kiện)</div>
+                    <div class="h-14"></div>
+                </div>
+                <div>
+                    <div class="font-bold text-slate-900">Khách hàng nhận hàng</div>
+                    <div class="text-[10px] text-slate-500">(Xác nhận nguyên vẹn, đủ hàng)</div>
+                    <div class="h-14"></div>
+                </div>
+            </div>
+        ` : '';
+
+        return `
+            <div class="max-w-[794px] mx-auto bg-white text-black border border-slate-300 shadow-sm p-6 sm:p-7 text-[12px] leading-relaxed font-sans">
+                ${cancelBannerHtml}
+                <!-- Top Header -->
+                <div class="flex flex-col sm:flex-row justify-between gap-4 pb-4 border-b-2 border-slate-900 print-avoid-break">
+                    <div class="space-y-1 max-w-md">
+                        <div class="flex items-center space-x-2.5">
+                            <div class="w-9 h-9 rounded-xl bg-emerald-800 text-white font-black text-xs flex items-center justify-center tracking-tight shrink-0">NA</div>
+                            <div>
+                                <div class="text-sm font-black tracking-tight uppercase text-slate-950">NAM AN MARKET</div>
+                                <div class="text-[11px] font-bold text-emerald-900">${escapeHtml(data.store.name)}${data.store.code ? ` (CN ${escapeHtml(data.store.code)})` : ''}</div>
+                            </div>
+                        </div>
+                        <div class="text-[11px] text-slate-700 leading-snug pt-0.5">${escapeHtml(data.store.address)}</div>
+                        <div class="text-[11px] text-slate-700">Hotline: <strong class="font-mono text-slate-950">${escapeHtml(data.store.phone)}</strong></div>
+                    </div>
+
+                    <div class="sm:text-right sm:min-w-[260px]">
+                        <div class="text-sm font-black uppercase tracking-wide text-slate-950">${docTitle}</div>
+                        <div class="text-lg font-black font-mono tracking-tight text-slate-950 mt-0.5">${escapeHtml(data.orderCode)}</div>
+                        <div class="mt-1 inline-flex flex-wrap sm:justify-end items-center gap-1.5 text-[10.5px]">
+                            <span class="px-2 py-0.5 rounded bg-slate-900 text-white font-bold uppercase">${escapeHtml(data.channelLabel)}</span>
+                            <span class="px-2 py-0.5 rounded border border-slate-700 font-bold text-slate-900">${escapeHtml(data.statusLabel)}</span>
+                            ${data.isEdited ? `<span class="px-2 py-0.5 rounded border border-amber-600 bg-amber-50 font-bold text-amber-950">Đã chỉnh sửa món</span>` : ''}
+                        </div>
+                        ${renderPrintBarcodeAndQrHtml(data.codes, showCodes, 'a4')}
+                    </div>
+                </div>
+
+                <!-- 2-Column Customer & Order Metadata -->
+                <div class="grid grid-cols-1 sm:grid-cols-2 gap-3 my-3.5 print-avoid-break">
+                    <div class="p-3 rounded-lg border border-slate-300 space-y-1 text-[11.5px]">
+                        <div class="text-[10px] font-extrabold uppercase tracking-wider text-slate-700 border-b border-slate-200 pb-1 mb-1">Thông Tin Khách Hàng &amp; Giao Nhận</div>
+                        <div><span class="text-slate-600">Người nhận:</span> <strong class="text-slate-950">${escapeHtml(data.customer.name)}</strong></div>
+                        <div><span class="text-slate-600">Số điện thoại:</span> <strong class="font-mono text-slate-950">${escapeHtml(data.customer.phone)}</strong></div>
+                        ${virtualContactLine}
+                        <div><span class="text-slate-600">Địa chỉ giao hàng:</span> <span class="font-semibold text-slate-950">${escapeHtml(data.customer.address)}</span></div>
+                    </div>
+
+                    <div class="p-3 rounded-lg border border-slate-300 space-y-1 text-[11.5px]">
+                        <div class="text-[10px] font-extrabold uppercase tracking-wider text-slate-700 border-b border-slate-200 pb-1 mb-1">Thông Tin Đơn Hàng &amp; Vận Chuyển</div>
+                        <div class="grid grid-cols-2 gap-x-2 gap-y-1">
+                            <div><span class="text-slate-600">Ngày đặt:</span> <strong class="text-slate-950">${escapeHtml(data.createdAtText)}</strong></div>
+                            <div><span class="text-slate-600">Mã tham chiếu:</span> <strong class="font-mono text-slate-950">${escapeHtml(data.secondaryCode || data.orderCode)}</strong></div>
+                            <div><span class="text-slate-600">Thanh toán:</span> <strong class="text-slate-950">${escapeHtml(data.payment.statusLabel)}</strong></div>
+                            <div><span class="text-slate-600">ĐVVC:</span> <strong class="text-slate-950">${escapeHtml(data.logistics.carrier || 'Nam An Market')}</strong></div>
+                            ${data.logistics.trackingCode ? `<div class="col-span-2"><span class="text-slate-600">Mã vận đơn:</span> <strong class="font-mono text-slate-950">${escapeHtml(data.logistics.trackingCode)}</strong></div>` : ''}
+                            ${data.logistics.driverName ? `<div class="col-span-2"><span class="text-slate-600">Tài xế nhận:</span> <strong class="text-slate-950">${escapeHtml(data.logistics.driverName)}</strong>${data.logistics.driverPhone ? ` (<span class="font-mono">${escapeHtml(data.logistics.driverPhone)}</span>)` : ''}</div>` : ''}
+                            ${data.estimatedReadyText ? `<div class="col-span-2"><span class="text-slate-600">Dự kiến sẵn sàng:</span> <strong class="font-mono text-slate-950">${escapeHtml(data.estimatedReadyText)}</strong></div>` : ''}
+                        </div>
+                    </div>
+                </div>
+
+                ${notesSectionHtml}
+
+                <!-- Items Table -->
+                <div class="overflow-x-auto border border-slate-800 rounded-lg">
+                    <table class="w-full text-left border-collapse order-print-table">
+                        <thead class="bg-slate-100 border-b-2 border-slate-800 text-[10.5px] font-extrabold uppercase tracking-wider text-slate-900">
+                            <tr>
+                                <th class="py-2 px-2 text-center w-10">STT</th>
+                                <th class="py-2 px-2 w-28">Mã SKU</th>
+                                <th class="py-2 px-2">Tên sản phẩm / Phân loại</th>
+                                <th class="py-2 px-2 text-center w-12">SL</th>
+                                ${showPrices ? '<th class="py-2 px-2 text-right w-24">Đơn giá</th>' : ''}
+                                ${showPrices ? '<th class="py-2 px-2 text-right w-28">Thành tiền</th>' : ''}
+                                ${showChecklist ? '<th class="py-2 px-2 text-center w-12">Kiểm</th>' : ''}
+                            </tr>
+                        </thead>
+                        <tbody>
+                            ${itemRowsHtml || `<tr><td colspan="${totalColCount}" class="py-6 text-center text-slate-600">Không có sản phẩm nào trong đơn hàng.</td></tr>`}
+                        </tbody>
+                    </table>
+                </div>
+
+                <!-- Summary & Financial Totals -->
+                <div class="mt-3.5 flex flex-col sm:flex-row justify-between items-start gap-4 print-avoid-break">
+                    <div class="text-[11.5px] text-slate-800 space-y-1">
+                        <div>Tổng cộng: <strong>${Number(data.totalLines)}</strong> dòng hàng (SKU) · Tổng số lượng: <strong class="text-sm font-mono text-slate-950">${Number(data.totalQty)}</strong> sản phẩm</div>
+                        ${!showPrices ? `<div class="text-[11px] italic text-slate-600">* Bản in không hiển thị đơn giá theo tùy chọn xuất phiếu soạn kho / quà tặng.</div>` : ''}
+                    </div>
+                    ${financialBoxHtml}
+                </div>
+
+                ${signaturesHtml}
+
+                <!-- Footer Audit -->
+                <div class="mt-5 pt-2.5 border-t border-dashed border-slate-300 flex flex-wrap items-center justify-between gap-2 text-[10.5px] text-slate-600 print-avoid-break">
+                    <div>Cảm ơn Quý khách đã tin tưởng mua sắm tại <strong>Nam An Market</strong>!</div>
+                    <div class="font-mono">In lúc ${escapeHtml(data.audit.printedAt)} · Bởi: ${escapeHtml(data.audit.printedBy)}</div>
+                </div>
+            </div>
+        `;
+    }
+
+    function renderOrderPrintK80Html(data, opts) {
+        const showPrices = Boolean(opts.showPrices);
+        const showInternal = Boolean(opts.showInternalNotes);
+        const showChecklist = Boolean(opts.showChecklist);
+        const showCodes = Boolean(opts.showCodes);
+        const f = data.financials;
+
+        const cancelHtml = data.cancellation ? `
+            <div class="my-2 p-2 border-2 border-black bg-rose-50 text-center text-[10.5px] font-extrabold uppercase">
+                ⚠️ ĐƠN HÀNG ĐÃ HỦY (${escapeHtml(data.cancellation.reason)})
+            </div>
+        ` : '';
+
+        let itemsHtml = '';
+        data.items.forEach(it => {
+            const subLine = [it.sku ? `SKU: ${escapeHtml(it.sku)}` : '', it.variant ? escapeHtml(it.variant) : ''].filter(Boolean).join(' · ');
+            const extraNote = [it.modifiersText ? escapeHtml(it.modifiersText) : '', it.itemNote ? `GC: ${escapeHtml(it.itemNote)}` : ''].filter(Boolean).join(' · ');
+            itemsHtml += `
+                <div class="py-1.5 border-b border-dotted border-slate-400 text-[11px] print-avoid-break">
+                    <div class="flex items-start justify-between gap-1.5">
+                        <div class="font-bold leading-snug">
+                            ${showChecklist ? '<span class="font-mono mr-1">☐</span>' : ''}${Number(it.index)}. ${escapeHtml(it.name)}
+                        </div>
+                        <span class="font-mono font-extrabold shrink-0">x${Number(it.quantity)}</span>
+                    </div>
+                    ${subLine ? `<div class="text-[10px] font-mono text-slate-700 mt-0.5">${subLine}</div>` : ''}
+                    ${extraNote ? `<div class="text-[10px] text-slate-700 italic mt-0.5">${extraNote}</div>` : ''}
+                    ${showPrices ? `
+                    <div class="flex justify-between text-[10.5px] font-mono mt-0.5 text-slate-900">
+                        <span>${formatVND(Number(it.unitPrice || 0))} × ${Number(it.quantity)}</span>
+                        <span class="font-bold">${formatVND(Number(it.lineTotal || 0))}</span>
+                    </div>` : ''}
+                </div>
+            `;
+        });
+
+        const totalsHtml = showPrices ? `
+            <div class="border-t border-dashed border-black pt-2 mt-2 space-y-1 text-[11px] print-avoid-break">
+                <div class="flex justify-between"><span>Tạm tính (${Number(data.totalQty)} SP):</span><span class="font-mono">${formatVND(Number(f.subtotal || 0))}</span></div>
+                ${Number(f.discount || 0) > 0 ? `<div class="flex justify-between"><span>Giảm giá / KM:</span><span class="font-mono">-${formatVND(Number(f.discount))}</span></div>` : ''}
+                ${Number(f.shippingFee || 0) > 0 ? `<div class="flex justify-between"><span>Phí ship:</span><span class="font-mono">+${formatVND(Number(f.shippingFee))}</span></div>` : ''}
+                <div class="flex justify-between text-xs font-black border-t border-black pt-1">
+                    <span>TỔNG CỘNG:</span>
+                    <span class="font-mono">${formatVND(Number(f.total || 0))}</span>
+                </div>
+                <div class="flex justify-between text-[11.5px] font-black pt-0.5">
+                    <span>THU KHÁCH (COD):</span>
+                    <span class="font-mono">${formatVND(Number(data.payment.codAmount || 0))}</span>
+                </div>
+            </div>
+        ` : `
+            <div class="border-t border-dashed border-black pt-2 mt-2 text-center text-[11px] font-bold">
+                Tổng SL: ${Number(data.totalQty)} sản phẩm (Phiếu không hiện giá)
+            </div>
+        `;
+
+        return `
+            <div class="w-[304px] mx-auto bg-white text-black border border-slate-300 shadow-sm p-3.5 text-[11px] leading-snug font-sans">
+                <!-- Store Header -->
+                <div class="text-center border-b border-dashed border-black pb-2">
+                    <div class="text-sm font-black uppercase tracking-tight">NAM AN MARKET</div>
+                    <div class="text-[11px] font-bold">${escapeHtml(data.store.name)}${data.store.code ? ` (${escapeHtml(data.store.code)})` : ''}</div>
+                    <div class="text-[10px] text-slate-800">${escapeHtml(data.store.address)}</div>
+                    <div class="text-[10px] font-mono">Hotline: ${escapeHtml(data.store.phone)}</div>
+                </div>
+
+                ${cancelHtml}
+
+                <!-- Order Headline -->
+                <div class="text-center py-2 border-b border-dashed border-black">
+                    <div class="text-xs font-black uppercase">PHIẾU ĐƠN HÀNG (${escapeHtml(data.channelLabel)})</div>
+                    <div class="text-base font-black font-mono mt-0.5">${escapeHtml(data.orderCode)}</div>
+                    <div class="text-[10.5px] font-bold mt-0.5">Trạng thái: ${escapeHtml(data.statusLabel)}</div>
+                    <div class="text-[10px] font-mono text-slate-700">Ngày đặt: ${escapeHtml(data.createdAtText)}</div>
+                </div>
+
+                <!-- Customer & Logistics -->
+                <div class="py-2 border-b border-dashed border-black space-y-0.5 text-[10.5px]">
+                    <div><strong>Khách:</strong> ${escapeHtml(data.customer.name)} · <span class="font-mono font-bold">${escapeHtml(data.customer.phone)}</span></div>
+                    ${data.customer.virtualPhone ? `<div><strong>Số ảo Grab:</strong> <span class="font-mono font-bold">${escapeHtml(data.customer.virtualPhone)}</span>${data.customer.virtualPin ? ` · PIN: <strong class="font-mono">${escapeHtml(data.customer.virtualPin)}</strong>` : ''}</div>` : ''}
+                    <div><strong>Đ/C:</strong> ${escapeHtml(data.customer.address)}</div>
+                    <div><strong>Thanh toán:</strong> ${escapeHtml(data.payment.statusLabel)}</div>
+                    ${data.logistics.carrier ? `<div><strong>ĐVVC:</strong> ${escapeHtml(data.logistics.carrier)}${data.logistics.trackingCode ? ` · <span class="font-mono">${escapeHtml(data.logistics.trackingCode)}</span>` : ''}</div>` : ''}
+                    ${data.logistics.driverName ? `<div><strong>Tài xế:</strong> ${escapeHtml(data.logistics.driverName)}${data.logistics.driverPhone ? ` (${escapeHtml(data.logistics.driverPhone)})` : ''}</div>` : ''}
+                </div>
+
+                ${data.notes.customerNote ? `
+                <div class="py-1.5 border-b border-dashed border-black text-[10.5px]">
+                    <strong>Ghi chú khách:</strong> ${escapeHtml(data.notes.customerNote)}
+                </div>` : ''}
+
+                ${(showInternal && data.notes.internalNote) ? `
+                <div class="py-1.5 border-b border-dashed border-black text-[10.5px] bg-slate-100 px-1">
+                    <strong>Ghi chú nội bộ:</strong> ${escapeHtml(data.notes.internalNote)}
+                </div>` : ''}
+
+                <!-- Items -->
+                <div class="pt-1">
+                    <div class="text-[10px] font-extrabold uppercase tracking-wider border-b border-black pb-1">
+                        Chi tiết hàng hóa (${Number(data.totalLines)} dòng · ${Number(data.totalQty)} SP)
+                    </div>
+                    ${itemsHtml || '<div class="py-3 text-center text-slate-600">Không có sản phẩm.</div>'}
+                </div>
+
+                ${totalsHtml}
+
+                ${renderPrintBarcodeAndQrHtml(data.codes, showCodes, 'k80')}
+
+                ${showChecklist ? `
+                <div class="border-t border-dashed border-black mt-2.5 pt-2 text-[10px] text-center space-y-4 print-avoid-break">
+                    <div>Khách ký nhận đủ &amp; nguyên vẹn hàng:</div>
+                    <div class="text-slate-400">....................................................</div>
+                </div>` : ''}
+
+                <div class="border-t border-dashed border-black mt-2 pt-2 text-center text-[9.5px] text-slate-700 space-y-0.5 print-avoid-break">
+                    <div>In lúc ${escapeHtml(data.audit.printedAt)} · ${escapeHtml(data.audit.printedBy)}</div>
+                    <div class="font-bold">Cảm ơn Quý khách đã chọn Nam An Market!</div>
+                </div>
+            </div>
+        `;
+    }
+
+    function renderOrderPrintSheet(data, options) {
+        const prefs = options || getOrderPrintPrefs();
+        if (prefs.format === 'k80') {
+            return renderOrderPrintK80Html(data, prefs);
+        }
+        return renderOrderPrintA4Html(data, prefs);
+    }
+
+    function ensureOrderPrintModalOnBody() {
+        const modal = document.getElementById('order-print-modal');
+        if (modal && document.body && modal.parentElement !== document.body) {
+            document.body.appendChild(modal);
+        }
+        return modal;
+    }
+
+    function applyOrderPrintPageStyle(format) {
+        const styleEl = document.getElementById('order-print-page-style');
+        const safeFormat = format === 'k80' ? 'k80' : 'a4';
+        if (document.body) {
+            document.body.dataset.printPaper = safeFormat;
+        }
+        if (styleEl) {
+            styleEl.textContent = safeFormat === 'k80'
+                ? '@media print { @page { size: 80mm auto; margin: 2mm; } }'
+                : '@media print { @page { size: A4 portrait; margin: 10mm; } }';
+        }
+    }
+
+    function syncOrderPrintControlsUI(prefs) {
+        const btnA4 = document.getElementById('btn-print-format-a4');
+        const btnK80 = document.getElementById('btn-print-format-k80');
+        const activeBtnClass = 'px-3 py-1.5 rounded-lg text-xs font-bold transition-all bg-slate-900 text-white shadow-sm';
+        const idleBtnClass = 'px-3 py-1.5 rounded-lg text-xs font-semibold transition-all text-slate-700 hover:text-slate-900';
+
+        if (btnA4) btnA4.className = prefs.format === 'a4' ? activeBtnClass : idleBtnClass;
+        if (btnK80) btnK80.className = prefs.format === 'k80' ? activeBtnClass : idleBtnClass;
+
+        const checkMap = {
+            'opt-print-show-prices': prefs.showPrices,
+            'opt-print-show-internal': prefs.showInternalNotes,
+            'opt-print-show-checklist': prefs.showChecklist,
+            'opt-print-show-codes': prefs.showCodes
+        };
+        Object.keys(checkMap).forEach(id => {
+            const el = document.getElementById(id);
+            if (el) el.checked = Boolean(checkMap[id]);
+        });
+    }
+
+    function refreshOrderPrintPreview() {
+        if (!currentDetailOrder) return;
+        const prefs = getOrderPrintPrefs();
+        syncOrderPrintControlsUI(prefs);
+        applyOrderPrintPageStyle(prefs.format);
+
+        const data = buildPrintableOrderData(currentDetailOrder);
+        const subtitleEl = document.getElementById('order-print-modal-subtitle');
+        if (subtitleEl) {
+            subtitleEl.textContent = `${data.orderCode} · ${data.channelLabel} · ${data.totalQty} sản phẩm`;
+        }
+        const sheetEl = document.getElementById('order-print-sheet');
+        if (sheetEl) {
+            sheetEl.innerHTML = renderOrderPrintSheet(data, prefs);
+        }
+    }
+
+    function openOrderPrintModal() {
+        if (!currentDetailOrder) {
+            showToast('Chưa có dữ liệu đơn hàng để in.', 'warning');
+            return;
+        }
+        const modal = ensureOrderPrintModalOnBody();
+        if (!modal) return;
+        if (document.body) {
+            document.body.dataset.printTarget = 'order';
+        }
+        refreshOrderPrintPreview();
+        modal.classList.remove('hidden');
+        modal.style.display = 'flex';
+    }
+
+    function closeOrderPrintModal() {
+        const modal = document.getElementById('order-print-modal');
+        if (modal) {
+            modal.classList.add('hidden');
+            modal.style.display = 'none';
+        }
+        if (document.body) {
+            const awbModal = document.getElementById('shopee-awb-modal');
+            const awbOpen = awbModal && !awbModal.classList.contains('hidden');
+            if (awbOpen) {
+                document.body.dataset.printTarget = 'awb';
+            } else if (document.body.dataset.printTarget === 'order') {
+                delete document.body.dataset.printTarget;
+            }
+            delete document.body.dataset.printPaper;
+        }
+    }
+
+    function handleOrderPrintBackdropClick(event) {
+        if (event && event.target && event.target.id === 'order-print-modal') {
+            closeOrderPrintModal();
+        }
+    }
+
+    function setOrderPrintFormat(format) {
+        const prefs = getOrderPrintPrefs();
+        prefs.format = format === 'k80' ? 'k80' : 'a4';
+        saveOrderPrintPrefs(prefs);
+        refreshOrderPrintPreview();
+    }
+
+    function toggleOrderPrintOption(optKey, checked) {
+        const allowedKeys = ['showPrices', 'showInternalNotes', 'showChecklist', 'showCodes'];
+        if (!allowedKeys.includes(optKey)) return;
+        const prefs = getOrderPrintPrefs();
+        prefs[optKey] = Boolean(checked);
+        saveOrderPrintPrefs(prefs);
+        refreshOrderPrintPreview();
+    }
+
+    function executeOrderPrint() {
+        if (!currentDetailOrder) {
+            showToast('Chưa có dữ liệu đơn hàng để in.', 'warning');
+            return;
+        }
+        ensureOrderPrintModalOnBody();
+        if (document.body) {
+            document.body.dataset.printTarget = 'order';
+        }
+        refreshOrderPrintPreview();
+        window.print();
+    }
+
+    function printShopeeAwb() {
+        if (document.body) {
+            document.body.dataset.printTarget = 'awb';
+            delete document.body.dataset.printPaper;
+        }
+        const pageStyleEl = document.getElementById('order-print-page-style');
+        if (pageStyleEl) pageStyleEl.textContent = '';
+        window.print();
     }
 
     // Register all Modal Functions globally for foolproof inline onclick support
@@ -4495,6 +5585,15 @@
     window.openShopeeAwbModal = openShopeeAwbModal;
     window.closeShopeeAwbModal = closeShopeeAwbModal;
     window.downloadShopeeAwbPdf = downloadShopeeAwbPdf;
+    window.printShopeeAwb = printShopeeAwb;
+    window.openOrderPrintModal = openOrderPrintModal;
+    window.closeOrderPrintModal = closeOrderPrintModal;
+    window.handleOrderPrintBackdropClick = handleOrderPrintBackdropClick;
+    window.setOrderPrintFormat = setOrderPrintFormat;
+    window.toggleOrderPrintOption = toggleOrderPrintOption;
+    window.executeOrderPrint = executeOrderPrint;
+    window.buildPrintableOrderData = buildPrintableOrderData;
+    window.renderOrderPrintSheet = renderOrderPrintSheet;
     window.openCancelModal = openCancelModal;
     window.openHaravanCancelModal = openHaravanCancelModal;
     window.closeCancelModal = closeCancelModal;
@@ -4502,9 +5601,33 @@
     window.openHaravanDetailsModal = openDetailsModal;
     window.closeDetailsModal = closeDetailsModal;
 
-    // Global keyboard listener for Escape key to dismiss any open modal
+    // Global keyboard listener for Escape / Ctrl+P inside print preview modals
     document.addEventListener('keydown', (e) => {
+        if ((e.ctrlKey || e.metaKey) && String(e.key || '').toLowerCase() === 'p') {
+            const printModal = document.getElementById('order-print-modal');
+            if (printModal && !printModal.classList.contains('hidden')) {
+                e.preventDefault();
+                executeOrderPrint();
+                return;
+            }
+            const awbModal = document.getElementById('shopee-awb-modal');
+            if (awbModal && !awbModal.classList.contains('hidden')) {
+                e.preventDefault();
+                printShopeeAwb();
+                return;
+            }
+        }
         if (e.key === 'Escape' || e.key === 'Esc') {
+            const printModal = document.getElementById('order-print-modal');
+            if (printModal && !printModal.classList.contains('hidden')) {
+                closeOrderPrintModal();
+                return;
+            }
+            const awbModal = document.getElementById('shopee-awb-modal');
+            if (awbModal && !awbModal.classList.contains('hidden')) {
+                closeShopeeAwbModal();
+                return;
+            }
             closeDetailsModal();
             closeCancelModal();
             closeHaravanAssignModal();
