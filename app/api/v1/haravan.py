@@ -77,6 +77,7 @@ async def trigger_haravan_sync(
             limit=limit,
             include_created_sweep=True,
             created_lookback_hours=lookback_hours,
+            bypass_fingerprint=True,
             db=db,
         )
     if not result.get("success"):

@@ -88,6 +88,12 @@ class HaravanSyncWorker:
                 self._seen_order_versions.pop(drop_k, None)
         self._seen_order_versions[oid] = fp
 
+    def _record_pending_fingerprints(
+        self, pending_fps: List[Tuple[str, Optional[str]]]
+    ) -> None:
+        for oid, fp in pending_fps:
+            self._record_seen_fingerprint(oid, fp)
+
     @staticmethod
     def _build_default_internal(
         order_doc: Dict[str, Any], sync_method: str = "BACKGROUND_WORKER"
@@ -189,6 +195,7 @@ class HaravanSyncWorker:
         raw_orders: List[Dict[str, Any]],
         sync_method: str = "BACKGROUND_WORKER",
         bypass_fingerprint: bool = False,
+        pending_fingerprints: Optional[List[Tuple[str, Optional[str]]]] = None,
     ) -> Tuple[int, int, int]:
         """Deduplicate and upsert a batch of raw Haravan orders into PostgreSQL."""
         candidates: List[Tuple[str, Dict[str, Any], Optional[str]]] = []
@@ -245,7 +252,8 @@ class HaravanSyncWorker:
                 existing_map[oid] = new_row
 
             processed += 1
-            self._record_seen_fingerprint(oid, fp)
+            if pending_fingerprints is not None:
+                pending_fingerprints.append((oid, fp))
 
         await db.flush()
         return processed, unchanged, skipped
@@ -270,6 +278,7 @@ class HaravanSyncWorker:
         limit: Optional[int] = None,
         include_created_sweep: bool = True,
         created_lookback_hours: int = 48,
+        bypass_fingerprint: bool = False,
         db: Optional[AsyncSession] = None,
     ) -> Dict[str, Any]:
         """
@@ -295,12 +304,18 @@ class HaravanSyncWorker:
                 self.last_sync_count = 0
                 return {"success": True, "processed": 0, "unchanged": 0, "skipped": 0, "total": 0}
 
+            pending_fps: List[Tuple[str, Optional[str]]] = []
             async with self._session_scope(db) as (session, owns_session):
                 processed, unchanged, skipped = await self._upsert_orders_batch(
-                    session, orders, sync_method="BACKGROUND_WORKER"
+                    session,
+                    orders,
+                    sync_method="BACKGROUND_WORKER",
+                    bypass_fingerprint=bypass_fingerprint,
+                    pending_fingerprints=pending_fps,
                 )
                 if owns_session and processed > 0:
                     await session.commit()
+                    self._record_pending_fingerprints(pending_fps)
 
             self.last_sync_time = datetime.now(timezone.utc)
             self.last_sync_count = processed
@@ -365,15 +380,18 @@ class HaravanSyncWorker:
                     "order_numbers": [],
                 }
 
+            pending_fps: List[Tuple[str, Optional[str]]] = []
             async with self._session_scope(db) as (session, owns_session):
                 processed, _, _ = await self._upsert_orders_batch(
                     session,
                     orders,
                     sync_method="MANUAL_QUERY",
                     bypass_fingerprint=True,
+                    pending_fingerprints=pending_fps,
                 )
                 if owns_session and processed > 0:
                     await session.commit()
+                    self._record_pending_fingerprints(pending_fps)
 
             return {
                 "success": True,
@@ -395,15 +413,18 @@ class HaravanSyncWorker:
             if not orders:
                 return {"success": True, "days": days, "fetched": 0, "processed": 0}
 
+            pending_fps: List[Tuple[str, Optional[str]]] = []
             async with self._session_scope(db) as (session, owns_session):
                 processed, unchanged, skipped = await self._upsert_orders_batch(
                     session,
                     orders,
                     sync_method="BACKFILL_CREATED",
                     bypass_fingerprint=True,
+                    pending_fingerprints=pending_fps,
                 )
                 if owns_session and processed > 0:
                     await session.commit()
+                    self._record_pending_fingerprints(pending_fps)
 
             return {
                 "success": True,
@@ -421,18 +442,18 @@ class HaravanSyncWorker:
         """Ensure only 1 Uvicorn worker executes periodic Haravan polling at a time."""
         try:
             factory = self._session_factory or AsyncSessionLocal
-            async with factory() as db:
-                lock_res = await db.execute(
+            async with factory() as lock_db:
+                lock_res = await lock_db.execute(
                     text("SELECT pg_try_advisory_lock(:key)"),
                     {"key": HARAVAN_ADVISORY_LOCK_KEY},
                 )
                 if not bool(lock_res.scalar()):
                     return {"success": True, "skipped": True, "reason": "another_worker_running"}
                 try:
-                    return await self.sync_once(db=db)
+                    return await self.sync_once()
                 finally:
                     try:
-                        await db.execute(
+                        await lock_db.execute(
                             text("SELECT pg_advisory_unlock(:key)"),
                             {"key": HARAVAN_ADVISORY_LOCK_KEY},
                         )

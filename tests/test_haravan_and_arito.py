@@ -700,5 +700,138 @@ console.log(JSON.stringify(cases));
     assert out["fallback_empty"] == "Nhận tại quầy"
 
 
+@pytest.mark.asyncio
+async def test_haravan_advisory_lock_sync_commits_persisted_orders():
+    """Verify _sync_once_with_advisory_lock commits orders so a separate DB session reads them back."""
+    from sqlalchemy import event
+    from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
+    from app.core.database import Base
+    from app.models.haravan_order import HaravanOrder
+
+    engine = create_async_engine("sqlite+aiosqlite:///:memory:", echo=False)
+
+    @event.listens_for(engine.sync_engine, "connect")
+    def _register_pg_lock_stubs(dbapi_connection, _connection_record):
+        dbapi_connection.create_function("pg_try_advisory_lock", 1, lambda _key: 1)
+        dbapi_connection.create_function("pg_advisory_unlock", 1, lambda _key: 1)
+
+    async with engine.begin() as conn:
+        await conn.run_sync(Base.metadata.create_all)
+    session_local = async_sessionmaker(engine, class_=AsyncSession, expire_on_commit=False)
+
+    try:
+        new_orders = [
+            {
+                "id": "1874595098",
+                "order_number": "26112581UFUPPY",
+                "source": "shopee",
+                "created_at": "2026-11-25T03:34:49Z",
+                "updated_at": "2026-11-25T03:35:02Z",
+                "cancelled_status": "uncancelled",
+                "financial_status": "pending",
+                "fulfillment_status": "notfulfilled",
+            }
+        ]
+        mock_client = MagicMock()
+        mock_client.fetch_latest_orders = AsyncMock(return_value=[])
+        mock_client.fetch_recent_created_orders = AsyncMock(return_value=new_orders)
+        worker = HaravanSyncWorker(client=mock_client, session_factory=session_local)
+
+        res = await worker._sync_once_with_advisory_lock()
+        assert res["success"] is True
+        assert res["processed"] == 1
+
+        # Fresh session MUST see committed row (previous bug rolled back lock session)
+        async with session_local() as verify_db:
+            row = await verify_db.get(HaravanOrder, "1874595098")
+            assert row is not None
+            assert row.order_number == "26112581UFUPPY"
+    finally:
+        await engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_haravan_fingerprint_not_poisoned_on_commit_error_and_manual_bypass():
+    """Verify failed commit does not cache fingerprints and bypass_fingerprint=True forces upsert."""
+    from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
+    from app.core.database import Base
+    from app.models.haravan_order import HaravanOrder
+
+    engine = create_async_engine("sqlite+aiosqlite:///:memory:", echo=False)
+    async with engine.begin() as conn:
+        await conn.run_sync(Base.metadata.create_all)
+    real_session_local = async_sessionmaker(engine, class_=AsyncSession, expire_on_commit=False)
+
+    fail_once = {"should_fail": True}
+
+    class _FailingOnceFactory:
+        def __call__(self):
+            return self._cm()
+
+        class _cm:
+            async def __aenter__(self):
+                self.inner = real_session_local()
+                self.session = await self.inner.__aenter__()
+                if fail_once["should_fail"]:
+                    fail_once["should_fail"] = False
+                    orig_commit = self.session.commit
+
+                    async def _boom():
+                        await self.session.rollback()
+                        raise RuntimeError("simulated DB commit failure")
+
+                    self.session.commit = _boom
+                    self._orig_commit = orig_commit
+                return self.session
+
+            async def __aexit__(self, exc_type, exc, tb):
+                return await self.inner.__aexit__(exc_type, exc, tb)
+
+    try:
+        order_doc = {
+            "id": "9010",
+            "order_number": "#NA9010",
+            "updated_at": "2026-11-25T03:35:00Z",
+            "financial_status": "pending",
+            "fulfillment_status": "notfulfilled",
+            "cancelled_status": "uncancelled",
+        }
+        mock_client = MagicMock()
+        mock_client.fetch_latest_orders = AsyncMock(return_value=[order_doc])
+        mock_client.fetch_recent_created_orders = AsyncMock(return_value=[])
+        worker = HaravanSyncWorker(client=mock_client, session_factory=_FailingOnceFactory())
+
+        # 1. Commit fails -> sync returns error and fingerprint MUST NOT be cached
+        res_fail = await worker.sync_once(limit=10)
+        assert res_fail["success"] is False
+        assert "9010" not in worker._seen_order_versions
+
+        async with real_session_local() as verify_db:
+            assert await verify_db.get(HaravanOrder, "9010") is None
+
+        # 2. Next cycle retries and commits cleanly
+        res_ok = await worker.sync_once(limit=10)
+        assert res_ok["success"] is True
+        assert res_ok["processed"] == 1
+        assert "9010" in worker._seen_order_versions
+
+        async with real_session_local() as verify_db:
+            row = await verify_db.get(HaravanOrder, "9010")
+            assert row is not None
+            assert row.order_number == "#NA9010"
+
+        # 3. Normal cycle skips unchanged order; bypass_fingerprint=True forces upsert
+        res_skip = await worker.sync_once(limit=10)
+        assert res_skip["processed"] == 0
+        assert res_skip["unchanged"] == 1
+
+        res_forced = await worker.sync_once(limit=10, bypass_fingerprint=True)
+        assert res_forced["processed"] == 1
+        assert res_forced["unchanged"] == 0
+    finally:
+        await engine.dispose()
+
+
+
 
 
