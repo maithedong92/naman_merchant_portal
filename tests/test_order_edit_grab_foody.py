@@ -619,3 +619,30 @@ def test_orders_html_edit_order_ui_and_security_invariants():
     # No raw template interpolation inside onclick handlers
     bad_onclick = re.findall(r'onclick="[^"]*\$\{[^"]*"', html)
     assert not bad_onclick, f"Unsafe template interpolation inside onclick: {bad_onclick}"
+
+    # Modal z-index layering: secondary #edit-order-modal must stack above #order-details-modal
+    def _extract_z_index(modal_id: str) -> int:
+        match = re.search(rf'id="{modal_id}"[^>]*class="([^"]+)"', html)
+        assert match, f"Missing modal container with id={modal_id}"
+        classes = match.group(1)
+        bracket_z = re.search(r'\bz-\[(\d+)\]', classes)
+        if bracket_z:
+            return int(bracket_z.group(1))
+        plain_z = re.search(r'\bz-(\d+)\b', classes)
+        assert plain_z, f"Missing z-index class on {modal_id}: {classes}"
+        return int(plain_z.group(1))
+
+    edit_z = _extract_z_index("edit-order-modal")
+    details_z = _extract_z_index("order-details-modal")
+    assert details_z == 9999
+    assert edit_z >= 10000 and edit_z > details_z
+
+    # Compiled CSS must provide .z-[10000] so runtime modal stacking actually applies
+    css_path = pathlib.Path(__file__).resolve().parent.parent / "app" / "static" / "css" / "tailwind.css"
+    assert ".z-\\[10000\\]" in css_path.read_text(encoding="utf-8")
+
+    # Escape key closes #edit-order-modal before falling through to closeDetailsModal()
+    esc_idx = html.index("if (e.key === 'Escape'")
+    edit_close_idx = html.index("closeEditOrderModal()", esc_idx)
+    details_close_idx = html.index("closeDetailsModal()", esc_idx)
+    assert esc_idx < edit_close_idx < details_close_idx

@@ -412,8 +412,8 @@
 <!-- ======================================================================= -->
 <!-- Modal 2B: GrabMart 2-Way Order Edit Modal                               -->
 <!-- ======================================================================= -->
-<div id="edit-order-modal" class="fixed inset-0 bg-slate-950/50 backdrop-blur-xs z-50 hidden items-center justify-center p-4 no-print">
-    <div class="bg-white rounded-2xl border border-slate-200 shadow-2xl w-full max-w-3xl max-h-[90vh] flex flex-col overflow-hidden">
+<div id="edit-order-modal" onclick="if (event.target === this) closeEditOrderModal()" class="hidden fixed inset-0 z-[10000] overflow-y-auto bg-slate-950/50 backdrop-blur-sm flex items-center justify-center p-4 no-print" style="display: none;">
+    <div class="bg-white rounded-2xl border border-slate-200 shadow-2xl w-full max-w-3xl max-h-[90vh] flex flex-col overflow-hidden" onclick="event.stopPropagation()">
         <!-- Header -->
         <div class="px-5 py-3.5 border-b border-slate-200 flex items-center justify-between bg-slate-50">
             <div>
@@ -621,7 +621,7 @@
 <!-- ======================================================================= -->
 <!-- Modal 5: Haravan Order Store Assignment Modal with Live Arito ERP Stock (Option 3 Apple Retail) -->
 <!-- ======================================================================= -->
-<div id="haravan-assign-modal" class="hidden fixed inset-0 z-[9999] overflow-y-auto bg-slate-950/50 backdrop-blur-sm flex items-center justify-center p-4" style="display: none;">
+<div id="haravan-assign-modal" class="hidden fixed inset-0 z-[10000] overflow-y-auto bg-slate-950/50 backdrop-blur-sm flex items-center justify-center p-4" style="display: none;">
     <div class="bg-white rounded-3xl max-w-4xl w-full p-6 sm:p-7 border border-slate-200/80 apple-shadow relative text-slate-900 max-h-[92vh] overflow-y-auto" onclick="event.stopPropagation()">
         <div class="flex items-center justify-between pb-4 border-b border-slate-100">
             <div>
@@ -727,7 +727,7 @@
 <!-- ======================================================================= -->
 <!-- Modal 6: Request Reassignment Modal (Option 3 Apple Retail) -->
 <!-- ======================================================================= -->
-<div id="haravan-reassign-modal" class="hidden fixed inset-0 z-[9999] overflow-y-auto bg-slate-950/50 backdrop-blur-sm flex items-center justify-center p-4" style="display: none;">
+<div id="haravan-reassign-modal" class="hidden fixed inset-0 z-[10000] overflow-y-auto bg-slate-950/50 backdrop-blur-sm flex items-center justify-center p-4" style="display: none;">
     <div class="bg-white rounded-3xl max-w-md w-full p-6 border border-slate-200/80 apple-shadow relative text-slate-900" onclick="event.stopPropagation()">
         <div class="flex items-center justify-between pb-3.5 border-b border-slate-100">
             <h3 class="font-extrabold text-sm text-rose-700 flex items-center space-x-2">
@@ -835,7 +835,7 @@
 <!-- ======================================================================= -->
 <!-- Modal 8: Complete Order Modal (Option 3 Apple Retail) -->
 <!-- ======================================================================= -->
-<div id="haravan-complete-modal" class="hidden fixed inset-0 z-[9999] overflow-y-auto bg-slate-950/50 backdrop-blur-sm flex items-center justify-center p-4" style="display: none;">
+<div id="haravan-complete-modal" class="hidden fixed inset-0 z-[10000] overflow-y-auto bg-slate-950/50 backdrop-blur-sm flex items-center justify-center p-4" style="display: none;">
     <div class="bg-white rounded-3xl max-w-md w-full p-6 border border-slate-200/80 apple-shadow relative text-slate-900" onclick="event.stopPropagation()">
         <div class="flex items-center justify-between pb-3.5 border-b border-slate-100">
             <h3 class="font-extrabold text-sm text-emerald-800 flex items-center space-x-2">
@@ -5671,6 +5671,11 @@
             }
         }
         if (e.key === 'Escape' || e.key === 'Esc') {
+            const editModal = document.getElementById('edit-order-modal');
+            if (editModal && !editModal.classList.contains('hidden')) {
+                closeEditOrderModal();
+                return;
+            }
             const printModal = document.getElementById('order-print-modal');
             if (printModal && !printModal.classList.contains('hidden')) {
                 closeOrderPrintModal();
