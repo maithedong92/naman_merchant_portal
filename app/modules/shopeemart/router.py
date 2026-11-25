@@ -1035,9 +1035,21 @@ async def push_erp_sku_to_shopee(
         except (ValueError, TypeError):
             net_weight_val = None
 
+    from app.services.poppies_channel_push import (
+        load_channel_governance_for_products,
+        resolve_channel_product_names,
+    )
+
+    _, _, sm_map_by_pid = await load_channel_governance_for_products(
+        db=db, raw_channel_code="SHOPEEMART", product_ids=[str(product.id)]
+    )
+    eff_sm_name, _ = resolve_channel_product_names(
+        product, sm_map_by_pid.get(str(product.id))
+    )
+
     push_result = await shopeemart_client.push_erp_product_to_shopee(
         sku=product.sku,
-        name=product.name,
+        name=eff_sm_name,
         price=float(product.base_price or 0),
         stock=stock_qty,
         unit=unit_name,

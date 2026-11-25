@@ -10,8 +10,9 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import defer
 
+from app.models.channel import Channel
 from app.models.inventory import StoreInventory
-from app.models.product import Category, Product
+from app.models.product import Category, ChannelProductMapping, Product
 from app.models.store import Store
 from app.services.inventory_service import InventoryService
 from app.services.poppies_channels import (
@@ -21,12 +22,15 @@ from app.services.poppies_channels import (
     consolidate_channel_records,
     get_canonical_channel_meta,
     get_channel_family_codes,
+    is_valid_channel_code,
     normalize_channel_code,
     slugify_category_code,
 )
 from app.services.poppies_channel_push import (
     normalize_conversion_rate,
+    normalize_optional_channel_name,
     propagate_channel_menu_to_external_channel,
+    propagate_channel_names_to_external_channel,
     propagate_skus_to_external_channel,
 )
 from app.services.poppies_client import PoppiesClient, PoppiesUpstreamError
@@ -109,6 +113,53 @@ def _extract_snapshot_conversion_rates(
                 conv_map[sku_str] = (normalize_conversion_rate(raw_r), src)
 
     return conv_map
+
+
+def _extract_item_channel_names(
+    item: Dict[str, Any]
+) -> Dict[str, Tuple[Optional[str], Optional[str], str]]:
+    """
+    Extract `{canonical_channel_code: (custom_vi, custom_en, action)}` from a Poppies
+    master-data item (`item.channelNames` or `item.ecommerce.channelNames`).
+    Returns an empty dict when absent or empty so callers NEVER overwrite local custom overrides.
+    """
+    out: Dict[str, Tuple[Optional[str], Optional[str], str]] = {}
+    ecommerce = item.get("ecommerce") if isinstance(item.get("ecommerce"), dict) else {}
+    sources = [ecommerce.get("channelNames"), item.get("channelNames")]
+    for raw_map in sources:
+        if not isinstance(raw_map, dict) or not raw_map:
+            continue
+        for raw_ch, entry in raw_map.items():
+            ch_str = str(raw_ch or "").strip()
+            if not ch_str or not is_valid_channel_code(ch_str) or not isinstance(entry, dict):
+                continue
+            canon_ch = normalize_channel_code(ch_str)
+            vi_v = normalize_optional_channel_name(
+                entry.get("vi")
+                if "vi" in entry
+                else (
+                    entry.get("customNameVi")
+                    if "customNameVi" in entry
+                    else entry.get("custom_name_vi")
+                )
+            )
+            en_v = normalize_optional_channel_name(
+                entry.get("en")
+                if "en" in entry
+                else (
+                    entry.get("customNameEn")
+                    if "customNameEn" in entry
+                    else entry.get("custom_name_en")
+                )
+            )
+            act_v = str(entry.get("action") or "").strip().upper()
+            is_reset = (act_v == "RESET") or (vi_v is None and en_v is None)
+            out[canon_ch] = (
+                (None, None, "RESET")
+                if is_reset
+                else (vi_v, en_v, act_v or "UPDATE")
+            )
+    return out
 
 
 class _SnapshotCapturingClient:
@@ -316,6 +367,8 @@ class PoppiesMasterDataSyncService(PoppiesMatchingMixin, PoppiesPricingGovernanc
         products_updated = 0
         categories_created = 0
         inventories_updated = 0
+        channel_names_updated = 0
+        pending_channel_names: Dict[Tuple[str, str], Tuple[Optional[str], Optional[str], str]] = {}
 
         if fetched_pages:
             # 2. Load physical stores & reference caches and lock StoreInventory rows in deterministic order
@@ -455,6 +508,9 @@ class PoppiesMasterDataSyncService(PoppiesMatchingMixin, PoppiesPricingGovernanc
                         product.metadata_json = metadata
                         products_updated += 1
 
+                    for ch_k, ch_vals in _extract_item_channel_names(item).items():
+                        pending_channel_names[(sku_code, ch_k)] = ch_vals
+
                     # Multi-Store Inventory Calculation (respecting tthh.khoaRieng & status=="01")
                     inv_cttk = item.get("inventoryCttk") or {}
                     cttk_details: List[Dict[str, Any]] = inv_cttk.get("details", [])
@@ -519,6 +575,13 @@ class PoppiesMasterDataSyncService(PoppiesMatchingMixin, PoppiesPricingGovernanc
                     f"total_fetched={total_fetched}/{total_available}"
                 )
 
+            if pending_channel_names:
+                channel_names_updated, _ = await self._apply_channel_name_updates_to_mappings(
+                    db=db,
+                    prod_by_sku=prod_cache,
+                    updates=pending_channel_names,
+                )
+
             await db.commit()
 
         elapsed = (datetime.now(timezone.utc) - start_time).total_seconds()
@@ -531,6 +594,7 @@ class PoppiesMasterDataSyncService(PoppiesMatchingMixin, PoppiesPricingGovernanc
             "products_updated": products_updated,
             "categories_created": categories_created,
             "inventories_updated": inventories_updated,
+            "channel_names_updated": channel_names_updated,
             "elapsed_seconds": round(elapsed, 2),
             "timestamp": datetime.now(timezone.utc).isoformat(),
         }
@@ -704,6 +768,171 @@ class PoppiesMasterDataSyncService(PoppiesMatchingMixin, PoppiesPricingGovernanc
             "inventories_updated": stock_updated_count,
             "availability_changed_skus": availability_changed_skus,
             "elapsed_seconds": round(elapsed, 2),
+        }
+
+    async def _apply_channel_name_updates_to_mappings(
+        self,
+        db: AsyncSession,
+        prod_by_sku: Dict[str, Product],
+        updates: Dict[Tuple[str, str], Tuple[Optional[str], Optional[str], str]],
+    ) -> Tuple[int, Dict[str, List[str]]]:
+        """Upsert `custom_name_vi` / `custom_name_en` on ChannelProductMapping while preserving price & enablement."""
+        if not updates or not prod_by_sku:
+            return 0, {}
+
+        target_channels = list(dict.fromkeys(ch for _, ch in updates.keys()))
+        channel_cache: Dict[str, Channel] = {}
+        if target_channels:
+            ch_res = await db.execute(select(Channel).where(Channel.code.in_(target_channels)))
+            for ch in ch_res.scalars().all():
+                if ch.code:
+                    channel_cache[ch.code.upper()] = ch
+        for canon_ch in target_channels:
+            if canon_ch not in channel_cache:
+                channel_cache[canon_ch] = await self._get_or_create_channel(db, canon_ch)
+
+        prod_ids = [str(p.id) for p in prod_by_sku.values()]
+        chan_ids = [str(c.id) for c in channel_cache.values()]
+        existing_mappings: Dict[Tuple[str, str], ChannelProductMapping] = {}
+        if prod_ids and chan_ids:
+            m_res = await db.execute(
+                select(ChannelProductMapping).where(
+                    ChannelProductMapping.product_id.in_(prod_ids),
+                    ChannelProductMapping.channel_id.in_(chan_ids),
+                )
+            )
+            for m in m_res.scalars().all():
+                existing_mappings[(str(m.product_id), str(m.channel_id))] = m
+
+        updated_count = 0
+        changed_by_channel: Dict[str, List[str]] = {}
+        for (sku, canon_ch), (vi_val, en_val, action) in updates.items():
+            prod = prod_by_sku.get(sku)
+            ch_obj = channel_cache.get(canon_ch)
+            if not prod or not ch_obj:
+                continue
+
+            pair_key = (str(prod.id), str(ch_obj.id))
+            mapping = existing_mappings.get(pair_key)
+            is_reset = (action == "RESET") or (vi_val is None and en_val is None)
+            target_vi = None if is_reset else normalize_optional_channel_name(vi_val)
+            target_en = None if is_reset else normalize_optional_channel_name(en_val)
+
+            if mapping is None:
+                if is_reset:
+                    continue
+                mapping = ChannelProductMapping(
+                    product_id=prod.id,
+                    channel_id=ch_obj.id,
+                    custom_price=None,
+                    custom_name_vi=target_vi,
+                    custom_name_en=target_en,
+                    is_enabled=bool(prod.is_active),
+                )
+                db.add(mapping)
+                existing_mappings[pair_key] = mapping
+                updated_count += 1
+                changed_by_channel.setdefault(canon_ch, []).append(sku)
+            elif mapping.custom_name_vi != target_vi or mapping.custom_name_en != target_en:
+                mapping.custom_name_vi = target_vi
+                mapping.custom_name_en = target_en
+                updated_count += 1
+                changed_by_channel.setdefault(canon_ch, []).append(sku)
+
+        return updated_count, changed_by_channel
+
+    async def sync_channel_names_from_poppies(
+        self,
+        db: AsyncSession,
+        channel_code: Optional[str] = None,
+        skus: Optional[List[str]] = None,
+        since: Optional[str] = None,
+        only_custom: bool = True,
+        auto_propagate: bool = False,
+    ) -> Dict[str, Any]:
+        """Pull bilingual channel names from `GET /api/v1/ump/channel-names` and apply to local mappings."""
+        pulled_items: List[Dict[str, Any]] = []
+        offset = 0
+        limit = 500
+        norm_filter_ch = normalize_channel_code(channel_code) if channel_code else None
+        for _ in range(50):
+            resp = await self.client.get_channel_names(
+                channel_code=norm_filter_ch,
+                skus=skus,
+                since=since,
+                only_custom=only_custom,
+                limit=limit,
+                offset=offset,
+            )
+            batch = resp.get("items") or resp.get("channel_names") or []
+            if not isinstance(batch, list) or not batch:
+                break
+            pulled_items.extend(batch)
+            total = int(resp.get("total") or 0)
+            offset += len(batch)
+            if len(batch) < limit or (total > 0 and offset >= total):
+                break
+
+        updates: Dict[Tuple[str, str], Tuple[Optional[str], Optional[str], str]] = {}
+        for row in pulled_items:
+            if not isinstance(row, dict):
+                continue
+            sku_val = str(row.get("sku") or row.get("skuCode") or "").strip()
+            if not sku_val:
+                continue
+            raw_ch = str(row.get("channelCode") or row.get("channel_code") or "").strip()
+            if not raw_ch or not is_valid_channel_code(raw_ch):
+                continue
+            canon_ch = normalize_channel_code(raw_ch)
+            vi_v = normalize_optional_channel_name(
+                row.get("customNameVi") if "customNameVi" in row else row.get("custom_name_vi")
+            )
+            en_v = normalize_optional_channel_name(
+                row.get("customNameEn") if "customNameEn" in row else row.get("custom_name_en")
+            )
+            act_v = "RESET" if (vi_v is None and en_v is None) else "UPDATE"
+            updates[(sku_val, canon_ch)] = (vi_v, en_v, act_v)
+
+        if not updates:
+            return {
+                "success": True,
+                "fetched_count": len(pulled_items),
+                "updated_count": 0,
+                "external_channel_sync": [],
+            }
+
+        target_skus = list(dict.fromkeys(sku for sku, _ in updates.keys()))
+        prod_by_sku: Dict[str, Product] = {}
+        for idx in range(0, len(target_skus), 1000):
+            chunk = target_skus[idx : idx + 1000]
+            p_res = await db.execute(select(Product).where(Product.sku.in_(chunk)))
+            for p in p_res.scalars().all():
+                prod_by_sku[str(p.sku)] = p
+
+        updated_count, changed_by_channel = await self._apply_channel_name_updates_to_mappings(
+            db=db,
+            prod_by_sku=prod_by_sku,
+            updates=updates,
+        )
+        if updated_count > 0:
+            await db.commit()
+
+        ext_sync: List[Dict[str, Any]] = []
+        if auto_propagate and changed_by_channel:
+            for canon_ch, ch_skus in changed_by_channel.items():
+                ext_sync.extend(
+                    await propagate_channel_names_to_external_channel(
+                        db=db,
+                        raw_channel_code=canon_ch,
+                        skus=ch_skus,
+                    )
+                )
+
+        return {
+            "success": True,
+            "fetched_count": len(pulled_items),
+            "updated_count": updated_count,
+            "external_channel_sync": ext_sync,
         }
 
 

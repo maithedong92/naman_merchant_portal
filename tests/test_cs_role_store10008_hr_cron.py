@@ -374,6 +374,11 @@ async def test_poppies_sync_worker_skips_store_10008(db_session: AsyncSession):
             return_value={"total_cttk_records": 0, "inventories_updated": 0, "availability_changed_skus": []},
         ),
         patch(
+            "app.services.poppies_sync_worker.poppies_service.sync_channel_names_from_poppies",
+            new_callable=AsyncMock,
+            return_value={"updated_count": 0},
+        ),
+        patch(
             "app.services.poppies_sync_worker.propagate_channel_menu_to_external_channel",
             new_callable=AsyncMock,
             return_value={"stores_pushed": 0},

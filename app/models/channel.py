@@ -16,7 +16,7 @@ class Channel(Base, TimestampMixin):
     __tablename__ = "channels"
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=generate_uuid)
-    code: Mapped[str] = mapped_column(String(50), unique=True, index=True, nullable=False)
+    code: Mapped[str] = mapped_column(String(64), unique=True, index=True, nullable=False)
     name: Mapped[str] = mapped_column(String(100), nullable=False)
     description: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
     is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)

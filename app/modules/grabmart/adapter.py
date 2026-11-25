@@ -27,6 +27,7 @@ from app.services.poppies_channel_push import (
     apply_channel_governance_to_stock_items,
     compute_channel_sale_price,
     load_channel_governance_for_products,
+    resolve_channel_product_names,
 )
 from app.services.poppies_channels import (
     get_channel_family_codes,
@@ -289,13 +290,16 @@ class GrabMartChannelAdapter(BaseChannelAdapter):
                     "https://ump.namanmarket.com/static/images/product-placeholder.jpg"
                 ]
 
-                clean_name = (product.name or str(product.sku)).strip()[:80]
+                eff_name_vi, eff_name_en = resolve_channel_product_names(product, ch_map)
+                clean_name = eff_name_vi.strip()[:80]
+                clean_name_en = eff_name_en.strip()[:80] if eff_name_en else None
                 clean_desc = (product.description or product.name or clean_name).strip()[:2000]
 
                 clean_barcode = str(product.barcode).strip() if product.barcode else ""
                 item = GrabMenuItem(
                     id=str(product.sku),
                     name=clean_name,
+                    nameTranslation={"en": clean_name_en} if clean_name_en else None,
                     sequence=seq,
                     price=price_int,
                     availableStatus=is_available,

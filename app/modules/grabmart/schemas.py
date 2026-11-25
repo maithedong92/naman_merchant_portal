@@ -80,6 +80,7 @@ class GrabModifierGroup(BaseModel):
 class GrabMenuItem(BaseModel):
     id: str = Field(..., description="Partner SKU / Item ID")
     name: str
+    nameTranslation: Optional[Dict[str, str]] = None
     sequence: int = 1
     price: int = Field(..., description="VND amount (minor unit exponent is 0 for VN)")
     availableStatus: str = Field(default="AVAILABLE", description="AVAILABLE | UNAVAILABLE")

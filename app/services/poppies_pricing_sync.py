@@ -16,6 +16,7 @@ from app.models.channel import Channel
 from app.models.product import ChannelProductMapping, Product
 from app.models.sync_log import SyncLog
 from app.services.poppies_channel_push import (
+    normalize_optional_channel_name,
     propagate_channel_menu_to_external_channel,
     propagate_skus_to_external_channel,
 )
@@ -384,6 +385,20 @@ class PoppiesPricingGovernanceMixin(PoppiesOutboxWebhookMixin):
                 else 0.0
             )
 
+            custom_vi = (
+                normalize_optional_channel_name(getattr(mapping, "custom_name_vi", None))
+                if mapping is not None
+                else None
+            )
+            custom_en = (
+                normalize_optional_channel_name(getattr(mapping, "custom_name_en", None))
+                if mapping is not None
+                else None
+            )
+            eff_vi = custom_vi or product.name
+            eff_en = custom_en
+            name_src = "CUSTOM" if (custom_vi or custom_en) else "ERP"
+
             channel_items.append(
                 {
                     "channel_code": canon_code,
@@ -398,8 +413,61 @@ class PoppiesPricingGovernanceMixin(PoppiesOutboxWebhookMixin):
                     "inherited_from": inherited_from,
                     "custom_price": custom_price,
                     "effective_price": effective_price,
+                    "custom_name_vi": custom_vi,
+                    "custom_name_en": custom_en,
+                    "effective_name_vi": eff_vi,
+                    "effective_name_en": eff_en,
+                    "name_source": name_src,
                     "aliases": list(meta.get("aliases", [])),
                     "updated_at": mapping.updated_at if mapping else None,
+                }
+            )
+
+        standard_codes = {m["channel_code"] for m in POPPIES_STANDARD_CHANNELS}
+        seen_dynamic: Set[str] = set()
+        for raw_m_code, dyn_map in mappings_by_code.items():
+            dyn_code = normalize_channel_code(raw_m_code)
+            if not dyn_code or dyn_code in standard_codes or dyn_code in seen_dynamic:
+                continue
+            seen_dynamic.add(dyn_code)
+            dyn_ch = db_channels_by_code.get(dyn_code) or db_channels_by_code.get(raw_m_code)
+            dyn_active = bool(dyn_ch.is_active) if dyn_ch is not None else True
+            dyn_cfg = (dyn_ch.config or {}) if dyn_ch is not None else {}
+            dyn_hpp = bool(dyn_cfg.get("has_partner_pricing", False))
+            dyn_allowed = bool(product.is_active and dyn_active and dyn_map.is_enabled)
+            dyn_custom_p = (
+                float(dyn_map.custom_price)
+                if (dyn_hpp and dyn_map.custom_price is not None)
+                else None
+            )
+            dyn_eff_p = (
+                (dyn_custom_p if dyn_custom_p is not None else base_price)
+                if dyn_allowed
+                else 0.0
+            )
+            dyn_c_vi = normalize_optional_channel_name(getattr(dyn_map, "custom_name_vi", None))
+            dyn_c_en = normalize_optional_channel_name(getattr(dyn_map, "custom_name_en", None))
+            channel_items.append(
+                {
+                    "channel_code": dyn_code,
+                    "channel_name": dyn_ch.name if dyn_ch is not None else dyn_code,
+                    "poppies_channel_code": dyn_code,
+                    "arito_channel_code": dyn_cfg.get("arito_channel_code"),
+                    "channel_group": dyn_cfg.get("channel_group", "dynamic"),
+                    "is_published": dyn_allowed,
+                    "is_channel_active": dyn_active,
+                    "allowed_in_context": dyn_allowed,
+                    "has_partner_pricing": dyn_hpp,
+                    "inherited_from": None if dyn_hpp else "STORE",
+                    "custom_price": dyn_custom_p,
+                    "effective_price": dyn_eff_p,
+                    "custom_name_vi": dyn_c_vi,
+                    "custom_name_en": dyn_c_en,
+                    "effective_name_vi": dyn_c_vi or product.name,
+                    "effective_name_en": dyn_c_en,
+                    "name_source": "CUSTOM" if (dyn_c_vi or dyn_c_en) else "ERP",
+                    "aliases": [],
+                    "updated_at": dyn_map.updated_at,
                 }
             )
 

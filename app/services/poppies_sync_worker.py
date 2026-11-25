@@ -176,6 +176,14 @@ class PoppiesSyncWorker:
                 cttk_res = await poppies_service.sync_stock_cttk_realtime(
                     db=db, create_missing_inventories=True, batch_size=10000
                 )
+                channel_names_updated = 0
+                try:
+                    cname_res = await poppies_service.sync_channel_names_from_poppies(
+                        db=db, only_custom=True, auto_propagate=True
+                    )
+                    channel_names_updated = int((cname_res or {}).get("updated_count", 0) or 0)
+                except Exception as cname_ex:
+                    logger.warning(f"Poppies channel names delta/custom sync skipped: {cname_ex}")
                 flipped_skus = cttk_res.get("availability_changed_skus") or []
                 if flipped_skus:
                     for ext_ch in ("GRAB", "SHOPEEFOOD", "SHOPEEMART"):
@@ -205,6 +213,7 @@ class PoppiesSyncWorker:
                     "sync_mode": "full_reconcile" if is_full_cycle else "delta_fast",
                     "channels": synced_channels,
                     "inventories_updated": cttk_res.get("inventories_updated", 0),
+                    "channel_names_updated": channel_names_updated,
                     "availability_flipped_count": len(flipped_skus),
                     "timestamp": self.last_sync_time.isoformat(),
                 }

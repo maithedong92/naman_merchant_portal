@@ -1299,7 +1299,8 @@ async def test_sync_worker_only_prefers_price_book_for_non_partner_channels():
 
     with patch("app.services.poppies_sync_worker.AsyncSessionLocal", return_value=_SessionCtx()), \
          patch("app.services.poppies_sync_worker.poppies_service.sync_channel_pricing_snapshot", new_callable=AsyncMock, return_value={"prices_updated": 0, "blocked_skus_count": 0}) as mock_sync, \
-         patch("app.services.poppies_sync_worker.poppies_service.sync_stock_cttk_realtime", new_callable=AsyncMock, return_value={"inventories_updated": 0, "availability_changed_skus": []}):
+         patch("app.services.poppies_sync_worker.poppies_service.sync_stock_cttk_realtime", new_callable=AsyncMock, return_value={"inventories_updated": 0, "availability_changed_skus": []}), \
+         patch("app.services.poppies_sync_worker.poppies_service.sync_channel_names_from_poppies", new_callable=AsyncMock, return_value={"updated_count": 0}):
         summary = await worker.sync_once(force_full=True)
 
     assert summary["success"] is True

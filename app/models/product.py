@@ -72,6 +72,12 @@ class ChannelProductMapping(Base, TimestampMixin):
     custom_price: Mapped[Optional[float]] = mapped_column(
         Numeric(14, 2), nullable=True, comment="Channel-specific price override if any"
     )
+    custom_name_vi: Mapped[Optional[str]] = mapped_column(
+        String(255), nullable=True, comment="Channel-specific custom Vietnamese product name"
+    )
+    custom_name_en: Mapped[Optional[str]] = mapped_column(
+        String(255), nullable=True, comment="Channel-specific custom English product name"
+    )
     is_enabled: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
     channel_sync_payload: Mapped[Optional[dict]] = mapped_column(JSON, nullable=True)
 

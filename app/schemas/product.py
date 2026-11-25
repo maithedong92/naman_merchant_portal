@@ -30,6 +30,8 @@ class ChannelProductMappingResponse(BaseModel):
     channel_item_id: Optional[str] = None
     channel_category_id: Optional[str] = None
     custom_price: Optional[float] = None
+    custom_name_vi: Optional[str] = None
+    custom_name_en: Optional[str] = None
     is_enabled: bool = True
 
 
@@ -46,6 +48,11 @@ class ChannelPublishStatusItem(BaseModel):
     inherited_from: Optional[str] = None
     custom_price: Optional[float] = None
     effective_price: Optional[float] = None
+    custom_name_vi: Optional[str] = None
+    custom_name_en: Optional[str] = None
+    effective_name_vi: Optional[str] = None
+    effective_name_en: Optional[str] = None
+    name_source: Optional[str] = None
     aliases: List[str] = Field(default_factory=list)
     updated_at: Optional[datetime] = None
 

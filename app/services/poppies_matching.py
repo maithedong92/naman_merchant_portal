@@ -153,6 +153,10 @@ class PoppiesMatchingMixin:
             else:
                 if not existing_c_pm.channel_item_id and a_pm.channel_item_id:
                     existing_c_pm.channel_item_id = a_pm.channel_item_id
+                if not existing_c_pm.custom_name_vi and a_pm.custom_name_vi:
+                    existing_c_pm.custom_name_vi = a_pm.custom_name_vi
+                if not existing_c_pm.custom_name_en and a_pm.custom_name_en:
+                    existing_c_pm.custom_name_en = a_pm.custom_name_en
                 await db.delete(a_pm)
 
         # 4. Migrate UnifiedOrder rows

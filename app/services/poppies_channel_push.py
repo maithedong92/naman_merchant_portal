@@ -41,6 +41,36 @@ def normalize_conversion_rate(val: Any) -> float:
     return rounded if rounded > 0.0 else 1.0
 
 
+def normalize_optional_channel_name(val: Any, max_len: int = 255) -> Optional[str]:
+    """Return trimmed non-empty string up to `max_len`, or None when unset/blank."""
+    if val is None or isinstance(val, bool):
+        return None
+    cleaned = str(val).strip()
+    if not cleaned:
+        return None
+    return cleaned[:max_len]
+
+
+def resolve_channel_product_names(
+    product: Any, mapping: Optional[Any] = None
+) -> Tuple[str, Optional[str]]:
+    """
+    Resolve `(effective_name_vi, effective_name_en)` for a channel listing.
+    Precedence: `mapping.custom_name_vi -> product.name (erpName) -> product.sku`,
+    plus optional `mapping.custom_name_en`.
+    """
+    erp_name = normalize_optional_channel_name(getattr(product, "name", None))
+    sku = str(getattr(product, "sku", "") or "").strip()
+    custom_vi = normalize_optional_channel_name(
+        getattr(mapping, "custom_name_vi", None) if mapping is not None else None
+    )
+    custom_en = normalize_optional_channel_name(
+        getattr(mapping, "custom_name_en", None) if mapping is not None else None
+    )
+    effective_vi = custom_vi or erp_name or sku
+    return effective_vi, custom_en
+
+
 def compute_channel_sale_price(erp_price: Any, conversion_rate: Any) -> float:
     """
     Compute channel sale price by multiplying original ERP price by conversion_rate.
@@ -482,3 +512,163 @@ async def propagate_channel_menu_to_external_channel(
             )
 
     return summaries
+
+
+async def _propagate_shopeemart_names(
+    db: AsyncSession,
+    adapter: Any,
+    canon_code: str,
+    clean_skus: List[str],
+    branch_code: Optional[str],
+) -> List[Dict[str, Any]]:
+    """Push updated bilingual VI titles to mapped ShopeeMart items when live-configured."""
+    from app.modules.shopeemart.service import shopeemart_client
+    from app.services.channel_service import channel_service
+
+    enabled = await channel_service.is_feature_enabled(adapter.channel_code, "menu_sync_enabled", db)
+    if not enabled or not shopeemart_client.is_configured or len(clean_skus) > 200:
+        return []
+
+    family_codes = _get_Extended_family_codes(canon_code)
+    scm_stmt = (
+        select(StoreChannelMapping)
+        .join(Channel, Channel.id == StoreChannelMapping.channel_id)
+        .join(Store, Store.id == StoreChannelMapping.store_id)
+        .where(
+            StoreChannelMapping.is_active == True,
+            Store.is_active == True,
+            Channel.code.in_(family_codes),
+        )
+    )
+    if branch_code and branch_code.strip().upper() != "ALL":
+        scm_stmt = scm_stmt.where(Store.code == branch_code.strip())
+    scm_rows = await _extract_orm_scalars(await _safe_execute(db, scm_stmt), StoreChannelMapping)
+    if not scm_rows:
+        return []
+
+    prods = await _extract_orm_scalars(
+        await _safe_execute(db, select(Product).where(Product.sku.in_(clean_skus[:200]))),
+        Product,
+    )
+    if not prods:
+        return []
+
+    _, _, map_by_pid = await load_channel_governance_for_products(
+        db=db,
+        raw_channel_code=canon_code,
+        product_ids=[str(p.id) for p in prods],
+    )
+    await shopeemart_client.hydrate_from_db(db)
+
+    seen_shops: Set[Tuple[str, str]] = set()
+    summaries: List[Dict[str, Any]] = []
+    for scm in scm_rows:
+        eff_shop_id = shopeemart_client._pick_best_shop_id(str(scm.partner_store_id))
+        shop_key = (str(scm.store_id), str(eff_shop_id or scm.partner_store_id))
+        if shop_key in seen_shops or not eff_shop_id:
+            continue
+        seen_shops.add(shop_key)
+
+        updated = 0
+        errors: List[str] = []
+        for p in prods:
+            item_id = adapter._resolve_shop_item_id(getattr(p, "metadata_json", None), eff_shop_id)
+            if not item_id:
+                continue
+            eff_vi, _ = resolve_channel_product_names(p, map_by_pid.get(str(p.id)))
+            clean_name = eff_vi.strip()
+            if len(clean_name) < 10:
+                clean_name = f"{clean_name} - Nam An Market"
+            clean_name = clean_name[:120]
+            try:
+                await shopeemart_client.update_item(
+                    shop_id=str(eff_shop_id),
+                    item_id=int(item_id),
+                    update_data={"item_name": clean_name},
+                )
+                updated += 1
+            except Exception as item_ex:
+                errors.append(f"{p.sku}: {item_ex}")
+
+        summaries.append(
+            {
+                "channel_code": canon_code,
+                "adapter": adapter.channel_code,
+                "store_id": str(scm.store_id),
+                "partner_store_id": str(eff_shop_id),
+                "success": not bool(errors),
+                "total_synced": updated,
+                "message": (
+                    f"Cập nhật tên {updated} sản phẩm ShopeeMart"
+                    if not errors
+                    else "; ".join(errors[:3])
+                ),
+            }
+        )
+    return summaries
+
+
+async def propagate_channel_names_to_external_channel(
+    db: Optional[AsyncSession],
+    raw_channel_code: str,
+    skus: List[str],
+    branch_code: Optional[str] = None,
+) -> List[Dict[str, Any]]:
+    """
+    Evict cached menus and trigger external channel catalog/title refresh after bilingual
+    `CHANNEL_NAME_UPDATED` updates on `GRAB`, `SHOPEEFOOD`, or `SHOPEEMART`.
+    """
+    if db is None or not skus:
+        return []
+
+    clean_skus = list(dict.fromkeys(str(s).strip() for s in skus if str(s).strip()))
+    if not clean_skus:
+        return []
+
+    canon_code = normalize_channel_code(raw_channel_code)
+    adapter = channel_registry.get(canon_code)
+    if adapter is None:
+        return []
+
+    if canon_code in ("GRAB", "SHOPEEFOOD"):
+        family_codes = _get_Extended_family_codes(canon_code)
+        scm_stmt = (
+            select(StoreChannelMapping)
+            .join(Channel, Channel.id == StoreChannelMapping.channel_id)
+            .join(Store, Store.id == StoreChannelMapping.store_id)
+            .where(
+                StoreChannelMapping.is_active == True,
+                Store.is_active == True,
+                Channel.code.in_(family_codes),
+            )
+        )
+        if branch_code and branch_code.strip().upper() != "ALL":
+            scm_stmt = scm_stmt.where(Store.code == branch_code.strip())
+        scm_rows = await _extract_orm_scalars(await _safe_execute(db, scm_stmt), StoreChannelMapping)
+        if hasattr(adapter, "invalidate_cached_menu") and scm_rows:
+            keys_to_evict: List[str] = []
+            for scm in scm_rows:
+                ps_id = str(scm.partner_store_id or "").strip()
+                if ps_id:
+                    keys_to_evict.append(ps_id)
+            if canon_code == "GRAB" and keys_to_evict:
+                from app.modules.grabmart.adapter import resolve_grab_outlet_ids
+
+                for ps_id in list(keys_to_evict):
+                    gm_id, pm_id = resolve_grab_outlet_ids(ps_id)
+                    keys_to_evict.extend([gm_id, pm_id])
+            adapter.invalidate_cached_menu(*keys_to_evict)
+        return await propagate_channel_menu_to_external_channel(
+            db=db, raw_channel_code=canon_code, branch_code=branch_code
+        )
+
+    if canon_code == "SHOPEEMART":
+        return await _propagate_shopeemart_names(
+            db=db,
+            adapter=adapter,
+            canon_code=canon_code,
+            clean_skus=clean_skus,
+            branch_code=branch_code,
+        )
+
+    return []

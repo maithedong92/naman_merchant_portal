@@ -3,6 +3,7 @@ HTTP Client for Poppies ERP Master Data & Multi-Channel Pricing Gateway.
 Implements strict Fail-Closed semantics (Section 4.3) for Pricing Snapshots.
 """
 
+import asyncio
 import logging
 import re
 from typing import Any, Dict, List, Optional, Tuple
@@ -64,18 +65,37 @@ class PoppiesClient:
         self.api_key = settings.POPPIES_API_KEY
         self.timeout = settings.POPPIES_TIMEOUT_SECONDS
         self._client: Optional[httpx.AsyncClient] = None
+        self._client_loop: Optional[asyncio.AbstractEventLoop] = None
 
     def _get_client(self) -> httpx.AsyncClient:
-        """Return a shared reusable httpx.AsyncClient instance."""
-        if self._client is None or self._client.is_closed:
+        """Return a shared reusable httpx.AsyncClient instance bound to the current event loop."""
+        try:
+            cur_loop: Optional[asyncio.AbstractEventLoop] = asyncio.get_running_loop()
+        except RuntimeError:
+            cur_loop = None
+
+        if (
+            self._client is None
+            or self._client.is_closed
+            or (
+                cur_loop is not None
+                and self._client_loop is not None
+                and self._client_loop is not cur_loop
+            )
+        ):
             self._client = httpx.AsyncClient(timeout=max(self.timeout, 30.0))
+            self._client_loop = cur_loop
         return self._client
 
     async def close(self) -> None:
         """Close the shared httpx.AsyncClient on application shutdown."""
         if self._client is not None and not self._client.is_closed:
-            await self._client.aclose()
+            try:
+                await self._client.aclose()
+            except RuntimeError:
+                pass
         self._client = None
+        self._client_loop = None
 
     def _get_headers(self) -> Dict[str, str]:
         return {
@@ -689,7 +709,7 @@ class PoppiesClient:
         offset: int = 0,
     ) -> Dict[str, Any]:
         """
-        Fetch incremental master data changes (including conversionRate updates):
+        Fetch incremental master data changes (including conversionRate & channelNames updates):
         GET /api/v1/ump/master-data/changes
         """
         params: Dict[str, Any] = {"limit": limit, "offset": offset}
@@ -712,6 +732,86 @@ class PoppiesClient:
         if last_err:
             raise last_err
         raise PoppiesUpstreamError("Không thể kết nối Poppies UMP Master Data Changes API.")
+
+    async def get_channel_names(
+        self,
+        channel_code: Optional[str] = None,
+        skus: Optional[List[str]] = None,
+        search: Optional[str] = None,
+        since: Optional[str] = None,
+        only_custom: bool = True,
+        limit: int = 500,
+        offset: int = 0,
+    ) -> Dict[str, Any]:
+        """
+        Fetch bilingual (VI/EN) custom product names per channel from Poppies UMP endpoint:
+        GET /api/v1/ump/channel-names
+        """
+        params: Dict[str, Any] = {
+            "only_custom": str(bool(only_custom)).lower(),
+            "limit": limit,
+            "offset": offset,
+        }
+        if channel_code and str(channel_code).strip().upper() != "ALL":
+            params["channel_code"] = str(channel_code).strip().upper()
+        if skus:
+            cleaned = [str(s).strip() for s in skus if str(s).strip()]
+            if cleaned:
+                params["skus"] = ",".join(cleaned)
+        if search:
+            params["search"] = search
+        if since:
+            params["since"] = since
+
+        last_status = 503
+        last_err: Optional[Exception] = None
+        client = self._get_client()
+        for url in self._get_ump_urls("channel-names"):
+            try:
+                resp = await client.get(url, params=params, headers=self._get_headers())
+                if resp.status_code == 200:
+                    return resp.json()
+                elif resp.status_code == 404:
+                    continue
+                if resp.status_code >= 500:
+                    last_status = resp.status_code
+                resp.raise_for_status()
+            except httpx.TimeoutException as tex:
+                last_status = 504
+                last_err = tex
+            except Exception as ex:
+                last_err = ex
+
+        raise PoppiesUpstreamError(
+            f"Không thể kết nối Poppies UMP Channel Names API ({last_err or 'HTTP error'}).",
+            status_code=last_status if last_status >= 500 else 503,
+        )
+
+    async def get_channel_names_by_sku(self, sku: str) -> Optional[Dict[str, Any]]:
+        """
+        Fetch bilingual channel names for 1 SKU from Poppies UMP endpoint:
+        GET /api/v1/ump/channel-names/{sku}
+        """
+        if not sku or ".." in sku or not re.fullmatch(r"[A-Za-z0-9._-]+", sku):
+            raise ValueError("Invalid sku")
+        encoded_sku = quote(sku, safe="")
+
+        last_err: Optional[Exception] = None
+        client = self._get_client()
+        for url in self._get_ump_urls(f"channel-names/{encoded_sku}"):
+            try:
+                resp = await client.get(url, headers=self._get_headers())
+                if resp.status_code == 200:
+                    return resp.json()
+                elif resp.status_code == 404:
+                    continue
+                resp.raise_for_status()
+            except Exception as ex:
+                last_err = ex
+
+        if last_err:
+            raise last_err
+        return None
 
     async def get_cttk_records(
         self,

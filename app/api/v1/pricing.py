@@ -125,6 +125,31 @@ async def sync_and_match_pricing_from_poppies(
     )
 
 
+@router.post("/channel-names/sync", response_model=APIResponse[Dict[str, Any]])
+async def sync_channel_names_from_poppies(
+    channel_code: Optional[str] = Query(None, description="Tùy chọn lọc mã kênh (Canonical hoặc alias)"),
+    only_custom: bool = Query(True, description="Chỉ kéo các SKU có tên custom VI/EN"),
+    since: Optional[str] = Query(None, description="Mốc ISO datetime delta sync"),
+    current_user: User = Depends(require_head_office_manager),
+    db: AsyncSession = Depends(get_db),
+):
+    """
+    Kéo thủ công danh sách tên sản phẩm custom song ngữ (VI/EN) theo kênh từ Poppies ERP
+    (`GET /api/v1/ump/channel-names`) và đồng bộ ra các sàn đang kích hoạt.
+    """
+    res = await poppies_service.sync_channel_names_from_poppies(
+        db=db,
+        channel_code=channel_code,
+        since=since,
+        only_custom=only_custom,
+        auto_propagate=True,
+    )
+    return APIResponse.ok(
+        data=res,
+        message=f"Đã đồng bộ {res.get('updated_count', 0)} tên sản phẩm song ngữ theo kênh từ Poppies ERP.",
+    )
+
+
 @router.post("/webhook/price-changed", status_code=status.HTTP_200_OK)
 async def poppies_price_change_webhook(
     request: Request,
@@ -136,7 +161,8 @@ async def poppies_price_change_webhook(
 ):
     """
     Webhook listener from Poppies ERP PricingOutboxDispatcher.
-    Receives price_changed, CHANNEL_PUBLISH_STATUS_CHANGED, and CHANNEL_PRICING_STATUS_CHANGED events.
+    Receives price_changed, CHANNEL_PUBLISH_STATUS_CHANGED, CHANNEL_PRICING_STATUS_CHANGED,
+    CONVERSION_RATE_UPDATED, and CHANNEL_NAME_UPDATED events.
     Guarantees idempotency, out-of-order protection, and safe multi-channel cache synchronization.
     """
     expected_key = (getattr(settings, "POPPIES_WEBHOOK_KEY", None) or "").strip()

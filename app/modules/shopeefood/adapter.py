@@ -26,6 +26,7 @@ from app.services.poppies_channel_push import (
     apply_channel_governance_to_stock_items,
     compute_channel_sale_price,
     load_channel_governance_for_products,
+    resolve_channel_product_names,
 )
 from app.modules.shopeefood.service import shopeefood_client
 
@@ -195,14 +196,18 @@ class ShopeeFoodChannelAdapter(BaseChannelAdapter):
                 else "UNAVAILABLE"
             )
 
-            category_map[cate_id]["items"].append({
+            eff_name_vi, eff_name_en = resolve_channel_product_names(product, ch_map)
+            dish_item: Dict[str, Any] = {
                 "id": str(product.sku),
-                "name": product.name,
+                "name": eff_name_vi,
                 "price": item_price,
                 "description": product.description or "",
                 "availableStatus": is_available,
                 "photos": [product.image_url] if product.image_url else [],
-            })
+            }
+            if eff_name_en:
+                dish_item["name_en"] = eff_name_en
+            category_map[cate_id]["items"].append(dish_item)
             total_added += 1
 
         categories_list = list(category_map.values())

@@ -262,8 +262,17 @@ for _meta in POPPIES_STANDARD_CHANNELS:
         CHANNEL_CODE_ALIASES[_alias.upper()] = _canon
 
 
+DYNAMIC_CHANNEL_CODE_RE = re.compile(r"^[A-Z0-9][A-Z0-9_-]{0,62}$")
+
+
+def is_valid_channel_code(raw_code: Optional[str]) -> bool:
+    """Validate dynamic Poppies channel code against `^[A-Z0-9][A-Z0-9_-]{0,62}$`."""
+    cleaned = (raw_code or "").strip().upper()
+    return bool(cleaned and DYNAMIC_CHANNEL_CODE_RE.fullmatch(cleaned))
+
+
 def normalize_channel_code(raw_code: Optional[str]) -> str:
-    """Normalize any canonical or legacy alias channel code to the 14 Canonical codes."""
+    """Normalize any canonical or legacy alias channel code (while preserving dynamic channel codes)."""
     cleaned = (raw_code or "").strip().upper()
     return CHANNEL_CODE_ALIASES.get(cleaned, cleaned)
 

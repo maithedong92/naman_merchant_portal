@@ -20,10 +20,12 @@ from app.models.product import ChannelProductMapping, Product
 from app.models.sync_log import WebhookAuditLog
 from app.services.poppies_channel_push import (
     normalize_conversion_rate,
+    normalize_optional_channel_name,
     propagate_channel_menu_to_external_channel,
+    propagate_channel_names_to_external_channel,
     propagate_skus_to_external_channel,
 )
-from app.services.poppies_channels import normalize_channel_code
+from app.services.poppies_channels import is_valid_channel_code, normalize_channel_code
 from app.services.poppies_client import PoppiesClient
 
 logger = logging.getLogger("naman_portal.poppies_webhook")
@@ -61,6 +63,414 @@ class PoppiesOutboxWebhookMixin:
 
     async def _get_or_create_channel(self, db: AsyncSession, channel_code: str) -> Channel:
         raise NotImplementedError
+
+    @staticmethod
+    def _parse_channel_name_entry(
+        entry: Dict[str, Any],
+        default_channel: str,
+        default_action: str = "UPDATE",
+    ) -> Tuple[str, Optional[str], Optional[str], str]:
+        ch_raw = str(
+            entry.get("channel_code") or entry.get("channelCode") or default_channel or ""
+        ).strip()
+        vi_val = normalize_optional_channel_name(
+            entry.get("custom_name_vi")
+            if "custom_name_vi" in entry
+            else (
+                entry.get("customNameVi")
+                if "customNameVi" in entry
+                else (
+                    entry.get("vi")
+                    if "vi" in entry
+                    else (
+                        entry.get("custom_vi")
+                        if "custom_vi" in entry
+                        else entry.get("customVi")
+                    )
+                )
+            )
+        )
+        en_val = normalize_optional_channel_name(
+            entry.get("custom_name_en")
+            if "custom_name_en" in entry
+            else (
+                entry.get("customNameEn")
+                if "customNameEn" in entry
+                else (
+                    entry.get("en")
+                    if "en" in entry
+                    else (
+                        entry.get("custom_en")
+                        if "custom_en" in entry
+                        else entry.get("customEn")
+                    )
+                )
+            )
+        )
+        act_raw = str(entry.get("action") or default_action or "").strip().upper()
+        if not act_raw:
+            act_raw = "RESET" if (vi_val is None and en_val is None) else "UPDATE"
+        elif act_raw != "RESET" and vi_val is None and en_val is None:
+            act_raw = "RESET"
+        return ch_raw, vi_val, en_val, act_raw
+
+    async def _collect_channel_name_updates(
+        self,
+        payload: Dict[str, Any],
+        channel_raw: str,
+        clean_affected_skus: List[str],
+        is_full_catalog: bool,
+    ) -> Dict[Tuple[str, str], Tuple[Optional[str], Optional[str], str]]:
+        """
+        Collect normalized `{(sku, canonical_channel_code): (vi, en, action)}` updates from
+        inline webhook maps, single-SKU root payloads, or `/api/v1/ump/channel-names` pull API.
+        """
+        updates: Dict[Tuple[str, str], Tuple[Optional[str], Optional[str], str]] = {}
+        root_action = str(payload.get("action") or "").strip().upper()
+
+        raw_map = (
+            payload.get("channel_names")
+            if isinstance(payload.get("channel_names"), dict)
+            else payload.get("channelNames")
+        )
+        if isinstance(raw_map, dict):
+            for raw_sku, raw_val in raw_map.items():
+                sku = str(raw_sku or "").strip()
+                if not sku:
+                    continue
+                if isinstance(raw_val, list):
+                    for item_entry in raw_val:
+                        if not isinstance(item_entry, dict):
+                            continue
+                        ch_raw, vi_v, en_v, act_v = self._parse_channel_name_entry(
+                            item_entry, channel_raw, root_action
+                        )
+                        if ch_raw.upper() != "ALL" and is_valid_channel_code(ch_raw):
+                            updates[(sku, normalize_channel_code(ch_raw))] = (vi_v, en_v, act_v)
+                elif isinstance(raw_val, dict):
+                    has_direct = any(
+                        k in raw_val
+                        for k in (
+                            "channel_code",
+                            "channelCode",
+                            "vi",
+                            "en",
+                            "custom_name_vi",
+                            "customNameVi",
+                            "custom_name_en",
+                            "customNameEn",
+                            "action",
+                        )
+                    )
+                    if has_direct:
+                        ch_raw, vi_v, en_v, act_v = self._parse_channel_name_entry(
+                            raw_val, channel_raw, root_action
+                        )
+                        if ch_raw.upper() != "ALL" and is_valid_channel_code(ch_raw):
+                            updates[(sku, normalize_channel_code(ch_raw))] = (vi_v, en_v, act_v)
+                    else:
+                        for ch_k, ch_entry in raw_val.items():
+                            if not isinstance(ch_entry, dict):
+                                continue
+                            ch_raw, vi_v, en_v, act_v = self._parse_channel_name_entry(
+                                ch_entry, str(ch_k), root_action
+                            )
+                            if ch_raw.upper() != "ALL" and is_valid_channel_code(ch_raw):
+                                updates[(sku, normalize_channel_code(ch_raw))] = (vi_v, en_v, act_v)
+
+        root_sku = str(
+            payload.get("sku")
+            or payload.get("skuCode")
+            or (clean_affected_skus[0] if len(clean_affected_skus) == 1 else "")
+            or ""
+        ).strip()
+        has_root_name_fields = any(
+            k in payload
+            for k in ("custom_name_vi", "customNameVi", "vi", "custom_name_en", "customNameEn", "en", "action")
+        )
+        if (
+            root_sku
+            and has_root_name_fields
+            and channel_raw.upper() != "ALL"
+            and is_valid_channel_code(channel_raw)
+        ):
+            _, vi_v, en_v, act_v = self._parse_channel_name_entry(payload, channel_raw, root_action)
+            updates.setdefault((root_sku, normalize_channel_code(channel_raw)), (vi_v, en_v, act_v))
+
+        needs_pull = bool(
+            is_full_catalog
+            or len(clean_affected_skus) > 200
+            or (clean_affected_skus and not updates)
+            or (not updates and not has_root_name_fields)
+        )
+        if not needs_pull:
+            return updates
+
+        pull_channel = None if channel_raw.upper() == "ALL" else normalize_channel_code(channel_raw)
+        try:
+            pulled_rows: List[Dict[str, Any]] = []
+            if clean_affected_skus and not is_full_catalog:
+                for idx in range(0, len(clean_affected_skus), 200):
+                    chunk = clean_affected_skus[idx : idx + 200]
+                    res = await self.client.get_channel_names(
+                        channel_code=pull_channel,
+                        skus=chunk,
+                        only_custom=False,
+                        limit=1000,
+                        offset=0,
+                    )
+                    items = res.get("items") or res.get("channel_names") or []
+                    if isinstance(items, list):
+                        pulled_rows.extend(items)
+            else:
+                offset = 0
+                limit = 500
+                since_val = payload.get("since")
+                for _ in range(50):
+                    res = await self.client.get_channel_names(
+                        channel_code=pull_channel,
+                        since=since_val,
+                        only_custom=True,
+                        limit=limit,
+                        offset=offset,
+                    )
+                    items = res.get("items") or res.get("channel_names") or []
+                    if not isinstance(items, list) or not items:
+                        break
+                    pulled_rows.extend(items)
+                    total = int(res.get("total") or 0)
+                    offset += len(items)
+                    if len(items) < limit or (total > 0 and offset >= total):
+                        break
+
+            for row in pulled_rows:
+                if not isinstance(row, dict):
+                    continue
+                sku = str(row.get("sku") or row.get("skuCode") or "").strip()
+                if not sku:
+                    continue
+                if isinstance(row.get("channels"), list):
+                    for ch_row in row["channels"]:
+                        if not isinstance(ch_row, dict):
+                            continue
+                        ch_raw, vi_v, en_v, act_v = self._parse_channel_name_entry(
+                            ch_row, channel_raw
+                        )
+                        if ch_raw.upper() != "ALL" and is_valid_channel_code(ch_raw):
+                            updates[(sku, normalize_channel_code(ch_raw))] = (vi_v, en_v, act_v)
+                else:
+                    ch_raw, vi_v, en_v, act_v = self._parse_channel_name_entry(row, channel_raw)
+                    if ch_raw.upper() != "ALL" and is_valid_channel_code(ch_raw):
+                        updates[(sku, normalize_channel_code(ch_raw))] = (vi_v, en_v, act_v)
+
+            # Ensure explicit RESET batch targets still clear overrides if absent in remote response
+            if root_action == "RESET" and pull_channel and is_valid_channel_code(pull_channel):
+                for sku in clean_affected_skus:
+                    updates.setdefault((sku, pull_channel), (None, None, "RESET"))
+        except Exception as pull_ex:
+            logger.warning(
+                f"Fail-Closed: không thể pull /api/v1/ump/channel-names từ Poppies ({pull_ex})"
+            )
+
+        return updates
+
+    async def _handle_channel_name_updated_webhook(
+        self,
+        db: AsyncSession,
+        payload: Dict[str, Any],
+        event_id: str,
+        event_type: str,
+        channel_raw: str,
+        branch_code: str,
+        clean_affected_skus: List[str],
+        is_full_catalog: bool,
+        incoming_ts: Optional[datetime],
+        incoming_ts_iso: str,
+        headers: Dict[str, str],
+    ) -> Dict[str, Any]:
+        """Handle real-time `CHANNEL_NAME_UPDATED` (CREATE/UPDATE/RESET, VI/EN, dynamic channels)."""
+        updates = await self._collect_channel_name_updates(
+            payload=payload,
+            channel_raw=channel_raw,
+            clean_affected_skus=clean_affected_skus,
+            is_full_catalog=is_full_catalog,
+        )
+        if not updates:
+            if event_id:
+                db.add(
+                    WebhookAuditLog(
+                        channel_code="POPPIES_ERP",
+                        event_type=event_type,
+                        idempotency_key=event_id,
+                        headers=headers,
+                        payload=payload,
+                        response_status=200,
+                    )
+                )
+                try:
+                    await db.commit()
+                except IntegrityError:
+                    await db.rollback()
+                    return {
+                        "success": True,
+                        "event_id": event_id,
+                        "duplicate": True,
+                        "processed_count": 0,
+                        "external_channel_sync": [],
+                        "message": f"Sự kiện {event_id} đã được xử lý đồng thời (Idempotent).",
+                    }
+            return {
+                "success": True,
+                "event_id": event_id or None,
+                "processed_count": 0,
+                "skipped_out_of_order": 0,
+                "external_channel_sync": [],
+                "message": "Không có tên kênh tùy chỉnh cần cập nhật.",
+            }
+
+        target_skus = list(dict.fromkeys(sku for sku, _ in updates.keys()))
+        prod_by_sku: Dict[str, Product] = {}
+        for idx in range(0, len(target_skus), 1000):
+            chunk = target_skus[idx : idx + 1000]
+            p_res = await db.execute(select(Product).where(Product.sku.in_(chunk)))
+            for p in p_res.scalars().all():
+                prod_by_sku[str(p.sku)] = p
+
+        target_channel_codes = list(dict.fromkeys(ch for _, ch in updates.keys()))
+        channel_cache: Dict[str, Channel] = {}
+        for canon_ch in target_channel_codes:
+            channel_cache[canon_ch] = await self._get_or_create_channel(db, canon_ch)
+
+        prod_ids = [str(p.id) for p in prod_by_sku.values()]
+        chan_ids = [str(c.id) for c in channel_cache.values()]
+        existing_mappings: Dict[Tuple[str, str], ChannelProductMapping] = {}
+        if prod_ids and chan_ids:
+            m_res = await db.execute(
+                select(ChannelProductMapping).where(
+                    ChannelProductMapping.product_id.in_(prod_ids),
+                    ChannelProductMapping.channel_id.in_(chan_ids),
+                )
+            )
+            for m in m_res.scalars().all():
+                existing_mappings[(str(m.product_id), str(m.channel_id))] = m
+
+        now_iso = datetime.now(timezone.utc).isoformat()
+        updated_count = 0
+        reset_count = 0
+        skipped_stale = 0
+        changed_skus_by_channel: Dict[str, List[str]] = {}
+
+        for (sku, canon_ch), (vi_val, en_val, action) in updates.items():
+            prod = prod_by_sku.get(sku)
+            ch_obj = channel_cache.get(canon_ch)
+            if not prod or not ch_obj:
+                continue
+
+            pair_key = (str(prod.id), str(ch_obj.id))
+            mapping = existing_mappings.get(pair_key)
+            if mapping and mapping.channel_sync_payload and incoming_ts:
+                prev_ts = parse_iso_timestamp(
+                    mapping.channel_sync_payload.get("channel_name_event_timestamp")
+                )
+                if prev_ts and incoming_ts < prev_ts:
+                    skipped_stale += 1
+                    continue
+
+            is_reset = (action == "RESET") or (vi_val is None and en_val is None)
+            target_vi = None if is_reset else vi_val
+            target_en = None if is_reset else en_val
+
+            merged_meta = dict(mapping.channel_sync_payload or {}) if mapping else {}
+            merged_meta.update(
+                {
+                    "channel_name_event_id": event_id or None,
+                    "channel_name_event_timestamp": incoming_ts_iso,
+                    "channel_name_action": "RESET" if is_reset else (action or "UPDATE"),
+                    "channel_name_synced_at": now_iso,
+                }
+            )
+
+            name_changed = False
+            if mapping is None:
+                if is_reset:
+                    continue
+                mapping = ChannelProductMapping(
+                    product_id=prod.id,
+                    channel_id=ch_obj.id,
+                    custom_price=None,
+                    custom_name_vi=target_vi,
+                    custom_name_en=target_en,
+                    is_enabled=bool(prod.is_active),
+                    channel_sync_payload=merged_meta,
+                )
+                db.add(mapping)
+                existing_mappings[pair_key] = mapping
+                name_changed = True
+            else:
+                if mapping.custom_name_vi != target_vi or mapping.custom_name_en != target_en:
+                    name_changed = True
+                mapping.custom_name_vi = target_vi
+                mapping.custom_name_en = target_en
+                mapping.channel_sync_payload = merged_meta
+                _safe_flag_modified(mapping, "channel_sync_payload")
+
+            updated_count += 1
+            if is_reset:
+                reset_count += 1
+            if name_changed or action == "RESET":
+                changed_skus_by_channel.setdefault(canon_ch, []).append(sku)
+
+        if event_id:
+            db.add(
+                WebhookAuditLog(
+                    channel_code="POPPIES_ERP",
+                    event_type=event_type,
+                    idempotency_key=event_id,
+                    headers=headers,
+                    payload=payload,
+                    response_status=200,
+                )
+            )
+
+        try:
+            await db.commit()
+        except IntegrityError:
+            await db.rollback()
+            logger.warning(
+                f"Concurrent CHANNEL_NAME_UPDATED webhook conflict resolved via rollback for event_id={event_id}"
+            )
+            return {
+                "success": True,
+                "event_id": event_id or None,
+                "duplicate": True,
+                "processed_count": 0,
+                "skipped_out_of_order": skipped_stale,
+                "external_channel_sync": [],
+                "message": f"Sự kiện {event_id} đã được xử lý đồng thời (Idempotent).",
+            }
+
+        ext_sync: List[Dict[str, Any]] = []
+        for ch_code, ch_skus in changed_skus_by_channel.items():
+            ext_sync.extend(
+                await propagate_channel_names_to_external_channel(
+                    db=db,
+                    raw_channel_code=ch_code,
+                    skus=ch_skus,
+                    branch_code=branch_code,
+                )
+            )
+
+        return {
+            "success": True,
+            "event_id": event_id or None,
+            "event_type": "CHANNEL_NAME_UPDATED",
+            "channel_code": normalize_channel_code(channel_raw) if channel_raw.upper() != "ALL" else "ALL",
+            "processed_count": updated_count,
+            "reset_count": reset_count,
+            "skipped_out_of_order": skipped_stale,
+            "external_channel_sync": ext_sync,
+            "message": f"Đã cập nhật {updated_count} tên sản phẩm theo kênh ({reset_count} reset về erpName) từ Poppies.",
+        }
 
     async def process_price_change_webhook(
         self,
@@ -124,6 +534,7 @@ class PoppiesOutboxWebhookMixin:
             "ALL" if channel_raw.upper() == "ALL" else normalize_channel_code(channel_raw)
         )
         is_conversion_event = event_type.upper() == "CONVERSION_RATE_UPDATED"
+        is_channel_name_event = event_type.upper() == "CHANNEL_NAME_UPDATED"
         is_full_catalog = bool(
             payload.get("is_full_catalog", payload.get("isFullCatalog", False))
         )
@@ -271,6 +682,22 @@ class PoppiesOutboxWebhookMixin:
                 "external_channel_sync": ext_sync,
                 "message": f"Đã cập nhật cấu hình kênh {poppies_channel_code} từ Poppies.",
             }
+
+        # 2a. Handle Bilingual Channel Custom Product Name updates (`CHANNEL_NAME_UPDATED`)
+        if is_channel_name_event:
+            return await self._handle_channel_name_updated_webhook(
+                db=db,
+                payload=payload,
+                event_id=event_id,
+                event_type=event_type,
+                channel_raw=channel_raw,
+                branch_code=branch_code,
+                clean_affected_skus=clean_affected_skus,
+                is_full_catalog=is_full_catalog,
+                incoming_ts=incoming_ts,
+                incoming_ts_iso=incoming_ts_iso,
+                headers=headers,
+            )
 
         has_conv_payload = is_conversion_event or bool(conv_rates_map) or has_single_conv_rate or bool(pulled_conv_map)
 
@@ -500,12 +927,13 @@ class PoppiesOutboxWebhookMixin:
                         f"Fail-Closed: giữ nguyên giá & trạng thái hiện tại cho SKU {sku} ({pull_ex})"
                     )
 
-            sync_meta = {
+            sync_meta = dict(mapping.channel_sync_payload or {}) if mapping else {}
+            sync_meta.update({
                 "webhook_sync": payload,
                 "event_id": event_id or None,
                 "source_event_timestamp": incoming_ts_iso,
                 "timestamp": datetime.now(timezone.utc).isoformat(),
-            }
+            })
 
             was_new_mapping = mapping is None
             price_changed = (
@@ -528,6 +956,7 @@ class PoppiesOutboxWebhookMixin:
                 if target_price is not None:
                     mapping.custom_price = target_price
                 mapping.channel_sync_payload = sync_meta
+                _safe_flag_modified(mapping, "channel_sync_payload")
 
             # Apply conversion_rate if provided in `conversion_rates` map or single `conversion_rate`
             conv_changed = False
