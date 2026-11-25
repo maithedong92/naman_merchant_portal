@@ -38,13 +38,13 @@ _BEARER_PATTERN = re.compile(
     r"(?i)(authorization\s*[:=]\s*['\"]?(?:bearer|basic)\s+)(?!\[REDACTED\])([^\s'\",;}\]]+)"
 )
 _KV_EQUALS_QUOTED_PATTERN = re.compile(
-    r"(?i)\b(access_token|refresh_token|partner_key|password|sign)\s*=\s*(['\"])([^'\"]+)\2"
+    r"(?i)\b(access_token|refresh_token|partner_key|password|sign|ai_pos_api_key|api_key|x-pos-api-key|x-api-key)\s*=\s*(['\"])([^'\"]+)\2"
 )
 _KV_EQUALS_UNQUOTED_PATTERN = re.compile(
-    r"(?i)\b(access_token|refresh_token|partner_key|password|sign)\s*=\s*([^\s&'\",;}\]]+)"
+    r"(?i)\b(access_token|refresh_token|partner_key|password|sign|ai_pos_api_key|api_key|x-pos-api-key|x-api-key)\s*=\s*([^\s&'\",;}\]]+)"
 )
 _KV_COLON_PATTERN = re.compile(
-    r"(?i)(['\"]?(?:access_token|refresh_token|partner_key|password|sign)['\"]?\s*:\s*['\"])([^'\"]+)(['\"])"
+    r"(?i)(['\"]?(?:access_token|refresh_token|partner_key|password|sign|ai_pos_api_key|api_key|x-pos-api-key|x-api-key)['\"]?\s*:\s*['\"])([^'\"]+)(['\"])"
 )
 
 
@@ -339,6 +339,8 @@ app.add_middleware(
         "Content-Type",
         "Accept",
         "X-Requested-With",
+        "X-POS-API-Key",
+        "X-API-Key",
         "X-Poppies-Webhook-Key",
         "X-Event-Id",
         "Idempotency-Key",
@@ -350,6 +352,8 @@ app.add_middleware(SecurityHeadersMiddleware)
 def infer_module_from_path(path: str) -> str:
     """Map an HTTP request path to its logical operational module name."""
     p = str(path or "").lower()
+    if "/pos/" in p:
+        return "AI_POS"
     if "/haravan" in p:
         return "HARAVAN"
     if "/shopeemart" in p:

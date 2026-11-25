@@ -1,6 +1,10 @@
+import hmac
 import inspect
 import ipaddress
-from typing import TYPE_CHECKING, List, Optional, Tuple
+import math
+import time
+from collections import deque
+from typing import TYPE_CHECKING, Deque, Dict, List, Optional, Tuple
 from urllib.parse import urlparse
 from fastapi import Depends, Request
 from fastapi.security import OAuth2PasswordBearer
@@ -9,7 +13,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import get_settings
 from app.core.database import get_db
-from app.core.exceptions import ForbiddenError, UnauthorizedError
+from app.core.exceptions import AppException, ForbiddenError, UnauthorizedError
 from app.core.security import decode_token
 from app.models.user import User, UserRole
 
@@ -287,3 +291,88 @@ def reject_non_channel_mutator(current_user: User) -> None:
         and not getattr(current_user, "is_superuser", False)
     ):
         raise ForbiddenError("Vai trò hiện tại không có quyền thực hiện thao tác thay đổi trên kênh bán.")
+
+
+# ==============================================================================
+# AI-POS S2S API Key Auth & Per-IP Sliding-Window Rate Limiter
+# ==============================================================================
+
+_POS_PLACEHOLDER_MARKERS = ("change_in_production", "change_me", "your_")
+_POS_RATE_WINDOW_SECONDS = 60.0
+_POS_MAX_TRACKED_IPS = 2000
+_POS_RATE_BUCKETS: Dict[str, Deque[float]] = {}
+
+
+def reset_pos_rate_limiter() -> None:
+    """Clear in-memory AI-POS rate-limit buckets (for deterministic testing)."""
+    _POS_RATE_BUCKETS.clear()
+
+
+async def require_pos_api_key(request: Request) -> str:
+    """
+    Validate Server-to-Server API key from AI-POS via X-POS-API-Key (or X-API-Key alias).
+    Fails closed (401) if AI_POS_API_KEY is unconfigured, placeholder, missing, or mismatched.
+    """
+    expected = (settings.AI_POS_API_KEY or "").strip()
+    if (
+        not expected
+        or len(expected) < 16
+        or any(marker in expected.lower() for marker in _POS_PLACEHOLDER_MARKERS)
+    ):
+        raise UnauthorizedError("Khóa xác thực POS API không hợp lệ hoặc chưa được cấu hình.")
+
+    provided = (
+        request.headers.get("x-pos-api-key")
+        or request.headers.get("x-api-key")
+        or ""
+    ).strip()
+    if not provided or not hmac.compare_digest(
+        provided.encode("utf-8"), expected.encode("utf-8")
+    ):
+        raise UnauthorizedError("Khóa xác thực POS API không hợp lệ hoặc bị thiếu.")
+
+    return "ai-pos-s2s"
+
+
+async def enforce_pos_rate_limit(request: Request) -> None:
+    """Enforce bounded per-IP sliding-window rate limit on AI-POS S2S endpoints."""
+    limit = int(getattr(settings, "POS_API_RATE_LIMIT_PER_MINUTE", 120) or 0)
+    if limit <= 0:
+        return
+
+    client_ip, _ = get_client_ip_and_ua(request)
+    ip_key = client_ip or "unknown"
+    now = time.monotonic()
+    cutoff = now - _POS_RATE_WINDOW_SECONDS
+
+    bucket = _POS_RATE_BUCKETS.get(ip_key)
+    if bucket is None:
+        if len(_POS_RATE_BUCKETS) >= _POS_MAX_TRACKED_IPS:
+            stale_ips = [
+                k for k, q in _POS_RATE_BUCKETS.items()
+                if not q or q[-1] < cutoff
+            ]
+            for k in stale_ips:
+                _POS_RATE_BUCKETS.pop(k, None)
+            while len(_POS_RATE_BUCKETS) >= _POS_MAX_TRACKED_IPS:
+                oldest_ip = next(iter(_POS_RATE_BUCKETS))
+                _POS_RATE_BUCKETS.pop(oldest_ip, None)
+        bucket = deque()
+        _POS_RATE_BUCKETS[ip_key] = bucket
+
+    while bucket and bucket[0] <= cutoff:
+        bucket.popleft()
+
+    if len(bucket) >= limit:
+        retry_after = max(1, int(math.ceil(bucket[0] + _POS_RATE_WINDOW_SECONDS - now)))
+        raise AppException(
+            message="Vượt quá giới hạn tần suất truy vấn POS API. Vui lòng thử lại sau.",
+            error_code="RATE_LIMIT_EXCEEDED",
+            status_code=429,
+            details={
+                "retry_after_seconds": retry_after,
+                "limit_per_minute": limit,
+            },
+        )
+
+    bucket.append(now)

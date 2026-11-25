@@ -43,6 +43,8 @@ class Settings(BaseSettings):
 
     # Security & Authentication (must be supplied via .env)
     INTERNAL_API_SECRET: str = ""
+    AI_POS_API_KEY: str = ""
+    POS_API_RATE_LIMIT_PER_MINUTE: int = 120
     WEBHOOK_TIMEOUT_SECONDS: int = 15
     JWT_SECRET_KEY: str = ""
     JWT_ALGORITHM: str = "HS256"
@@ -134,6 +136,15 @@ class Settings(BaseSettings):
         ):
             errors.append(
                 "INTERNAL_API_SECRET must be configured and not use placeholder values"
+            )
+
+        ai_pos_key = (self.AI_POS_API_KEY or "").strip()
+        if ai_pos_key and (
+            len(ai_pos_key) < 16
+            or any(marker in ai_pos_key.lower() for marker in placeholder_markers)
+        ):
+            errors.append(
+                "AI_POS_API_KEY must be at least 16 characters and not use placeholder values when configured"
             )
 
         origins = [
