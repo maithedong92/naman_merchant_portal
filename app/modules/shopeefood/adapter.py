@@ -779,20 +779,28 @@ class ShopeeFoodChannelAdapter(BaseChannelAdapter):
                 driver_updated = True
 
             if mapped_status is not None and mapped_status != order.status:
-                updated_order = await OrderService.update_order_status(
-                    db=db,
-                    order_id=order.id,
-                    payload=OrderStatusUpdateSchema(
-                        new_status=mapped_status,
-                        note=str(status_note),
-                        changed_by="SHOPEEFOOD_WEBHOOK",
-                        cancellation_reason=str(status_note) if mapped_status == UnifiedOrderStatus.CANCELLED else None,
-                    ),
-                    sync_to_channel=False,
-                    trigger_channel_sync=False,
-                )
-                if updated_order is not None:
-                    order = updated_order
+                if OrderService.is_valid_transition(order.status, mapped_status):
+                    updated_order = await OrderService.update_order_status(
+                        db=db,
+                        order_id=order.id,
+                        payload=OrderStatusUpdateSchema(
+                            new_status=mapped_status,
+                            note=str(status_note),
+                            changed_by="SHOPEEFOOD_WEBHOOK",
+                            cancellation_reason=str(status_note) if mapped_status == UnifiedOrderStatus.CANCELLED else None,
+                        ),
+                        sync_to_channel=False,
+                        trigger_channel_sync=False,
+                    )
+                    if updated_order is not None:
+                        order = updated_order
+                else:
+                    logger.info(
+                        f"Bỏ qua webhook ShopeeFood trạng thái cũ/ngoài thứ tự cho đơn {channel_order_id}: "
+                        f"{order.status.value} -> {mapped_status.value}"
+                    )
+                    if driver_updated and db is not None:
+                        await db.commit()
             elif driver_updated and db is not None:
                 await db.commit()
 

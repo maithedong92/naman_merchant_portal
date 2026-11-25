@@ -788,17 +788,23 @@ class GrabMartChannelAdapter(BaseChannelAdapter):
                 await db.commit()
 
         if target_status != order.status:
-            await OrderService.update_order_status(
-                order_id=order.id,
-                payload=OrderStatusUpdateSchema(
-                    new_status=target_status,
-                    note=reason_note,
-                    changed_by="GRABMART_WEBHOOK",
-                    cancellation_reason=reason_note if target_status == UnifiedOrderStatus.CANCELLED else None,
-                ),
-                db=db,
-                sync_to_channel=False,  # Already from channel
-            )
+            if OrderService.is_valid_transition(order.status, target_status):
+                await OrderService.update_order_status(
+                    order_id=order.id,
+                    payload=OrderStatusUpdateSchema(
+                        new_status=target_status,
+                        note=reason_note,
+                        changed_by="GRABMART_WEBHOOK",
+                        cancellation_reason=reason_note if target_status == UnifiedOrderStatus.CANCELLED else None,
+                    ),
+                    db=db,
+                    sync_to_channel=False,  # Already from channel
+                )
+            else:
+                logger.info(
+                    f"Bỏ qua webhook trạng thái GrabMart cũ/ngoài thứ tự cho đơn {state_webhook.orderID}: "
+                    f"{order.status.value} -> {target_status.value}"
+                )
 
         return {
             "status": "OK",

@@ -29,11 +29,18 @@
                 </p>
             </div>
 
-            <!-- Controls: Trigger Test Error, Auto Refresh, Refresh -->
+            <!-- Controls: Trigger Test Error (non-production only), Auto Refresh, Refresh -->
             <div class="flex flex-wrap items-center gap-2 shrink-0">
+                {% if (environment | default('production')) | lower != 'production' %}
                 <button onclick="triggerSimulatedError()" class="px-2.5 py-1.5 rounded text-xs font-medium text-[#D44C47] bg-[#FFE2DD]/30 border border-[#FFE2DD] hover:bg-[#FFE2DD]/60 transition-colors inline-flex items-center space-x-1.5 shadow-2xs">
                     <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M13 10V3L4 14h7v7l9-11h-7z"/></svg>
                     <span>Tạo Lỗi Thử Nghiệm</span>
+                </button>
+                {% endif %}
+
+                <button id="btn-bulk-resolve-errors" type="button" onclick="openBulkResolveModal()" class="px-2.5 py-1.5 rounded text-xs font-medium text-[#0F7B6C] bg-[#DBEDDB]/40 border border-[#DBEDDB] hover:bg-[#DBEDDB]/70 transition-colors inline-flex items-center space-x-1.5 shadow-2xs">
+                    <span>✓</span>
+                    <span>Xử Lý Hàng Loạt</span>
                 </button>
 
                 <div class="flex items-center space-x-1.5 bg-white px-2.5 py-1 rounded border border-[#E9E9E7] shadow-2xs text-xs text-[#787774]">
@@ -57,8 +64,10 @@
     <!-- Live Subsystem Health Status Cards -->
     <div>
         <h3 class="text-xs font-semibold text-[#37352F] mb-2.5">Tình Trạng Kết Nối Các Thành Phần Hạ Tầng</h3>
-        <div id="components-grid" class="grid grid-cols-2 lg:grid-cols-4 gap-3">
+        <div id="components-grid" class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
             <!-- Dynamic Components Cards loaded via JS -->
+            <div class="p-3.5 rounded-lg bg-white border border-[#E9E9E7] shadow-2xs animate-pulse h-24"></div>
+            <div class="p-3.5 rounded-lg bg-white border border-[#E9E9E7] shadow-2xs animate-pulse h-24"></div>
             <div class="p-3.5 rounded-lg bg-white border border-[#E9E9E7] shadow-2xs animate-pulse h-24"></div>
             <div class="p-3.5 rounded-lg bg-white border border-[#E9E9E7] shadow-2xs animate-pulse h-24"></div>
             <div class="p-3.5 rounded-lg bg-white border border-[#E9E9E7] shadow-2xs animate-pulse h-24"></div>
@@ -133,11 +142,18 @@
                 <select id="filter-module" onchange="applyFilters()" class="px-2.5 py-1.5 rounded border border-[#E9E9E7] text-xs text-[#37352F] bg-white focus:outline-none focus:border-[#2F3437] cursor-pointer">
                     <option value="">Tất cả phân hệ</option>
                     <option value="CORE">CORE (Lõi)</option>
+                    <option value="INVENTORY">INVENTORY (Tồn kho)</option>
+                    <option value="ORDER_ENGINE">ORDER_ENGINE</option>
                     <option value="SHOPEEFOOD">SHOPEEFOOD</option>
                     <option value="GRABMART">GRABMART</option>
                     <option value="SHOPEEMART">SHOPEEMART</option>
+                    <option value="HARAVAN">HARAVAN</option>
+                    <option value="POPPIES">POPPIES</option>
+                    <option value="HR_SYNC">HR_SYNC</option>
+                    <option value="EXTERNAL_CHANNEL">EXTERNAL_CHANNEL</option>
                     <option value="DATABASE">DATABASE</option>
                     <option value="AUTH">AUTH</option>
+                    <option value="SYSTEM">SYSTEM</option>
                 </select>
 
                 <!-- Status Filter -->
@@ -262,6 +278,12 @@
                 </div>
                 <pre id="modal-detail-stack" class="p-3 rounded border border-[#E9E9E7] bg-[#2F3437] text-[#DBEDDB] font-mono text-[11px] overflow-x-auto max-h-48 select-all"></pre>
             </div>
+
+            <!-- Sanitized Payload & Recent Samples -->
+            <div id="modal-detail-payload-box" class="hidden">
+                <span class="font-medium text-[#787774] text-[11px] uppercase tracking-wider block mb-1">Payload &amp; Mẫu Sự Cố Gần Nhất (Redacted):</span>
+                <pre id="modal-detail-payload" class="p-3 rounded border border-[#E9E9E7] bg-[#F7F6F3] text-[#37352F] font-mono text-[11px] overflow-x-auto max-h-48 select-all"></pre>
+            </div>
         </div>
 
         <!-- Modal Footer -->
@@ -302,6 +324,40 @@
                 </button>
             </div>
         </form>
+    </div>
+</div>
+
+<!-- ======================================================================= -->
+<!-- Modal: Xử Lý Hàng Loạt (Bulk Resolve / Ignore Filtered Errors) -->
+<!-- ======================================================================= -->
+<div id="modal-bulk-resolve" class="hidden fixed inset-0 z-50 overflow-y-auto bg-black/40 backdrop-blur-xs flex items-center justify-center p-4">
+    <div class="bg-white rounded-lg max-w-md w-full p-5 shadow-xl border border-[#E9E9E7] text-[#37352F]">
+        <div class="flex items-center justify-between pb-3 border-b border-[#E9E9E7]">
+            <h3 class="font-semibold text-xs text-[#37352F]">Xử Lý Hàng Loạt Theo Bộ Lọc</h3>
+            <button type="button" onclick="closeBulkResolveModal()" class="text-[#787774] hover:text-[#37352F] text-xs">✕</button>
+        </div>
+
+        <div class="space-y-3 mt-3 text-xs">
+            <div id="bulk-resolve-scope-preview" class="p-2.5 rounded border border-[#E9E9E7] bg-[#F7F6F3] text-[11px] text-[#37352F]">--</div>
+
+            <div>
+                <label class="block font-medium text-[#787774] text-[11px] uppercase tracking-wider mb-1">Hành động áp dụng</label>
+                <select id="bulk-action-select" class="w-full px-2.5 py-1.5 rounded border border-[#E9E9E7] text-xs text-[#37352F] bg-white focus:outline-none focus:border-[#2F3437]">
+                    <option value="RESOLVED">Đánh dấu Đã Xử Lý (RESOLVED)</option>
+                    <option value="IGNORED">Đánh dấu Bỏ Qua (IGNORED)</option>
+                </select>
+            </div>
+
+            <div>
+                <label class="block font-medium text-[#787774] text-[11px] uppercase tracking-wider mb-1">Ghi chú giải pháp chung</label>
+                <textarea id="bulk-notes-input" rows="3" class="w-full px-2.5 py-1.5 rounded border border-[#E9E9E7] text-xs text-[#37352F] bg-white focus:outline-none focus:border-[#2F3437]" placeholder="Ví dụ: Đã kiểm tra và xử lý hàng loạt lỗi đã khắc phục..."></textarea>
+            </div>
+
+            <div class="flex items-center justify-end space-x-2 pt-3 border-t border-[#E9E9E7]">
+                <button type="button" onclick="closeBulkResolveModal()" class="px-3 py-1.5 rounded text-xs font-medium text-[#787774] hover:bg-[#F1F1EF] transition-colors">Hủy</button>
+                <button type="button" id="btn-confirm-bulk-resolve" onclick="submitBulkResolve()" class="px-3.5 py-1.5 rounded text-xs font-medium bg-[#2F3437] text-white hover:bg-[#474C50] shadow-2xs transition-colors">Xác Nhận Cập Nhật</button>
+            </div>
+        </div>
     </div>
 </div>
 {% endblock %}
@@ -479,11 +535,13 @@
             const safeEndpoint = escapeHtml(e.endpoint || '');
             const safeStatus = escapeHtml(e.resolution_status);
 
+            const isSpike = Boolean(e.request_payload && e.request_payload.is_spike);
             tr.innerHTML = `
                 <td class="py-2.5 pr-3">
-                    <div class="font-mono font-medium text-[#37352F] text-xs flex items-center space-x-1.5">
+                    <div class="font-mono font-medium text-[#37352F] text-xs flex flex-wrap items-center gap-1">
                         <span>${safeCode}</span>
                         ${e.occurrence_count > 1 ? `<span class="px-1.5 py-0.2 rounded bg-[#F1F1EF] text-[#787774] text-[10px] font-mono">x${Number(e.occurrence_count) || 1}</span>` : ''}
+                        ${isSpike ? `<span class="px-1.5 py-0.2 rounded bg-[#FFE2DD] text-[#D44C47] text-[10px] font-bold">⚡ SPIKE</span>` : ''}
                     </div>
                     <div class="text-[10px] text-[#9B9A97] font-mono truncate max-w-[120px]">${safeId}</div>
                 </td>
@@ -508,9 +566,12 @@
                     <button data-id="${safeId}" onclick="viewErrorDetail(this.dataset.id)" class="px-2.5 py-1 rounded text-xs font-medium text-[#37352F] bg-white border border-[#E9E9E7] hover:bg-[#F7F6F3] transition-colors shadow-2xs">
                         Chi tiết
                     </button>
-                    ${e.resolution_status !== 'RESOLVED' ? `
+                    ${(e.resolution_status !== 'RESOLVED' && e.resolution_status !== 'IGNORED') ? `
                         <button data-id="${safeId}" onclick="openResolveModal(this.dataset.id)" class="px-2.5 py-1 rounded text-xs font-medium bg-[#2F3437] text-white hover:bg-[#474C50] shadow-2xs transition-colors">
                             Xử lý
+                        </button>
+                        <button data-id="${safeId}" onclick="ignoreIncident(this.dataset.id)" class="px-2 py-1 rounded text-xs font-medium text-[#787774] bg-[#F1F1EF] hover:bg-[#E9E9E7] transition-colors">
+                            Bỏ qua
                         </button>
                     ` : `
                         <button data-id="${safeId}" onclick="reopenIncident(this.dataset.id)" class="px-2.5 py-1 rounded text-xs font-medium text-[#787774] bg-[#F1F1EF] hover:bg-[#E9E9E7] transition-colors">
@@ -572,6 +633,19 @@
         // Stack trace
         const stackEl = document.getElementById('modal-detail-stack');
         stackEl.textContent = err.stack_trace || "Không có Python stack trace được ghi nhận cho lỗi này.";
+
+        // Sanitized Payload & Recent Samples
+        const payloadBox = document.getElementById('modal-detail-payload-box');
+        const payloadEl = document.getElementById('modal-detail-payload');
+        if (payloadBox && payloadEl) {
+            if (err.request_payload && Object.keys(err.request_payload).length > 0) {
+                payloadBox.classList.remove('hidden');
+                payloadEl.textContent = JSON.stringify(err.request_payload, null, 2);
+            } else {
+                payloadBox.classList.add('hidden');
+                payloadEl.textContent = '';
+            }
+        }
 
         // Resolution info
         const resBox = document.getElementById('modal-resolution-box');
@@ -685,6 +759,80 @@
             }
         } catch(e) {
             showToast("Lỗi kết nối", "error");
+        }
+    }
+
+    async function ignoreIncident(errorId) {
+        if (!confirm("Đánh dấu bỏ qua (IGNORED) sự cố này?")) return;
+        try {
+            const res = await authFetch(`/api/v1/system/errors/${encodeURIComponent(errorId)}/ignore`, {
+                method: 'POST',
+                body: JSON.stringify({ resolution_notes: "Đã xác nhận bỏ qua cảnh báo từ bảng giám sát." })
+            });
+            const data = await res.json().catch(() => ({}));
+            if (res.ok && data.success) {
+                showToast("Đã đánh dấu sự cố là BỎ QUA (IGNORED)", "info");
+                loadAllSystemData();
+            } else {
+                showToast(data.message || "Không thể bỏ qua sự cố", "error");
+            }
+        } catch(e) {
+            showToast("Lỗi kết nối", "error");
+        }
+    }
+
+    function openBulkResolveModal() {
+        const severity = document.getElementById('filter-severity').value || 'Tất cả mức độ';
+        const moduleVal = document.getElementById('filter-module').value || 'Tất cả phân hệ';
+        const statusVal = document.getElementById('filter-status').value || 'OPEN / INVESTIGATING';
+        document.getElementById('bulk-resolve-scope-preview').textContent =
+            `Phạm vi áp dụng theo bộ lọc hiện tại: Mức độ=${severity} · Phân hệ=${moduleVal} · Trạng thái=${statusVal}`;
+        document.getElementById('bulk-notes-input').value = 'Đã kiểm tra và xác nhận xử lý hàng loạt từ System Status.';
+        const modal = document.getElementById('modal-bulk-resolve');
+        if (modal) modal.classList.remove('hidden');
+    }
+
+    function closeBulkResolveModal() {
+        const modal = document.getElementById('modal-bulk-resolve');
+        if (modal) modal.classList.add('hidden');
+    }
+
+    async function submitBulkResolve() {
+        const action = document.getElementById('bulk-action-select').value || 'RESOLVED';
+        let notes = (document.getElementById('bulk-notes-input').value || '').trim();
+        if (notes.length < 3) {
+            notes = 'Đã kiểm tra và xử lý hàng loạt.';
+        }
+        const severity = document.getElementById('filter-severity').value || null;
+        const moduleVal = document.getElementById('filter-module').value || null;
+        const statusVal = document.getElementById('filter-status').value || null;
+
+        const btn = document.getElementById('btn-confirm-bulk-resolve');
+        if (btn) btn.disabled = true;
+        try {
+            const payload = { action, resolution_notes: notes };
+            if (severity) payload.severity = severity;
+            if (moduleVal) payload.module = moduleVal;
+            if (statusVal === 'OPEN' || statusVal === 'INVESTIGATING') {
+                payload.current_status = statusVal;
+            }
+            const res = await authFetch('/api/v1/system/errors/bulk-resolve', {
+                method: 'POST',
+                body: JSON.stringify(payload)
+            });
+            const data = await res.json().catch(() => ({}));
+            if (res.ok && data.success) {
+                const count = (data.data && data.data.updated_count) || 0;
+                showToast(`Đã cập nhật hàng loạt ${count} sự cố sang ${action}`, 'success');
+                closeBulkResolveModal();
+                loadAllSystemData();
+            } else {
+                showToast(data.message || 'Không thể xử lý hàng loạt', 'error');
+            }
+        } catch(e) {
+            showToast('Lỗi kết nối khi xử lý hàng loạt', 'error');
+        } finally {
+            if (btn) btn.disabled = false;
         }
     }
 

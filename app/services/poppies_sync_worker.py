@@ -41,6 +41,7 @@ class PoppiesSyncWorker:
         self.last_sync_time: Optional[datetime] = None
         self.last_summary: Optional[Dict[str, Any]] = None
         self.last_error: Optional[str] = None
+        self.consecutive_failures: int = 0
 
     async def sync_once(self, force_full: bool = False) -> Dict[str, Any]:
         """Run one coordinated sync cycle under PostgreSQL advisory lock across Uvicorn workers."""
@@ -189,6 +190,15 @@ class PoppiesSyncWorker:
 
                 self.last_sync_time = datetime.now(timezone.utc)
                 self.last_error = None
+                if self.consecutive_failures > 0:
+                    from app.services.error_service import error_service
+
+                    self.consecutive_failures = 0
+                    await error_service.report_worker_recovery(
+                        module="POPPIES",
+                        error_code="POPPIES_SYNC_FAILED",
+                        resolution_notes="Poppies Sync Worker đã khôi phục đồng bộ bình thường.",
+                    )
                 summary = {
                     "success": True,
                     "cycle": self._cycle_count,
@@ -202,8 +212,20 @@ class PoppiesSyncWorker:
                 logger.info(f"✅ Poppies Sync Worker hoàn tất: {summary}")
                 return summary
             except Exception as ex:
+                import traceback
+                from app.services.error_service import error_service
+
                 self.last_error = str(ex)
+                self.consecutive_failures += 1
                 logger.error(f"Lỗi trong chu kỳ Poppies Sync Worker: {ex}")
+                await error_service.report_worker_failure(
+                    module="POPPIES",
+                    worker_name="poppies_sync_worker",
+                    error_code="POPPIES_SYNC_FAILED",
+                    error_message=f"Lỗi chu kỳ Poppies Sync Worker: {ex}",
+                    consecutive_failures=self.consecutive_failures,
+                    stack_trace=traceback.format_exc(),
+                )
                 return {"success": False, "error": str(ex)}
             finally:
                 try:

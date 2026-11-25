@@ -13,7 +13,7 @@ from app.models.channel import Channel
 from app.models.inventory import InventoryStockLog, StoreInventory
 from app.models.operational_error import ErrorSeverity
 from app.models.order import OrderItem, OrderStatusHistory, UnifiedOrder, UnifiedOrderStatus
-from app.models.product import Product
+from app.models.product import ChannelProductMapping, Product
 from app.models.store import Store, StoreChannelMapping
 from app.schemas.order import OrderEditRequest, OrderFilterParams, OrderStatusUpdateSchema
 from app.services.channel_registry import channel_registry
@@ -261,12 +261,35 @@ class OrderService:
                 sku_val = str(item.get("sku") or "UNKNOWN").strip()
                 qty_val = int(item.get("quantity", 1))
                 prod_id_val = item.get("product_id")
+                reserve_sku = sku_val
 
-                if not prod_id_val and sku_val and sku_val != "UNKNOWN":
-                    p_res = await db.execute(select(Product).where(Product.sku == sku_val))
-                    p_obj = p_res.scalar_one_or_none()
-                    if p_obj:
-                        prod_id_val = p_obj.id
+                if sku_val and sku_val != "UNKNOWN":
+                    p_obj = None
+                    if prod_id_val:
+                        p_res = await db.execute(select(Product).where(Product.id == prod_id_val))
+                        p_obj = p_res.scalar_one_or_none()
+                    else:
+                        p_res = await db.execute(select(Product).where(Product.sku == sku_val))
+                        p_obj = p_res.scalar_one_or_none()
+                        if p_obj is None and isinstance(db, AsyncSession):
+                            b_res = await db.execute(select(Product).where(Product.barcode == sku_val).limit(1))
+                            p_obj = b_res.scalars().first()
+                        if p_obj is None and isinstance(db, AsyncSession) and getattr(channel, "id", None):
+                            m_res = await db.execute(
+                                select(Product)
+                                .join(ChannelProductMapping, ChannelProductMapping.product_id == Product.id)
+                                .where(
+                                    ChannelProductMapping.channel_id == channel.id,
+                                    ChannelProductMapping.channel_item_id == sku_val,
+                                )
+                                .limit(1)
+                            )
+                            p_obj = m_res.scalars().first()
+                    if p_obj is not None:
+                        if not prod_id_val:
+                            prod_id_val = p_obj.id
+                        if isinstance(p_obj, Product) and isinstance(getattr(p_obj, "sku", None), str) and p_obj.sku:
+                            reserve_sku = p_obj.sku
 
                 order_item = OrderItem(
                     order_id=order.id,
@@ -281,8 +304,8 @@ class OrderService:
                 )
                 db.add(order_item)
 
-                if sku_val and sku_val != "UNKNOWN" and qty_val > 0:
-                    sku_qty_map[sku_val] = sku_qty_map.get(sku_val, 0) + qty_val
+                if reserve_sku and reserve_sku != "UNKNOWN" and qty_val > 0:
+                    sku_qty_map[reserve_sku] = sku_qty_map.get(reserve_sku, 0) + qty_val
 
             # Reserve virtual inventory for active non-cancelled orders (idempotent via stock_reservation_status)
             if order.status != UnifiedOrderStatus.CANCELLED and (order.stock_reservation_status or "NONE") == "NONE":
@@ -634,6 +657,13 @@ class OrderService:
             "cancelled_today_count": cancelled_today_count,
             "revenue_today": revenue_today,
         }
+
+    @staticmethod
+    def is_valid_transition(
+        current_status: UnifiedOrderStatus, target_status: UnifiedOrderStatus
+    ) -> bool:
+        """Return True if transitioning from current_status to target_status is allowed."""
+        return target_status in VALID_STATUS_TRANSITIONS.get(current_status, [])
 
     @staticmethod
     async def update_order_status(

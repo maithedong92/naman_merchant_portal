@@ -89,6 +89,7 @@ class HRSyncWorker:
         self._last_result: Optional[Dict[str, Any]] = None
         self._last_error: Optional[str] = None
         self._total_runs: int = 0
+        self.consecutive_failures: int = 0
 
     def get_slots(self) -> List[Tuple[int, int]]:
         self.settings = get_settings()
@@ -177,6 +178,15 @@ class HRSyncWorker:
                     purge_demo_accounts=effective_purge,
                 )
                 result = self._record_run_success(trigger, summary)
+                if self.consecutive_failures > 0:
+                    from app.services.error_service import error_service
+
+                    self.consecutive_failures = 0
+                    await error_service.report_worker_recovery(
+                        module="HR_SYNC",
+                        error_code="HR_SYNC_FAILED",
+                        resolution_notes="HR Sync Cronjob đã đồng bộ nhân sự thành công trở lại.",
+                    )
                 logger.info(
                     f"✅ HR Sync Cronjob ({trigger}) hoàn tất: "
                     f"{summary.get('mongo_active_users', 0)} nhân sự MongoDB, "
@@ -184,13 +194,25 @@ class HRSyncWorker:
                 )
                 return result
             except Exception as ex:
+                import traceback
+                from app.services.error_service import error_service
+
                 try:
                     await db.rollback()
                 except Exception:
                     pass
                 self._last_run_at = datetime.now(timezone.utc)
                 self._last_error = str(ex)
+                self.consecutive_failures += 1
                 logger.error(f"❌ HR Sync Cronjob ({trigger}) lỗi: {ex}")
+                await error_service.report_worker_failure(
+                    module="HR_SYNC",
+                    worker_name="hr_sync_worker",
+                    error_code="HR_SYNC_FAILED",
+                    error_message=f"Lỗi HR Sync Cronjob ({trigger}): {ex}",
+                    consecutive_failures=self.consecutive_failures,
+                    stack_trace=traceback.format_exc(),
+                )
                 return {"success": False, "trigger": trigger, "error": str(ex)}
             finally:
                 if is_pg and acquired_lock:

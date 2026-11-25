@@ -79,6 +79,13 @@ _MAX_PROCESSED_WEBHOOK_DELIVERIES = 4096
 _WEBHOOK_MAX_SKEW_SECONDS = 300
 
 
+def _get_token_field(token_obj: Any, field: str, default: Any = None) -> Any:
+    """Safely extract a field from either a dict or a Pydantic token response object."""
+    if isinstance(token_obj, dict):
+        return token_obj.get(field, default)
+    return getattr(token_obj, field, default)
+
+
 def _is_trusted_webhook_proxy(request: Request) -> bool:
     """Return True only when the direct TCP peer belongs to TRUSTED_PROXY_CIDRS (or TestClient in test env)."""
     peer_ip = request.client.host if request.client else None
@@ -504,7 +511,7 @@ async def handle_shopee_auth_callback(
         shop_id=raw_shop_id,
         main_account_id=raw_main_id,
     )
-    raw_auth_sids = getattr(token_resp, "authorized_shop_ids", None) or [fallback_sid]
+    raw_auth_sids = _get_token_field(token_resp, "authorized_shop_ids") or [fallback_sid]
     target_shop_ids = [
         str(sid).strip()
         for sid in raw_auth_sids
@@ -512,7 +519,7 @@ async def handle_shopee_auth_callback(
     ]
     if not target_shop_ids:
         target_shop_ids = [fallback_sid]
-    resp_shop_id = getattr(token_resp, "shop_id", None)
+    resp_shop_id = _get_token_field(token_resp, "shop_id")
     effective_shop_id = raw_shop_id or (str(resp_shop_id) if resp_shop_id is not None else "") or target_shop_ids[0]
 
     if shopeemart_client.is_configured and effective_shop_id:
@@ -595,7 +602,7 @@ async def handle_shopee_auth_callback(
         data={
             "shop_id": effective_shop_id,
             "connected": True,
-            "expires_in": token_resp.expire_in,
+            "expires_in": _get_token_field(token_resp, "expire_in"),
         },
         message=f"Đã liên kết và cấp quyền thành công cho gian hàng Shopee #{effective_shop_id}."
     )
@@ -651,21 +658,22 @@ async def refresh_shopee_token(
 ):
     await shopeemart_client.hydrate_from_db(db)
     token_resp = await shopeemart_client.refresh_access_token(shop_id=shop_id)
+    resp_sid = _get_token_field(token_resp, "shop_id")
     conn_status = shopeemart_client.get_connection_status(
-        shop_id=str(token_resp.shop_id) if token_resp.shop_id is not None else shop_id
+        shop_id=str(resp_sid) if resp_sid is not None else shop_id
     )
     sanitized = ShopeeMartRefreshStatusResponse(
-        shop_id=token_resp.shop_id,
-        expire_in=token_resp.expire_in,
+        shop_id=resp_sid,
+        expire_in=_get_token_field(token_resp, "expire_in"),
         token_expires_at=conn_status.token_expires_at,
         has_valid_token=conn_status.has_valid_token,
         refreshed=True,
-        error=token_resp.error,
-        message=token_resp.message,
+        error=_get_token_field(token_resp, "error"),
+        message=_get_token_field(token_resp, "message"),
     )
     return APIResponse.ok(
         data=sanitized,
-        message=f"Đã làm mới Access Token thành công cho Shopee shop #{token_resp.shop_id}."
+        message=f"Đã làm mới Access Token thành công cho Shopee shop #{resp_sid}."
     )
 
 

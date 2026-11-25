@@ -11,6 +11,7 @@ from fastapi.responses import JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from sqlalchemy import text
 from starlette.datastructures import MutableHeaders
+from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from app.api.v1.router import api_v1_router
 from app.core.config import get_settings
@@ -34,7 +35,7 @@ logging.basicConfig(
 )
 
 _BEARER_PATTERN = re.compile(
-    r"(?i)(authorization\s*[:=]\s*['\"]?(?:bearer|basic)\s+)([^\s'\",;}\]]+)"
+    r"(?i)(authorization\s*[:=]\s*['\"]?(?:bearer|basic)\s+)(?!\[REDACTED\])([^\s'\",;}\]]+)"
 )
 _KV_EQUALS_QUOTED_PATTERN = re.compile(
     r"(?i)\b(access_token|refresh_token|partner_key|password|sign)\s*=\s*(['\"])([^'\"]+)\2"
@@ -349,7 +350,58 @@ app.add_middleware(
 app.add_middleware(SecurityHeadersMiddleware)
 
 
+def infer_module_from_path(path: str) -> str:
+    """Map an HTTP request path to its logical operational module name."""
+    p = str(path or "").lower()
+    if "/haravan" in p:
+        return "HARAVAN"
+    if "/shopeemart" in p:
+        return "SHOPEEMART"
+    if "/shopeefood" in p:
+        return "SHOPEEFOOD"
+    if "/grabmart" in p:
+        return "GRABMART"
+    if "/pricing" in p:
+        return "POPPIES"
+    if "/products" in p or "/inventory" in p:
+        return "INVENTORY"
+    if "/orders" in p:
+        return "ORDER_ENGINE"
+    if "/auth" in p or "/users" in p:
+        return "AUTH"
+    if "/system" in p:
+        return "SYSTEM"
+    return "CORE"
+
+
 # Global Exception Handlers conforming to Development SOP
+@app.exception_handler(StarletteHTTPException)
+async def http_exception_handler(request: Request, exc: StarletteHTTPException):
+    """Preserve HTTPException JSON contract while capturing 5xx errors in OperationalErrorLog."""
+    if exc.status_code >= 500:
+        try:
+            async with AsyncSessionLocal() as session:
+                await error_service.log_error(
+                    db=session,
+                    error_code=f"HTTP_{exc.status_code}",
+                    message=str(exc.detail or f"HTTP {exc.status_code}"),
+                    severity=ErrorSeverity.CRITICAL if exc.status_code >= 503 else ErrorSeverity.ERROR,
+                    module=infer_module_from_path(request.url.path),
+                    endpoint=str(request.url.path),
+                    http_method=request.method,
+                    http_status_code=exc.status_code,
+                    client_ip=request.client.host if request.client else None,
+                )
+        except Exception as log_ex:
+            logger.warning(f"Không thể ghi nhật ký HTTPException {exc.status_code}: {str(log_ex)}")
+
+    return JSONResponse(
+        status_code=exc.status_code,
+        content={"detail": exc.detail},
+        headers=getattr(exc, "headers", None),
+    )
+
+
 @app.exception_handler(AppException)
 async def app_exception_handler(request: Request, exc: AppException):
     """Handles domain application exceptions with standard JSON schema."""
@@ -358,9 +410,9 @@ async def app_exception_handler(request: Request, exc: AppException):
         try:
             async with AsyncSessionLocal() as session:
                 from app.core.exceptions import ExternalChannelError
-                module = "EXTERNAL_CHANNEL"
+                module = infer_module_from_path(request.url.path)
                 if isinstance(exc, ExternalChannelError) and hasattr(exc, "details") and exc.details:
-                    module = str(exc.details.get("channel", "EXTERNAL")).upper()
+                    module = str(exc.details.get("channel", module)).upper()
                 await error_service.log_error(
                     db=session,
                     error_code=exc.error_code,
@@ -409,7 +461,7 @@ async def unhandled_exception_handler(request: Request, exc: Exception):
     """Catches any unhandled internal server error and records it in OperationalErrorLog."""
     logger.error(f"Unhandled Exception at {request.url.path}: {str(exc)}", exc_info=True)
     import traceback
-    stack = traceback.format_exc()
+    stack = _SecretRedactingFilter.redact(traceback.format_exc())
     try:
         async with AsyncSessionLocal() as session:
             await error_service.log_error(
@@ -417,7 +469,7 @@ async def unhandled_exception_handler(request: Request, exc: Exception):
                 error_code="INTERNAL_SERVER_ERROR",
                 message=str(exc) or "Lỗi hệ thống không xác định",
                 severity=ErrorSeverity.CRITICAL,
-                module="CORE",
+                module=infer_module_from_path(request.url.path),
                 stack_trace=stack,
                 endpoint=str(request.url.path),
                 http_method=request.method,

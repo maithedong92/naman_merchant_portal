@@ -7,6 +7,7 @@ from typing import Any, Dict, List, Optional
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
+from sqlalchemy.orm.attributes import flag_modified
 
 from app.interfaces.channel_adapter import BaseChannelAdapter
 from app.models.channel import Channel
@@ -162,8 +163,16 @@ class ShopeeMartChannelAdapter(BaseChannelAdapter):
                             if s_sku and s_item_id and s_sku in chunk_prod_by_sku:
                                 p_obj = chunk_prod_by_sku[s_sku]
                                 meta = dict(p_obj.metadata_json or {})
+                                by_shop = dict(meta.get("shopee_items_by_shop") or {})
+                                by_shop[str(effective_shop_id)] = int(s_item_id)
+                                meta["shopee_items_by_shop"] = by_shop
                                 meta["shopee_item_id"] = int(s_item_id)
+                                meta["shopee_shop_id"] = str(effective_shop_id)
                                 p_obj.metadata_json = meta
+                                try:
+                                    flag_modified(p_obj, "metadata_json")
+                                except Exception:
+                                    pass
                                 mapped_count += 1
                     except Exception as map_ex:
                         logger.warning(f"Could not map Shopee item base info chunk: {map_ex}")
@@ -211,6 +220,55 @@ class ShopeeMartChannelAdapter(BaseChannelAdapter):
     # 2. Inventory & Stock Batch Update
     # ==========================================================================
 
+    @staticmethod
+    def _resolve_shop_item_id(meta: Optional[Dict[str, Any]], effective_shop_id: Optional[str]) -> Optional[int]:
+        """Resolve Shopee item_id strictly scoped to effective_shop_id before legacy fallback."""
+        if not isinstance(meta, dict):
+            return None
+        sid_str = str(effective_shop_id).strip() if effective_shop_id else ""
+        by_shop = meta.get("shopee_items_by_shop")
+        if sid_str and isinstance(by_shop, dict) and by_shop.get(sid_str):
+            return int(by_shop[sid_str])
+        legacy_item_id = meta.get("shopee_item_id")
+        legacy_shop_id = meta.get("shopee_shop_id")
+        if legacy_item_id and (not legacy_shop_id or not sid_str or str(legacy_shop_id).strip() == sid_str):
+            return int(legacy_item_id)
+        return None
+
+    @staticmethod
+    def _prune_stale_shopee_item_mapping(
+        prod_obj: Optional[Product], effective_shop_id: Optional[str], stale_item_id: int
+    ) -> bool:
+        """Remove a deleted/wrong-shop Shopee item_id from Product.metadata_json."""
+        if prod_obj is None or not isinstance(getattr(prod_obj, "metadata_json", None), dict):
+            return False
+        meta = dict(prod_obj.metadata_json)
+        changed = False
+        sid_str = str(effective_shop_id).strip() if effective_shop_id else ""
+        by_shop = dict(meta.get("shopee_items_by_shop") or {})
+        if sid_str and sid_str in by_shop and int(by_shop[sid_str] or 0) == int(stale_item_id):
+            by_shop.pop(sid_str, None)
+            meta["shopee_items_by_shop"] = by_shop
+            changed = True
+        if meta.get("shopee_item_id") and int(meta.get("shopee_item_id") or 0) == int(stale_item_id):
+            legacy_sid = meta.get("shopee_shop_id")
+            if not legacy_sid or not sid_str or str(legacy_sid).strip() == sid_str:
+                meta.pop("shopee_item_id", None)
+                meta.pop("shopee_shop_id", None)
+                changed = True
+        if changed:
+            prod_obj.metadata_json = meta
+            try:
+                flag_modified(prod_obj, "metadata_json")
+            except Exception:
+                pass
+        return changed
+
+    @staticmethod
+    def _is_stale_item_not_found_error(err_msg: str) -> bool:
+        low = err_msg.lower()
+        return "product.error_item_not_found" in low or "item_id is not found" in low
+
     async def sync_inventory(
         self,
         store_id: str,
@@ -234,8 +292,11 @@ class ShopeeMartChannelAdapter(BaseChannelAdapter):
             governed_items = await apply_channel_governance_to_stock_items(
                 db=db, raw_channel_code="SHOPEEMART", stock_items=stock_items
             )
-            # Load product metadata to resolve shopee_item_id when not passed directly
+            await shopeemart_client.hydrate_from_db(db)
+            effective_shop_id = shopeemart_client._pick_best_shop_id(partner_store_id)
+
             skus = [str(it.get("sku", "")) for it in governed_items if it.get("sku")]
+            prod_by_sku: Dict[str, Product] = {}
             sku_to_item_id: Dict[str, int] = {}
             if skus:
                 try:
@@ -247,13 +308,12 @@ class ShopeeMartChannelAdapter(BaseChannelAdapter):
                         if inspect.iscoroutine(prods):
                             prods = await prods
                         for p in prods:
-                            if hasattr(p, "metadata_json") and isinstance(p.metadata_json, dict) and p.metadata_json.get("shopee_item_id"):
-                                sku_to_item_id[p.sku] = int(p.metadata_json["shopee_item_id"])
+                            prod_by_sku[p.sku] = p
+                            matched_id = self._resolve_shop_item_id(getattr(p, "metadata_json", None), effective_shop_id)
+                            if matched_id:
+                                sku_to_item_id[p.sku] = matched_id
                 except Exception as load_ex:
                     logger.warning(f"Could not load shopee_item_id from products: {load_ex}")
-
-            await shopeemart_client.hydrate_from_db(db)
-            effective_shop_id = shopeemart_client._pick_best_shop_id(partner_store_id)
 
             stock_list = []
             for item in governed_items:
@@ -302,16 +362,83 @@ class ShopeeMartChannelAdapter(BaseChannelAdapter):
 
             updated_ok = 0
             last_resp: Dict[str, Any] = {}
+            stale_pruned_skus: List[str] = []
+            item_errors: List[str] = []
+
             for entry in mapped_entries:
-                last_resp = await shopeemart_client.update_stock(
-                    shop_id=effective_shop_id,
-                    item_id=int(entry["item_id"]),
-                    stock_list=[{
-                        "model_id": int(entry.get("model_id", 0)),
-                        "seller_stock": entry["seller_stock"],
-                    }],
+                entry_sku = str(entry.get("seller_sku") or "")
+                entry_item_id = int(entry["item_id"])
+                try:
+                    last_resp = await shopeemart_client.update_stock(
+                        shop_id=effective_shop_id,
+                        item_id=entry_item_id,
+                        stock_list=[{
+                            "model_id": int(entry.get("model_id", 0)),
+                            "seller_stock": entry["seller_stock"],
+                        }],
+                    )
+                    updated_ok += 1
+                except Exception as item_ex:
+                    err_str = str(item_ex)
+                    if self._is_stale_item_not_found_error(err_str):
+                        self._prune_stale_shopee_item_mapping(
+                            prod_by_sku.get(entry_sku), effective_shop_id, entry_item_id
+                        )
+                        stale_pruned_skus.append(entry_sku)
+                        logger.warning(
+                            f"Đã tự dọn shopee_item_id cũ ({entry_item_id}) của SKU '{entry_sku}' "
+                            f"trên shop #{effective_shop_id} do item không còn tồn tại."
+                        )
+                        continue
+                    item_errors.append(f"{entry_sku}: {err_str}")
+                    if "oauth" in err_str.lower() or "error_auth" in err_str.lower() or "hết hạn" in err_str.lower():
+                        break
+
+            if stale_pruned_skus:
+                try:
+                    await db.commit()
+                except Exception as commit_ex:
+                    logger.warning(f"Failed to commit pruned Shopee item_id metadata: {commit_ex}")
+
+            if item_errors:
+                summary_err = item_errors[0]
+                logger.error(f"Lỗi khi cập nhật tồn kho ShopeeMart: {summary_err}")
+                await self._record_operational_error(
+                    db=db,
+                    error_code="SHOPEEMART_STOCK_SYNC_ERROR",
+                    message=f"Lỗi cập nhật tồn kho ShopeeMart ({len(item_errors)} lỗi, thành công {updated_ok}): {summary_err}",
+                    severity=ErrorSeverity.ERROR,
+                    endpoint="/api/v2/product/update_stock",
+                    request_payload={
+                        "shop_id": effective_shop_id,
+                        "item_count": len(stock_items),
+                        "updated_ok": updated_ok,
+                        "failed_count": len(item_errors),
+                        "stale_pruned_count": len(stale_pruned_skus),
+                    },
                 )
-                updated_ok += 1
+                return SyncResult(
+                    channel_code=self.channel_code,
+                    store_id=store_id,
+                    sync_type="STOCK",
+                    success=False,
+                    total_synced=updated_ok,
+                    message=summary_err,
+                    details={"stale_pruned_skus": stale_pruned_skus, "errors": item_errors[:5]},
+                )
+
+            try:
+                await error_service.auto_resolve_by_code(
+                    db=db,
+                    module=self.channel_code,
+                    error_code="SHOPEEMART_STOCK_SYNC_ERROR",
+                    resolution_notes=(
+                        f"Đồng bộ tồn kho ShopeeMart shop #{effective_shop_id} thành công "
+                        f"({updated_ok} SKU, dọn {len(stale_pruned_skus)} item_id cũ)."
+                    ),
+                )
+            except Exception as rec_ex:
+                logger.debug(f"Auto-resolve skipped for SHOPEEMART_STOCK_SYNC_ERROR: {rec_ex}")
 
             return SyncResult(
                 channel_code=self.channel_code,
@@ -319,8 +446,15 @@ class ShopeeMartChannelAdapter(BaseChannelAdapter):
                 sync_type="STOCK",
                 success=True,
                 total_synced=updated_ok,
-                message=f"Đã cập nhật tồn kho {updated_ok} SKU trên ShopeeMart (Shop #{effective_shop_id})",
-                details={"response": last_resp, "skipped_unmapped": len(stock_list) - len(mapped_entries)}
+                message=(
+                    f"Đã cập nhật tồn kho {updated_ok} SKU trên ShopeeMart (Shop #{effective_shop_id})"
+                    + (f" · Đã dọn {len(stale_pruned_skus)} item_id cũ" if stale_pruned_skus else "")
+                ),
+                details={
+                    "response": last_resp,
+                    "skipped_unmapped": len(stock_list) - len(mapped_entries),
+                    "stale_pruned_skus": stale_pruned_skus,
+                }
             )
         except Exception as ex:
             logger.error(f"Lỗi khi cập nhật tồn kho ShopeeMart: {str(ex)}")
@@ -527,18 +661,26 @@ class ShopeeMartChannelAdapter(BaseChannelAdapter):
                     order.delivery_address = full_addr
                     meta_updated = True
 
-            # If order already existed and status changed, update its status
+            # If order already existed and status changed, update its status (ignore stale/out-of-order statuses)
             if not created and order.status != order_status:
-                order = await OrderService.update_order_status(
-                    order_id=order.id,
-                    payload=OrderStatusUpdateSchema(
-                        new_status=order_status,
-                        note=f"ShopeeMart Webhook status update: {raw_status}",
-                        changed_by="SHOPEEMART_WEBHOOK",
-                    ),
-                    db=db,
-                    sync_to_channel=False
-                )
+                if OrderService.is_valid_transition(order.status, order_status):
+                    order = await OrderService.update_order_status(
+                        order_id=order.id,
+                        payload=OrderStatusUpdateSchema(
+                            new_status=order_status,
+                            note=f"ShopeeMart Webhook status update: {raw_status}",
+                            changed_by="SHOPEEMART_WEBHOOK",
+                        ),
+                        db=db,
+                        sync_to_channel=False
+                    )
+                else:
+                    logger.info(
+                        f"Bỏ qua webhook ShopeeMart trạng thái cũ/ngoài thứ tự cho đơn {order_sn}: "
+                        f"{order.status.value} -> {order_status.value}"
+                    )
+                    if meta_updated:
+                        await db.commit()
             elif meta_updated:
                 await db.commit()
 

@@ -13,6 +13,8 @@ from app.models.operational_error import ErrorSeverity, ErrorStatus
 from app.models.user import User
 from app.schemas.common import PaginatedResponse, PaginationMeta
 from app.schemas.system import (
+    OperationalErrorBulkActionRequest,
+    OperationalErrorIgnoreRequest,
     OperationalErrorResolveRequest,
     OperationalErrorResponse,
     SystemHealthResponse,
@@ -77,6 +79,35 @@ async def list_operational_errors(
     )
 
 
+@router.post(
+    "/errors/bulk-resolve",
+    response_model=APIResponse[dict],
+    summary="Xử lý / Bỏ qua hàng loạt sự cố theo bộ lọc",
+    description="Cập nhật trạng thái hàng loạt các sự cố đang mở sang RESOLVED hoặc IGNORED.",
+)
+async def bulk_resolve_errors(
+    payload: OperationalErrorBulkActionRequest,
+    current_user: User = Depends(require_super_admin),
+    db: AsyncSession = Depends(get_db),
+):
+    target_status = ErrorStatus.RESOLVED if payload.action == "RESOLVED" else ErrorStatus.IGNORED
+    updated_count = await error_service.bulk_update_status(
+        db=db,
+        target_status=target_status,
+        resolution_notes=payload.resolution_notes,
+        resolved_by=current_user.username,
+        error_ids=payload.error_ids,
+        severity=payload.severity,
+        module=payload.module,
+        error_code=payload.error_code,
+        current_status=payload.current_status,
+    )
+    return APIResponse.ok(
+        data={"updated_count": updated_count, "action": payload.action},
+        message=f"Đã cập nhật hàng loạt {updated_count} sự cố sang {payload.action}.",
+    )
+
+
 @router.get(
     "/errors/{error_id}",
     response_model=APIResponse[OperationalErrorResponse],
@@ -117,6 +148,31 @@ async def resolve_error_incident(
     return APIResponse.ok(
         data=OperationalErrorResponse.model_validate(updated_log),
         message=f"Đã đánh dấu sự cố #{error_id} là ĐÃ XỬ LÝ (RESOLVED)."
+    )
+
+
+@router.post(
+    "/errors/{error_id}/ignore",
+    response_model=APIResponse[OperationalErrorResponse],
+    summary="Bỏ qua cảnh báo (Ignore Incident)",
+    description="Đánh dấu sự cố là IGNORED khi đã xác nhận không ảnh hưởng vận hành.",
+)
+async def ignore_error_incident(
+    error_id: str,
+    payload: Optional[OperationalErrorIgnoreRequest] = None,
+    current_user: User = Depends(require_super_admin),
+    db: AsyncSession = Depends(get_db),
+):
+    notes = payload.resolution_notes if payload else "Đã xác nhận bỏ qua cảnh báo."
+    updated_log = await error_service.ignore_error(
+        db=db,
+        error_id=error_id,
+        resolution_notes=notes,
+        resolved_by=current_user.username,
+    )
+    return APIResponse.ok(
+        data=OperationalErrorResponse.model_validate(updated_log),
+        message=f"Đã đánh dấu sự cố #{error_id} là BỎ QUA (IGNORED).",
     )
 
 

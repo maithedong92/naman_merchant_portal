@@ -36,6 +36,7 @@ class ShopeeMartSyncWorker:
         self.last_sync_time: Optional[datetime] = None
         self.last_summary: Optional[Dict[str, Any]] = None
         self.last_error: Optional[str] = None
+        self.consecutive_failures: int = 0
 
     async def sync_once(self, hours_back: int = 24) -> Dict[str, Any]:
         """Execute one ShopeeMart token-refresh + order-poll cycle under a PG advisory lock."""
@@ -111,6 +112,15 @@ class ShopeeMartSyncWorker:
                 await db.commit()
                 self.last_sync_time = datetime.now(timezone.utc)
                 self.last_error = None
+                if self.consecutive_failures > 0 and not refresh_errors:
+                    from app.services.error_service import error_service
+
+                    self.consecutive_failures = 0
+                    await error_service.report_worker_recovery(
+                        module="SHOPEEMART",
+                        error_code="SHOPEEMART_SYNC_FAILED",
+                        resolution_notes="ShopeeMart Sync Worker đã khôi phục token keepalive & polling.",
+                    )
                 summary = {
                     "success": True,
                     "refreshed_shops": refreshed_shops,
@@ -124,13 +134,25 @@ class ShopeeMartSyncWorker:
                 self.last_summary = summary
                 return summary
             except Exception as ex:
+                import traceback
+                from app.services.error_service import error_service
+
                 try:
                     await db.rollback()
                 except Exception:
                     pass
                 self.last_sync_time = datetime.now(timezone.utc)
                 self.last_error = str(ex)
+                self.consecutive_failures += 1
                 logger.error(f"ShopeeMartSyncWorker cycle failed: {ex}")
+                await error_service.report_worker_failure(
+                    module="SHOPEEMART",
+                    worker_name="shopeemart_sync_worker",
+                    error_code="SHOPEEMART_SYNC_FAILED",
+                    error_message=f"Lỗi ShopeeMart Sync Worker: {ex}",
+                    consecutive_failures=self.consecutive_failures,
+                    stack_trace=traceback.format_exc(),
+                )
                 return {"success": False, "error": str(ex)}
             finally:
                 if is_pg and acquired_lock:

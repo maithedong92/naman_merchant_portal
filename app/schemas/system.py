@@ -1,5 +1,5 @@
 from datetime import datetime
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Literal, Optional
 from pydantic import BaseModel, ConfigDict, Field
 
 from app.models.operational_error import ErrorSeverity, ErrorStatus
@@ -35,6 +35,22 @@ class OperationalErrorResolveRequest(BaseModel):
     """Schema for marking an error incident as resolved."""
     resolution_notes: str = Field(..., min_length=3, description="Ghi chú nguyên nhân và giải pháp đã thực hiện")
     resolved_by: Optional[str] = Field(None, description="Tên hoặc mã người xử lý sự cố")
+
+
+class OperationalErrorIgnoreRequest(BaseModel):
+    """Schema for marking an error incident as ignored."""
+    resolution_notes: Optional[str] = Field("Đã xác nhận bỏ qua cảnh báo.", description="Lý do bỏ qua cảnh báo")
+
+
+class OperationalErrorBulkActionRequest(BaseModel):
+    """Schema for bulk resolving or ignoring filtered operational errors."""
+    action: Literal["RESOLVED", "IGNORED"] = Field(..., description="Trạng thái đích (RESOLVED hoặc IGNORED)")
+    resolution_notes: str = Field(..., min_length=3, description="Ghi chú nguyên nhân/giải pháp xử lý hàng loạt")
+    error_ids: Optional[List[str]] = None
+    severity: Optional[ErrorSeverity] = None
+    module: Optional[str] = None
+    error_code: Optional[str] = None
+    current_status: Optional[ErrorStatus] = None
 
 
 class SystemErrorSummary(BaseModel):

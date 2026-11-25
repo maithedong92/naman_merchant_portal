@@ -35,6 +35,7 @@ class HaravanSyncWorker:
         self.last_sync_count: int = 0
         self.total_synced_in_session: int = 0
         self.last_error: Optional[str] = None
+        self.consecutive_failures: int = 0
 
     def get_mongo_collection(self):
         """Khởi tạo kết nối an toàn tới MongoDB collection đơn hàng."""
@@ -210,6 +211,15 @@ class HaravanSyncWorker:
             self.last_sync_count = processed
             self.total_synced_in_session += processed
             self.last_error = None
+            if self.consecutive_failures > 0:
+                from app.services.error_service import error_service
+
+                self.consecutive_failures = 0
+                await error_service.report_worker_recovery(
+                    module="HARAVAN",
+                    error_code="HARAVAN_SYNC_FAILED",
+                    resolution_notes="Haravan Sync Worker đã đồng bộ thành công trở lại.",
+                )
 
             logger.info(
                 f"✅ Đồng bộ Haravan hoàn tất: {processed} đơn cập nhật, {unchanged} không đổi, {skipped} bỏ qua."
@@ -224,9 +234,21 @@ class HaravanSyncWorker:
             }
 
         except Exception as ex:
+            import traceback
+            from app.services.error_service import error_service
+
             error_msg = f"Lỗi trong chu kỳ đồng bộ Haravan: {str(ex)}"
             logger.error(error_msg)
             self.last_error = error_msg
+            self.consecutive_failures += 1
+            await error_service.report_worker_failure(
+                module="HARAVAN",
+                worker_name="haravan_sync_worker",
+                error_code="HARAVAN_SYNC_FAILED",
+                error_message=error_msg,
+                consecutive_failures=self.consecutive_failures,
+                stack_trace=traceback.format_exc(),
+            )
             return {"success": False, "error": error_msg}
 
     async def _sync_once_with_advisory_lock(self) -> Dict[str, Any]:

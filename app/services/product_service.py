@@ -4,7 +4,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
 from app.core.exceptions import ConflictError, NotFoundError
-from app.models.product import Category, Product
+from app.models.product import Category, ChannelProductMapping, Product
 from app.schemas.product import CategoryCreate, ProductCreate, ProductUpdate
 
 
@@ -53,13 +53,12 @@ class ProductService:
         )
         db.add(product)
         await db.commit()
-        await db.refresh(product)
-        return product
+        return await ProductService.get_product_by_id(product.id, db)
 
     @staticmethod
     async def get_product_by_id(product_id: str, db: AsyncSession) -> Product:
         stmt = select(Product).where(Product.id == product_id).options(
-            selectinload(Product.channel_mappings),
+            selectinload(Product.channel_mappings).selectinload(ChannelProductMapping.channel),
             selectinload(Product.category)
         )
         res = await db.execute(stmt)
@@ -76,7 +75,9 @@ class ProductService:
         search: Optional[str],
         db: AsyncSession
     ) -> Tuple[List[Product], int]:
-        query = select(Product).options(selectinload(Product.channel_mappings))
+        query = select(Product).options(
+            selectinload(Product.channel_mappings).selectinload(ChannelProductMapping.channel)
+        )
 
         if category_id:
             query = query.where(Product.category_id == category_id)
