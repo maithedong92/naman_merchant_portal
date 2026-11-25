@@ -1,13 +1,15 @@
-import asyncio
+from contextlib import asynccontextmanager
+import copy
 from datetime import datetime, timedelta, timezone
 import logging
-import re
-from typing import Any, Dict, List, Optional, Tuple
-from bson import ObjectId
-from pymongo import MongoClient, ReturnDocument
+from typing import Any, Callable, Dict, List, Optional, Tuple
+from sqlalchemy import and_, func, or_, select
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import get_settings
+from app.core.database import AsyncSessionLocal
 from app.core.exceptions import BadRequestError, ConflictError, ForbiddenError, NotFoundError
+from app.models.haravan_order import HaravanOrder
 from app.models.user import User, UserRole
 from app.services.arito_service import arito_service
 
@@ -15,7 +17,7 @@ logger = logging.getLogger("naman_portal.haravan_orders")
 
 
 class _CompatFloat(float):
-    """Numeric float that remains a genuine float for JSON/BSON/math while comparing equal to its string representation."""
+    """Numeric float that remains a genuine float for JSON/math while comparing equal to its string representation."""
 
     def __eq__(self, other: object) -> bool:
         if isinstance(other, str):
@@ -30,12 +32,11 @@ class _CompatFloat(float):
 
 class HaravanOrderService:
     """
-    Dịch vụ quản lý vòng đời đơn hàng Haravan Omnichannel và quy trình phân tuyến chi nhánh.
-    Tuân thủ 100% cấu trúc dữ liệu và logic nghiệp vụ của ứng dụng pmdonhang:
+    Dịch vụ quản lý vòng đời đơn hàng Haravan Omnichannel và quy trình phân tuyến chi nhánh trên PostgreSQL (`haravan_orders`).
       - Trạng thái chuẩn: 'Đơn hàng mới', 'Đã phân tuyến', 'Yêu cầu phân tuyến lại',
                           'Đã đóng gói', 'Đã gửi vận đơn', 'Hoàn thành', 'Đã hủy'.
       - Các chi nhánh: 10001 (21TD), 10004 (46NLB), 10005 (17MCT), 10006 (303NVT), 10008 (Ecom).
-      - Chụp snapshot tồn kho Arito ERP khi phân tuyến.
+      - Chụp snapshot tồn kho Arito ERP / CTTK khi phân tuyến.
       - Gỡ bỏ assigned_store = None khi yêu cầu phân tuyến lại.
     """
 
@@ -83,36 +84,26 @@ class HaravanOrderService:
         "Khác",
     ]
 
-    def __init__(self, mongo_uri: Optional[str] = None):
+    def __init__(self, session_factory=None):
         self.settings = get_settings()
-        self.mongo_uri = mongo_uri or self.settings.MONGO_URI
-        self._client: Optional[MongoClient] = None
-
-    def _get_orders_collection(self):
-        if self._client is None:
-            self._client = MongoClient(
-                self.mongo_uri,
-                serverSelectionTimeoutMS=5000,
-                socketTimeoutMS=10000,
-                maxPoolSize=25,
-            )
-        db = self._client[self.settings.MONGO_DB]
-        return db[self.settings.MONGO_ORDERS_COLLECTION]
+        self._session_factory = session_factory
 
     def close(self):
-        if self._client:
-            try:
-                self._client.close()
-            except Exception:
-                pass
-            self._client = None
+        """No-op kept for clean application shutdown compatibility."""
+        return None
 
-    def _serialize_mongo_doc(self, doc: Dict[str, Any]) -> Dict[str, Any]:
-        """Chuyển ObjectId và các kiểu dữ liệu Mongo sang JSON serializable."""
-        res = doc.copy()
-        if "_id" in res:
-            res["_id"] = str(res["_id"])
-        return res
+    @asynccontextmanager
+    async def _session_scope(self, db: Optional[AsyncSession] = None):
+        if db is not None:
+            yield db, False
+            return
+        factory = self._session_factory or AsyncSessionLocal
+        async with factory() as session:
+            try:
+                yield session, True
+            except Exception:
+                await session.rollback()
+                raise
 
     @staticmethod
     def _get_user_store(current_user: User) -> Optional[str]:
@@ -145,91 +136,65 @@ class HaravanOrderService:
         if not current_user.is_superuser and current_user.role == UserRole.READ_ONLY.value:
             raise ForbiddenError("Tài khoản READ_ONLY không có quyền thay đổi dữ liệu đơn hàng.")
 
-    def list_orders_sync(
+    @staticmethod
+    def _unassigned_clause():
+        return or_(
+            HaravanOrder.assigned_store.is_(None),
+            HaravanOrder.assigned_store == "",
+        )
+
+    @staticmethod
+    def _not_externally_cancelled_clause():
+        return or_(
+            HaravanOrder.cancelled_status.is_(None),
+            func.lower(HaravanOrder.cancelled_status) != "cancelled",
+        )
+
+    @staticmethod
+    def _not_terminal_clause():
+        return HaravanOrder.order_processing_status.notin_(["Hoàn thành", "Đã hủy"])
+
+    def _build_common_clauses(
         self,
         current_user: User,
-        status: Optional[str] = None,
         store_code: Optional[str] = None,
         source: Optional[str] = None,
         search: Optional[str] = None,
-        unassigned_only: bool = False,
-        incomplete_only: bool = False,
-        page: int = 1,
-        page_size: int = 50,
-    ) -> Tuple[List[Dict[str, Any]], int]:
-        """
-        Lấy danh sách đơn hàng từ MongoDB kèm Store-Level Isolation RBAC:
-        - Staff / Store Manager chỉ thấy đơn hàng có assigned_store khớp với chi nhánh của họ.
-        - SuperAdmin / Dispatcher thấy tất cả và có thể lọc đơn chưa phân tuyến hoặc chưa hoàn thành.
-        """
-        col = self._get_orders_collection()
-        query: Dict[str, Any] = {}
-
-        # 1. Store Isolation RBAC
+        allow_read_only: bool = True,
+    ) -> Tuple[bool, bool, Optional[str], List[Any]]:
+        """Build base RBAC, store, source, and keyword clauses."""
         user_store = self._get_user_store(current_user)
-        has_global_access = self._has_global_access(current_user, allow_read_only=True)
+        has_global_access = self._has_global_access(current_user, allow_read_only=allow_read_only)
+        clauses: List[Any] = []
 
         if not has_global_access:
-            if not user_store or unassigned_only:
-                return [], 0
-            # Tài khoản chi nhánh (CH10001..CH10006) chỉ thấy đơn đã phân tuyến về cửa hàng mình
-            query["internal.assigned_store"] = user_store
-        else:
-            # SuperAdmin / Tổng đài MKT / Khối văn phòng có thể lọc theo store_code hoặc đơn chưa phân tuyến
-            if unassigned_only:
-                if store_code:
-                    return [], 0
-                query["$or"] = [
-                    {"internal.assigned_store": None},
-                    {"internal.assigned_store": {"$exists": False}},
-                    {"internal.assigned_store": ""},
-                ]
-                query["cancelled_status"] = {"$ne": "cancelled"}
-                if not status or status == "Tất cả trạng thái":
-                    query["internal.order_processing_status"] = {"$nin": ["Hoàn thành", "Đã hủy"]}
-            elif store_code:
-                query["internal.assigned_store"] = store_code
+            if not user_store:
+                return False, False, user_store, []
+            clauses.append(HaravanOrder.assigned_store == user_store)
+        elif store_code:
+            clauses.append(HaravanOrder.assigned_store == str(store_code))
 
-        # 2. Bộ lọc trạng thái xử lý nội bộ (hỗ trợ filter "Chưa hoàn thành" như pmdonhang cũ)
-        if incomplete_only or (status and status == "Chưa hoàn thành"):
-            query["internal.order_processing_status"] = {"$nin": ["Hoàn thành", "Đã hủy"]}
-            query["cancelled_status"] = {"$ne": "cancelled"}
-        elif status and status != "Tất cả trạng thái":
-            query["internal.order_processing_status"] = status
-
-        # 3. Bộ lọc nguồn đơn hàng
         if source and source != "Tất cả nguồn":
-            query["source"] = source.lower()
+            clauses.append(func.lower(HaravanOrder.source) == source.strip().lower())
 
-        # 4. Tìm kiếm từ khóa (order_number, tên, sđt) - Escape regex an toàn & không ghi đè $or
         if search and search.strip():
-            kw = re.escape(search.strip())
-            regex = {"$regex": kw, "$options": "i"}
-            search_or = [
-                {"order_number": regex},
-                {"customer.phone": regex},
-                {"shipping_address.phone": regex},
-                {"customer.first_name": regex},
-                {"customer.last_name": regex},
-                {"billing_address.name": regex},
-            ]
-            if "$or" in query:
-                existing_or = query.pop("$or")
-                query.setdefault("$and", []).extend([{"$or": existing_or}, {"$or": search_or}])
-            else:
-                query["$or"] = search_or
+            escaped = (
+                search.strip()
+                .replace("\\", "\\\\")
+                .replace("%", "\\%")
+                .replace("_", "\\_")
+            )
+            pattern = f"%{escaped}%"
+            clauses.append(
+                or_(
+                    HaravanOrder.order_number.ilike(pattern, escape="\\"),
+                    HaravanOrder.customer_phone.ilike(pattern, escape="\\"),
+                    HaravanOrder.customer_name.ilike(pattern, escape="\\"),
+                    HaravanOrder.id.ilike(pattern, escape="\\"),
+                )
+            )
 
-        skip = max(0, (page - 1) * page_size)
-        total = col.count_documents(query)
-        cursor = (
-            col.find(query)
-            .sort("created_at", -1)
-            .skip(skip)
-            .limit(page_size)
-        )
-
-        items = [self._serialize_mongo_doc(doc) for doc in cursor]
-        return items, total
+        return True, has_global_access, user_store, clauses
 
     async def list_orders(
         self,
@@ -242,100 +207,88 @@ class HaravanOrderService:
         incomplete_only: bool = False,
         page: int = 1,
         page_size: int = 50,
+        db: Optional[AsyncSession] = None,
     ) -> Tuple[List[Dict[str, Any]], int]:
-        loop = asyncio.get_running_loop()
-        return await loop.run_in_executor(
-            None,
-            self.list_orders_sync,
+        """Lấy danh sách đơn hàng Haravan từ PostgreSQL kèm Store-Level Isolation RBAC."""
+        allowed, has_global_access, _user_store, clauses = self._build_common_clauses(
             current_user,
-            status,
-            store_code,
-            source,
-            search,
-            unassigned_only,
-            incomplete_only,
-            page,
-            page_size,
+            store_code=None if unassigned_only else store_code,
+            source=source,
+            search=search,
+            allow_read_only=True,
         )
+        if not allowed:
+            return [], 0
+        if unassigned_only:
+            if not has_global_access or store_code:
+                return [], 0
+            clauses.append(self._unassigned_clause())
+            clauses.append(self._not_externally_cancelled_clause())
+            if not status or status == "Tất cả trạng thái":
+                clauses.append(self._not_terminal_clause())
 
-    def count_incomplete_orders_sync(
-        self,
-        current_user: User,
-        store_code: Optional[str] = None,
-    ) -> int:
-        """
-        Đếm tổng số đơn hàng Haravan chưa hoàn thành theo phân quyền (giống pmdonhang):
-        - Staff / Store Manager: Đếm các đơn chưa hoàn thành của chi nhánh mình.
-        - SuperAdmin: Đếm toàn bộ đơn chưa hoàn thành của toàn chuỗi (hoặc theo store_code).
-        """
-        col = self._get_orders_collection()
-        query: Dict[str, Any] = {
-            "internal.order_processing_status": {"$nin": ["Hoàn thành", "Đã hủy"]},
-            "cancelled_status": {"$ne": "cancelled"},
-        }
-        user_store = self._get_user_store(current_user)
-        has_global_access = self._has_global_access(current_user, allow_read_only=True)
-        if not has_global_access:
-            if not user_store:
-                return 0
-            query["internal.assigned_store"] = user_store
-        elif store_code:
-            query["internal.assigned_store"] = store_code
-        return col.count_documents(query)
+        if incomplete_only or (status and status == "Chưa hoàn thành"):
+            clauses.append(self._not_terminal_clause())
+            clauses.append(self._not_externally_cancelled_clause())
+        elif status and status != "Tất cả trạng thái":
+            clauses.append(HaravanOrder.order_processing_status == status)
+
+        skip = max(0, (page - 1) * page_size)
+        async with self._session_scope(db) as (session, _owns):
+            count_stmt = select(func.count(HaravanOrder.id))
+            data_stmt = select(HaravanOrder)
+            if clauses:
+                count_stmt = count_stmt.where(*clauses)
+                data_stmt = data_stmt.where(*clauses)
+
+            total = int((await session.execute(count_stmt)).scalar() or 0)
+            rows = (
+                await session.execute(
+                    data_stmt.order_by(
+                        HaravanOrder.haravan_created_at.desc().nullslast(),
+                        HaravanOrder.id.desc(),
+                    )
+                    .offset(skip)
+                    .limit(page_size)
+                )
+            ).scalars().all()
+
+        return [row.to_dict() for row in rows], total
 
     async def count_incomplete_orders(
         self,
         current_user: User,
         store_code: Optional[str] = None,
+        db: Optional[AsyncSession] = None,
     ) -> int:
-        loop = asyncio.get_running_loop()
-        return await loop.run_in_executor(
-            None,
-            self.count_incomplete_orders_sync,
+        """Đếm tổng số đơn hàng Haravan chưa hoàn thành theo phân quyền chi nhánh."""
+        allowed, _has_global, _user_store, clauses = self._build_common_clauses(
             current_user,
-            store_code,
+            store_code=store_code,
+            allow_read_only=True,
         )
+        if not allowed:
+            return 0
+        clauses.append(self._not_terminal_clause())
+        clauses.append(self._not_externally_cancelled_clause())
+
+        async with self._session_scope(db) as (session, _owns):
+            total = (
+                await session.execute(select(func.count(HaravanOrder.id)).where(*clauses))
+            ).scalar()
+        return int(total or 0)
 
     @staticmethod
     def _parse_vn_datetime(val: Any, assume_vn_if_naive: bool = True) -> Optional[datetime]:
         """Parse ISO string or naive/aware datetime into Vietnam UTC+7 aware datetime."""
-        vn_tz = timezone(timedelta(hours=7))
-        if val is None:
+        dt_utc = HaravanOrder.parse_iso_datetime(val, assume_vn_if_naive=assume_vn_if_naive)
+        if dt_utc is None:
             return None
-        if isinstance(val, datetime):
-            dt = val
-        elif isinstance(val, str):
-            raw = val.strip()
-            if not raw:
-                return None
-            if raw.endswith("Z"):
-                raw = raw[:-1] + "+00:00"
-            try:
-                dt = datetime.fromisoformat(raw)
-            except ValueError:
-                return None
-        else:
-            return None
-        if dt.tzinfo is None:
-            dt = dt.replace(tzinfo=vn_tz if assume_vn_if_naive else timezone.utc)
-        return dt.astimezone(vn_tz)
+        return dt_utc.astimezone(timezone(timedelta(hours=7)))
 
     @staticmethod
     def _parse_money(val: Any) -> Optional[float]:
-        """Parse numeric/formatted currency string; return None for blank/unparseable values."""
-        if val is None or isinstance(val, bool):
-            return None
-        if isinstance(val, (int, float)):
-            return float(val)
-        if isinstance(val, str):
-            cleaned = val.replace(",", "").strip()
-            if not cleaned:
-                return None
-            try:
-                return float(cleaned)
-            except ValueError:
-                return None
-        return None
+        return HaravanOrder.parse_money(val)
 
     @staticmethod
     def _is_externally_cancelled(order: Dict[str, Any]) -> bool:
@@ -345,7 +298,7 @@ class HaravanOrderService:
 
     def _ensure_mutable_status(self, order: Dict[str, Any], action_label: str) -> Optional[str]:
         """Raise BadRequestError if order is internally terminal or externally cancelled on Haravan."""
-        cur_status = order.get("internal", {}).get("order_processing_status")
+        cur_status = (order.get("internal") or {}).get("order_processing_status")
         if cur_status in ("Hoàn thành", "Đã hủy"):
             raise BadRequestError(f"Không thể {action_label} đơn hàng đã ở trạng thái '{cur_status}'.")
         if self._is_externally_cancelled(order):
@@ -354,22 +307,23 @@ class HaravanOrderService:
             )
         return cur_status
 
-    def get_orders_summary_sync(
+    async def get_orders_summary(
         self,
         current_user: User,
         store_code: Optional[str] = None,
         source: Optional[str] = None,
         search: Optional[str] = None,
+        db: Optional[AsyncSession] = None,
     ) -> Dict[str, Any]:
-        """
-        Compute live KPI summary counts across all Haravan orders in user scope
-        independent of pagination or currently selected pipeline tab.
-        """
-        col = self._get_orders_collection()
-        user_store = self._get_user_store(current_user)
-        has_global_access = self._has_global_access(current_user, allow_read_only=True)
-
-        if not has_global_access and not user_store:
+        """Compute live KPI summary counts across all Haravan orders in user scope."""
+        allowed, has_global_access, _user_store, base_clauses = self._build_common_clauses(
+            current_user,
+            store_code=store_code,
+            source=source,
+            search=search,
+            allow_read_only=True,
+        )
+        if not allowed:
             return {
                 "total_orders": 0,
                 "unassigned_count": 0,
@@ -381,95 +335,61 @@ class HaravanOrderService:
                 "revenue_today": 0.0,
             }
 
-        base_clauses: List[Dict[str, Any]] = []
-        if not has_global_access:
-            base_clauses.append({"internal.assigned_store": user_store})
-        elif store_code:
-            base_clauses.append({"internal.assigned_store": store_code})
+        async with self._session_scope(db) as (session, _owns):
+            async def _count_with(*extra: Any) -> int:
+                clauses = [*base_clauses, *extra]
+                stmt = select(func.count(HaravanOrder.id))
+                if clauses:
+                    stmt = stmt.where(*clauses)
+                return int((await session.execute(stmt)).scalar() or 0)
 
-        if source and source != "Tất cả nguồn":
-            base_clauses.append({"source": source.lower()})
-
-        if search and search.strip():
-            kw = re.escape(search.strip())
-            regex = {"$regex": kw, "$options": "i"}
-            base_clauses.append({
-                "$or": [
-                    {"order_number": regex},
-                    {"customer.phone": regex},
-                    {"shipping_address.phone": regex},
-                    {"customer.first_name": regex},
-                    {"customer.last_name": regex},
-                    {"billing_address.name": regex},
-                ]
-            })
-
-        def _with_extra(*extra: Dict[str, Any]) -> Dict[str, Any]:
-            clauses = [*base_clauses, *extra]
-            if not clauses:
-                return {}
-            if len(clauses) == 1:
-                return clauses[0]
-            return {"$and": clauses}
-
-        total_orders = int(col.count_documents(_with_extra()))
-
-        if has_global_access and not store_code:
-            unassigned_count = int(
-                col.count_documents(
-                    _with_extra(
-                        {
-                            "$or": [
-                                {"internal.assigned_store": None},
-                                {"internal.assigned_store": {"$exists": False}},
-                                {"internal.assigned_store": ""},
-                            ]
-                        },
-                        {"cancelled_status": {"$ne": "cancelled"}},
-                        {"internal.order_processing_status": {"$nin": ["Hoàn thành", "Đã hủy"]}},
-                    )
+            total_orders = await _count_with()
+            if has_global_access and not store_code:
+                unassigned_count = await _count_with(
+                    self._unassigned_clause(),
+                    self._not_externally_cancelled_clause(),
+                    self._not_terminal_clause(),
                 )
+            else:
+                unassigned_count = 0
+
+            assigned_count = await _count_with(HaravanOrder.order_processing_status == "Đã phân tuyến")
+            packed_count = await _count_with(HaravanOrder.order_processing_status == "Đã đóng gói")
+            shipped_count = await _count_with(HaravanOrder.order_processing_status == "Đã gửi vận đơn")
+            completed_count = await _count_with(HaravanOrder.order_processing_status == "Hoàn thành")
+
+            vn_tz = timezone(timedelta(hours=7))
+            start_of_day_vn = datetime.now(vn_tz).replace(hour=0, minute=0, second=0, microsecond=0)
+            cutoff_utc = (start_of_day_vn - timedelta(days=1)).astimezone(timezone.utc)
+
+            completed_stmt = select(
+                HaravanOrder.completed_at,
+                HaravanOrder.haravan_created_at,
+                HaravanOrder.actual_total,
+                HaravanOrder.total_price,
+            ).where(
+                *base_clauses,
+                HaravanOrder.order_processing_status == "Hoàn thành",
+                or_(
+                    HaravanOrder.completed_at >= cutoff_utc,
+                    and_(
+                        HaravanOrder.completed_at.is_(None),
+                        HaravanOrder.haravan_created_at >= cutoff_utc,
+                    ),
+                ),
             )
-        else:
-            unassigned_count = 0
+            completed_rows = (await session.execute(completed_stmt)).all()
 
-        assigned_count = int(col.count_documents(_with_extra({"internal.order_processing_status": "Đã phân tuyến"})))
-        packed_count = int(col.count_documents(_with_extra({"internal.order_processing_status": "Đã đóng gói"})))
-        shipped_count = int(col.count_documents(_with_extra({"internal.order_processing_status": "Đã gửi vận đơn"})))
-
-        completed_query = _with_extra({"internal.order_processing_status": "Hoàn thành"})
-        completed_cursor = col.find(
-            completed_query,
-            {
-                "internal.completed_at": 1,
-                "internal.completion_info.completed_at": 1,
-                "internal.completion_info.actual_total": 1,
-                "internal.actual_total": 1,
-                "total_price": 1,
-                "created_at": 1,
-            },
-        )
-        vn_tz = timezone(timedelta(hours=7))
-        start_of_day_vn = datetime.now(vn_tz).replace(hour=0, minute=0, second=0, microsecond=0)
-        completed_count = 0
         completed_today_count = 0
         revenue_today = 0.0
-        for doc in completed_cursor:
-            completed_count += 1
-            internal = doc.get("internal") if isinstance(doc.get("internal"), dict) else {}
-            comp_info = internal.get("completion_info") if isinstance(internal.get("completion_info"), dict) else {}
+        for completed_at_col, created_at_col, actual_total_col, total_price_col in completed_rows:
             comp_dt = (
-                self._parse_vn_datetime(internal.get("completed_at"), assume_vn_if_naive=True)
-                or self._parse_vn_datetime(comp_info.get("completed_at"), assume_vn_if_naive=True)
-                or self._parse_vn_datetime(doc.get("created_at"), assume_vn_if_naive=False)
+                self._parse_vn_datetime(completed_at_col, assume_vn_if_naive=False)
+                or self._parse_vn_datetime(created_at_col, assume_vn_if_naive=False)
             )
             if comp_dt and comp_dt >= start_of_day_vn:
                 completed_today_count += 1
-                for cand in (comp_info.get("actual_total"), internal.get("actual_total"), doc.get("total_price")):
-                    parsed_amt = self._parse_money(cand)
-                    if parsed_amt is not None:
-                        revenue_today += parsed_amt
-                        break
+                revenue_today += float(actual_total_col) if actual_total_col is not None else float(total_price_col or 0.0)
 
         return {
             "total_orders": total_orders,
@@ -482,70 +402,47 @@ class HaravanOrderService:
             "revenue_today": round(revenue_today, 2),
         }
 
-    async def get_orders_summary(
-        self,
-        current_user: User,
-        store_code: Optional[str] = None,
-        source: Optional[str] = None,
-        search: Optional[str] = None,
-    ) -> Dict[str, Any]:
-        loop = asyncio.get_running_loop()
-        return await loop.run_in_executor(
-            None,
-            self.get_orders_summary_sync,
-            current_user,
-            store_code,
-            source,
-            search,
+    async def _fetch_order_row(
+        self, session: AsyncSession, order_id_or_sn: str, for_update: bool = False
+    ) -> Optional[HaravanOrder]:
+        key = str(order_id_or_sn)
+        stmt = select(HaravanOrder).where(
+            or_(HaravanOrder.id == key, HaravanOrder.order_number == key)
         )
+        if for_update:
+            stmt = stmt.with_for_update()
+        return (await session.execute(stmt)).scalar_one_or_none()
 
-    def get_order_by_id_or_number_sync(self, order_id_or_sn: str) -> Optional[Dict[str, Any]]:
-        col = self._get_orders_collection()
-        query = {
-            "$or": [
-                {"id": order_id_or_sn},
-                {"order_number": order_id_or_sn},
-            ]
-        }
-        try:
-            query["$or"].append({"id": int(order_id_or_sn)})
-        except (ValueError, TypeError):
-            pass
-        if ObjectId.is_valid(str(order_id_or_sn)):
-            query["$or"].append({"_id": ObjectId(str(order_id_or_sn))})
-
-        doc = col.find_one(query)
-        return self._serialize_mongo_doc(doc) if doc else None
+    def _ensure_order_access(self, order: Dict[str, Any], current_user: User, allow_read_only: bool) -> None:
+        user_store = self._get_user_store(current_user)
+        has_global_access = self._has_global_access(current_user, allow_read_only=allow_read_only)
+        assigned_store = (order.get("internal") or {}).get("assigned_store")
+        if not has_global_access and (not user_store or assigned_store != user_store):
+            raise ForbiddenError(f"Bạn không có quyền truy cập đơn hàng của chi nhánh '{assigned_store}'.")
 
     async def get_order_detail(
         self,
         order_id_or_sn: str,
         current_user: User,
         skip_live_stock: bool = False,
+        db: Optional[AsyncSession] = None,
     ) -> Dict[str, Any]:
-        loop = asyncio.get_running_loop()
-        order = await loop.run_in_executor(None, self.get_order_by_id_or_number_sync, order_id_or_sn)
-        if not order:
-            raise NotFoundError("HaravanOrder", order_id_or_sn)
+        async with self._session_scope(db) as (session, _owns):
+            row = await self._fetch_order_row(session, order_id_or_sn, for_update=False)
+            if not row:
+                raise NotFoundError("HaravanOrder", order_id_or_sn)
 
-        # RBAC Check
-        user_store = self._get_user_store(current_user)
-        has_global_access = self._has_global_access(current_user, allow_read_only=True)
-        assigned_store = order.get("internal", {}).get("assigned_store")
+            order = row.to_dict()
+            self._ensure_order_access(order, current_user, allow_read_only=True)
 
-        if not has_global_access and (not user_store or assigned_store != user_store):
-            raise ForbiddenError(f"Bạn không có quyền truy cập đơn hàng của chi nhánh '{assigned_store}'.")
+            if not skip_live_stock:
+                skus = [it.get("sku") for it in order.get("line_items", []) if it.get("sku")]
+                order["arito_live_stock"] = await arito_service.get_inventory_by_skus(skus, db=session)
 
-        # Tra cứu tồn kho Arito ERP theo thời gian thực cho các SKU trong đơn
-        if not skip_live_stock:
-            skus = [it.get("sku") for it in order.get("line_items", []) if it.get("sku")]
-            stock_live = await arito_service.get_inventory_by_skus(skus)
-            order["arito_live_stock"] = stock_live
-
-        return order
+            return order
 
     def _append_history(self, order: Dict[str, Any], action: str, user: str, details: str = ""):
-        if "internal" not in order:
+        if "internal" not in order or not isinstance(order["internal"], dict):
             order["internal"] = {}
         if "history" not in order["internal"] or not isinstance(order["internal"]["history"], list):
             order["internal"]["history"] = []
@@ -557,50 +454,47 @@ class HaravanOrderService:
             "details": details,
         })
 
-    @staticmethod
-    def _build_atomic_filter(
-        order: Dict[str, Any],
-        cur_status: Optional[str] = None,
-        check_status: bool = True,
-    ) -> Dict[str, Any]:
-        internal = order.get("internal") or {}
-        flt: Dict[str, Any] = {"id": order["id"]}
-        if check_status:
-            flt["internal.order_processing_status"] = cur_status
-        if internal.get("assigned_store") is not None:
-            flt["internal.assigned_store"] = internal.get("assigned_store")
-        return flt
-
-    async def _atomic_find_one_and_update(
+    async def _run_order_mutation(
         self,
-        col: Any,
-        filter_query: Dict[str, Any],
-        update_doc: Dict[str, Any],
-        fallback_id: Any,
+        order_id_or_sn: str,
+        current_user: User,
+        action_label: Optional[str],
+        updater: Callable[[Dict[str, Any], AsyncSession], Any],
+        include_live_stock: bool = True,
+        db: Optional[AsyncSession] = None,
     ) -> Dict[str, Any]:
-        """Run atomic find_one_and_update in a worker thread to avoid blocking event loop or TOCTOU races."""
-        update_mock = getattr(col, "update_one", None)
-        has_legacy_update_only_mock = (
-            update_mock is not None
-            and getattr(update_mock, "side_effect", None) is not None
-            and "find_one_and_update" not in getattr(col, "__dict__", {})
-        )
-        if has_legacy_update_only_mock:
-            def _legacy_exec():
-                col.update_one(filter_query, update_doc)
-                return col.find_one({"id": fallback_id})
+        """Lock, verify RBAC & status, apply internal state mutation, sync mirror columns, and persist."""
+        self._ensure_can_mutate(current_user)
+        async with self._session_scope(db) as (session, owns_session):
+            row = await self._fetch_order_row(session, order_id_or_sn, for_update=True)
+            if not row:
+                raise NotFoundError("HaravanOrder", order_id_or_sn)
 
-            updated = await asyncio.to_thread(_legacy_exec)
-        else:
-            updated = await asyncio.to_thread(
-                col.find_one_and_update,
-                filter_query,
-                update_doc,
-                return_document=ReturnDocument.AFTER,
-            )
-        if updated is None:
-            raise ConflictError("Trạng thái đơn hàng đã bị thay đổi bởi thao tác khác. Vui lòng tải lại.")
-        return updated
+            order_dict = row.to_dict()
+            self._ensure_order_access(order_dict, current_user, allow_read_only=False)
+            if action_label is not None:
+                self._ensure_mutable_status(order_dict, action_label)
+
+            updated_internal = await updater(order_dict, session)
+            row.internal = copy.deepcopy(updated_internal)
+
+            mirrors = HaravanOrder.extract_mirror_fields(row.payload or {}, row.internal)
+            row.assigned_store = mirrors["assigned_store"]
+            row.order_processing_status = mirrors["order_processing_status"]
+            row.completed_at = mirrors["completed_at"]
+            row.actual_total = mirrors["actual_total"]
+            row.synced_at = datetime.now(timezone.utc)
+
+            await session.flush()
+            if owns_session:
+                await session.commit()
+
+            res = row.to_dict()
+            res["internal"] = updated_internal
+            if include_live_stock:
+                skus = [it.get("sku") for it in res.get("line_items", []) if it.get("sku")]
+                res["arito_live_stock"] = await arito_service.get_inventory_by_skus(skus, db=session)
+            return res
 
     async def assign_order(
         self,
@@ -609,16 +503,14 @@ class HaravanOrderService:
         reason: str,
         note: str,
         current_user: User,
+        db: Optional[AsyncSession] = None,
     ) -> Dict[str, Any]:
-        """
-        Nghiệp vụ: Phân tuyến đơn hàng cho chi nhánh (Follow 100% pmdonhang)
-        - Chụp snapshot tồn kho Arito
-        - Gán assigned_store, lý do, ghi chú, người phân
-        - Cập nhật trạng thái 'Đã phân tuyến'
-        """
+        """Phân tuyến đơn hàng cho chi nhánh, chụp snapshot tồn kho và lưu lịch sử."""
         self._ensure_can_mutate(current_user)
         if store_code not in self.ASSIGNMENT_STORES:
-            raise BadRequestError(f"Mã cửa hàng '{store_code}' không hợp lệ. Chọn 1 trong: {list(self.ASSIGNMENT_STORES.keys())}")
+            raise BadRequestError(
+                f"Mã cửa hàng '{store_code}' không hợp lệ. Chọn 1 trong: {list(self.ASSIGNMENT_STORES.keys())}"
+            )
 
         user_store = self._get_user_store(current_user)
         if not self._has_global_access(current_user, allow_read_only=False):
@@ -627,55 +519,40 @@ class HaravanOrderService:
                     f"Tài khoản chi nhánh '{user_store}' không có quyền phân tuyến đơn hàng sang chi nhánh '{store_code}'."
                 )
 
-        order = await self.get_order_detail(order_id_or_sn, current_user)
-        cur_status = self._ensure_mutable_status(order, "phân tuyến")
+        async def _updater(order_dict: Dict[str, Any], session: AsyncSession) -> Dict[str, Any]:
+            skus = [it.get("sku") for it in order_dict.get("line_items", []) if it.get("sku")]
+            stock_snapshot = await arito_service.get_inventory_by_skus(skus, db=session)
+            now_str = datetime.now(timezone.utc).isoformat()
+            username = current_user.username
 
-        skus = [it.get("sku") for it in order.get("line_items", []) if it.get("sku")]
+            internal = copy.deepcopy(order_dict.get("internal") or {})
+            internal.update({
+                "order_processing_status": "Đã phân tuyến",
+                "assigned_store": store_code,
+                "assignment_reason": reason,
+                "assignment_note": note,
+                "assigned_by": username,
+                "assigned_at": now_str,
+                "assignment_stock": stock_snapshot,
+                "snapshot_stock": stock_snapshot,
+            })
+            history_note = f"Phân tuyến cho cửa hàng {store_code} ({self.ASSIGNMENT_STORES.get(store_code)}) - Lý do: {reason}"
+            if note:
+                history_note += f" - Ghi chú: {note}"
+            history = list(internal.get("history") or [])
+            history.append({
+                "timestamp": now_str,
+                "action": "Phân tuyến đơn hàng",
+                "user": username,
+                "details": history_note,
+            })
+            internal["history"] = history
+            logger.info(f"✅ Đã phân tuyến đơn {order_dict.get('order_number')} cho chi nhánh {store_code} bởi {username}.")
+            return internal
 
-        # Snapshot tồn kho Arito (tái sử dụng kết quả vừa lấy nếu có để tránh truy vấn trùng lặp)
-        if "arito_live_stock" in order and order["arito_live_stock"] is not None:
-            stock_snapshot = order["arito_live_stock"]
-        else:
-            stock_snapshot = await arito_service.get_inventory_by_skus(skus)
-
-        now_str = datetime.now(timezone.utc).isoformat()
-        username = current_user.username
-
-        update_fields = {
-            "internal.order_processing_status": "Đã phân tuyến",
-            "internal.assigned_store": store_code,
-            "internal.assignment_reason": reason,
-            "internal.assignment_note": note,
-            "internal.assigned_by": username,
-            "internal.assigned_at": now_str,
-            "internal.assignment_stock": stock_snapshot,
-            "internal.snapshot_stock": stock_snapshot,
-        }
-
-        history_note = f"Phân tuyến cho cửa hàng {store_code} ({self.ASSIGNMENT_STORES.get(store_code)}) - Lý do: {reason}"
-        if note:
-            history_note += f" - Ghi chú: {note}"
-
-        col = self._get_orders_collection()
-        await self._atomic_find_one_and_update(
-            col,
-            self._build_atomic_filter(order, cur_status=cur_status, check_status=True),
-            {
-                "$set": update_fields,
-                "$push": {
-                    "internal.history": {
-                        "timestamp": now_str,
-                        "action": "Phân tuyến đơn hàng",
-                        "user": username,
-                        "details": history_note,
-                    }
-                },
-            },
-            order["id"],
+        return await self._run_order_mutation(
+            order_id_or_sn, current_user, "phân tuyến", _updater, include_live_stock=True, db=db
         )
-
-        logger.info(f"✅ Đã phân tuyến đơn {order.get('order_number')} cho chi nhánh {store_code} bởi {username}.")
-        return await self.get_order_detail(order["id"], current_user)
 
     async def request_reassignment(
         self,
@@ -683,105 +560,82 @@ class HaravanOrderService:
         reason: str,
         note: str,
         current_user: User,
+        db: Optional[AsyncSession] = None,
     ) -> Dict[str, Any]:
-        """
-        Nghiệp vụ: Yêu cầu phân tuyến lại (Follow 100% pmdonhang)
-        - QUAN TRỌNG: Gỡ bỏ assigned_store = None để cửa hàng cũ không còn thấy đơn
-        - Lưu lý do yêu cầu phân tuyến lại
-        - Chuyển trạng thái 'Yêu cầu phân tuyến lại', trả đơn về hàng đợi tổng đài
-        """
-        self._ensure_can_mutate(current_user)
-        order = await self.get_order_detail(order_id_or_sn, current_user)
-        cur_status = self._ensure_mutable_status(order, "yêu cầu phân tuyến lại")
+        """Yêu cầu phân tuyến lại: gỡ assigned_store = None và trả đơn về tổng đài."""
+        async def _updater(order_dict: Dict[str, Any], _session: AsyncSession) -> Dict[str, Any]:
+            old_store = (order_dict.get("internal") or {}).get("assigned_store", "Chưa gán")
+            now_str = datetime.now(timezone.utc).isoformat()
+            username = current_user.username
 
-        old_store = order.get("internal", {}).get("assigned_store", "Chưa gán")
+            internal = copy.deepcopy(order_dict.get("internal") or {})
+            internal.update({
+                "order_processing_status": "Yêu cầu phân tuyến lại",
+                "assigned_store": None,
+                "assignment_reason": None,
+                "assignment_note": None,
+                "assigned_by": None,
+                "assigned_at": None,
+                "reassignment_reason": reason,
+                "reassignment_note": note,
+                "reassignment_requested_by": username,
+                "reassignment_requested_at": now_str,
+                "reassigned_by": username,
+                "reassigned_at": now_str,
+            })
+            history_note = f"Yêu cầu phân tuyến lại từ chi nhánh {old_store} - Lý do: {reason}"
+            if note:
+                history_note += f" - Ghi chú: {note}"
+            history_note += " (Đã gỡ chi nhánh, trả đơn về tổng đài)"
+            history = list(internal.get("history") or [])
+            history.append({
+                "timestamp": now_str,
+                "action": "Yêu cầu phân tuyến lại",
+                "user": username,
+                "details": history_note,
+            })
+            internal["history"] = history
+            logger.info(f"⚠️ Chi nhánh {old_store} đã yêu cầu phân tuyến lại đơn {order_dict.get('order_number')}.")
+            return internal
 
-        now_str = datetime.now(timezone.utc).isoformat()
-        username = current_user.username
-
-        update_fields = {
-            "internal.order_processing_status": "Yêu cầu phân tuyến lại",
-            "internal.assigned_store": None,
-            "internal.assignment_reason": None,
-            "internal.assignment_note": None,
-            "internal.assigned_by": None,
-            "internal.assigned_at": None,
-            "internal.reassignment_reason": reason,
-            "internal.reassignment_note": note,
-            "internal.reassignment_requested_by": username,
-            "internal.reassignment_requested_at": now_str,
-            "internal.reassigned_by": username,
-            "internal.reassigned_at": now_str,
-        }
-
-        history_note = f"Yêu cầu phân tuyến lại từ chi nhánh {old_store} - Lý do: {reason}"
-        if note:
-            history_note += f" - Ghi chú: {note}"
-        history_note += " (Đã gỡ chi nhánh, trả đơn về tổng đài)"
-
-        col = self._get_orders_collection()
-        updated_doc = await self._atomic_find_one_and_update(
-            col,
-            self._build_atomic_filter(order, cur_status=cur_status, check_status=True),
-            {
-                "$set": update_fields,
-                "$push": {
-                    "internal.history": {
-                        "timestamp": now_str,
-                        "action": "Yêu cầu phân tuyến lại",
-                        "user": username,
-                        "details": history_note,
-                    }
-                },
-            },
-            order["id"],
+        return await self._run_order_mutation(
+            order_id_or_sn, current_user, "yêu cầu phân tuyến lại", _updater, include_live_stock=False, db=db
         )
-
-        logger.info(f"⚠️ Chi nhánh {old_store} đã yêu cầu phân tuyến lại đơn {order.get('order_number')}.")
-        if isinstance(updated_doc, dict):
-            return self._serialize_mongo_doc(updated_doc)
-        return await asyncio.to_thread(self.get_order_by_id_or_number_sync, order["id"])
 
     async def pack_order(
         self,
         order_id_or_sn: str,
         current_user: User,
         note: Optional[str] = None,
+        db: Optional[AsyncSession] = None,
     ) -> Dict[str, Any]:
         """Chuyển trạng thái 'Đã đóng gói'."""
-        self._ensure_can_mutate(current_user)
-        order = await self.get_order_detail(order_id_or_sn, current_user)
-        cur_status = self._ensure_mutable_status(order, "đóng gói")
+        async def _updater(order_dict: Dict[str, Any], _session: AsyncSession) -> Dict[str, Any]:
+            now_str = datetime.now(timezone.utc).isoformat()
+            username = current_user.username
+            history_note = "Chi nhánh đã hoàn tất soạn hàng và đóng gói"
+            if note:
+                history_note += f" - Ghi chú: {note}"
 
-        now_str = datetime.now(timezone.utc).isoformat()
-        username = current_user.username
+            internal = copy.deepcopy(order_dict.get("internal") or {})
+            internal.update({
+                "order_processing_status": "Đã đóng gói",
+                "packed_at": now_str,
+                "packed_by": username,
+            })
+            history = list(internal.get("history") or [])
+            history.append({
+                "timestamp": now_str,
+                "action": "Đã đóng gói",
+                "user": username,
+                "details": history_note,
+            })
+            internal["history"] = history
+            return internal
 
-        history_note = "Chi nhánh đã hoàn tất soạn hàng và đóng gói"
-        if note:
-            history_note += f" - Ghi chú: {note}"
-
-        col = self._get_orders_collection()
-        await self._atomic_find_one_and_update(
-            col,
-            self._build_atomic_filter(order, cur_status=cur_status, check_status=True),
-            {
-                "$set": {
-                    "internal.order_processing_status": "Đã đóng gói",
-                    "internal.packed_at": now_str,
-                    "internal.packed_by": username,
-                },
-                "$push": {
-                    "internal.history": {
-                        "timestamp": now_str,
-                        "action": "Đã đóng gói",
-                        "user": username,
-                        "details": history_note,
-                    }
-                },
-            },
-            order["id"],
+        return await self._run_order_mutation(
+            order_id_or_sn, current_user, "đóng gói", _updater, include_live_stock=True, db=db
         )
-        return await self.get_order_detail(order["id"], current_user)
 
     async def ship_order(
         self,
@@ -790,44 +644,38 @@ class HaravanOrderService:
         carrier: str,
         current_user: User,
         note: Optional[str] = None,
+        db: Optional[AsyncSession] = None,
     ) -> Dict[str, Any]:
         """Chuyển trạng thái 'Đã gửi vận đơn' kèm mã vận đơn và đơn vị ship."""
-        self._ensure_can_mutate(current_user)
-        order = await self.get_order_detail(order_id_or_sn, current_user)
-        cur_status = self._ensure_mutable_status(order, "gửi vận đơn cho")
+        async def _updater(order_dict: Dict[str, Any], _session: AsyncSession) -> Dict[str, Any]:
+            now_str = datetime.now(timezone.utc).isoformat()
+            username = current_user.username
+            history_note = f"Đã gửi vận đơn - Đơn vị: {carrier}, Mã vận đơn: {tracking_code}"
+            if note:
+                history_note += f" - Ghi chú: {note}"
 
-        now_str = datetime.now(timezone.utc).isoformat()
-        username = current_user.username
+            internal = copy.deepcopy(order_dict.get("internal") or {})
+            internal.update({
+                "order_processing_status": "Đã gửi vận đơn",
+                "tracking_code": tracking_code,
+                "shipping_carrier": carrier,
+                "carrier": carrier,
+                "shipped_at": now_str,
+                "shipped_by": username,
+            })
+            history = list(internal.get("history") or [])
+            history.append({
+                "timestamp": now_str,
+                "action": "Đã gửi vận đơn",
+                "user": username,
+                "details": history_note,
+            })
+            internal["history"] = history
+            return internal
 
-        history_note = f"Đã gửi vận đơn - Đơn vị: {carrier}, Mã vận đơn: {tracking_code}"
-        if note:
-            history_note += f" - Ghi chú: {note}"
-
-        col = self._get_orders_collection()
-        await self._atomic_find_one_and_update(
-            col,
-            self._build_atomic_filter(order, cur_status=cur_status, check_status=True),
-            {
-                "$set": {
-                    "internal.order_processing_status": "Đã gửi vận đơn",
-                    "internal.tracking_code": tracking_code,
-                    "internal.shipping_carrier": carrier,
-                    "internal.carrier": carrier,
-                    "internal.shipped_at": now_str,
-                    "internal.shipped_by": username,
-                },
-                "$push": {
-                    "internal.history": {
-                        "timestamp": now_str,
-                        "action": "Đã gửi vận đơn",
-                        "user": username,
-                        "details": history_note,
-                    }
-                },
-            },
-            order["id"],
+        return await self._run_order_mutation(
+            order_id_or_sn, current_user, "gửi vận đơn cho", _updater, include_live_stock=True, db=db
         )
-        return await self.get_order_detail(order["id"], current_user)
 
     async def complete_order(
         self,
@@ -838,73 +686,63 @@ class HaravanOrderService:
         tracking_code: str,
         note: str,
         current_user: User,
+        db: Optional[AsyncSession] = None,
     ) -> Dict[str, Any]:
-        """
-        Nghiệp vụ: Hoàn thành đơn hàng (Follow 100% OrderCompletionDialog của pmdonhang)
-        - Lưu completion_info đầy đủ: actual_total, actual_shipping, actual_carrier, tracking_code, note, completed_by
-        - Cập nhật trạng thái 'Hoàn thành'
-        """
-        self._ensure_can_mutate(current_user)
-        order = await self.get_order_detail(order_id_or_sn, current_user)
-        cur_status = self._ensure_mutable_status(order, "hoàn thành")
+        """Hoàn thành đơn hàng với completion_info đầy đủ."""
+        async def _updater(order_dict: Dict[str, Any], _session: AsyncSession) -> Dict[str, Any]:
+            now_str = datetime.now(timezone.utc).isoformat()
+            username = current_user.username
+            num_total = _CompatFloat(actual_total)
+            num_shipping = _CompatFloat(actual_shipping)
+            cur_internal = order_dict.get("internal") or {}
+            effective_carrier = actual_carrier or cur_internal.get("shipping_carrier") or "Nam An Market"
+            effective_tracking = tracking_code or cur_internal.get("tracking_code") or ""
 
-        now_str = datetime.now(timezone.utc).isoformat()
-        username = current_user.username
-        num_total = _CompatFloat(actual_total)
-        num_shipping = _CompatFloat(actual_shipping)
-        effective_carrier = actual_carrier or order.get("internal", {}).get("shipping_carrier") or "Nam An Market"
-        effective_tracking = tracking_code or order.get("internal", {}).get("tracking_code") or ""
+            completion_info = {
+                "actual_total": num_total,
+                "actual_shipping": num_shipping,
+                "actual_carrier": effective_carrier,
+                "tracking_code": effective_tracking,
+                "note": note,
+                "completed_by": username,
+                "completed_at": now_str,
+            }
+            history_note = (
+                f"Hoàn thành đơn hàng - Tổng tiền thực tế: {float(actual_total):,.0f} VNĐ, "
+                f"Phí ship: {float(actual_shipping):,.0f} VNĐ, Đơn vị: {effective_carrier}"
+            )
+            if effective_tracking:
+                history_note += f", Vận đơn: {effective_tracking}"
+            if note:
+                history_note += f" - Ghi chú: {note}"
 
-        completion_info = {
-            "actual_total": num_total,
-            "actual_shipping": num_shipping,
-            "actual_carrier": effective_carrier,
-            "tracking_code": effective_tracking,
-            "note": note,
-            "completed_by": username,
-            "completed_at": now_str,
-        }
+            internal = copy.deepcopy(cur_internal)
+            internal.update({
+                "order_processing_status": "Hoàn thành",
+                "completion_info": completion_info,
+                "actual_total": float(actual_total),
+                "actual_shipping": float(actual_shipping),
+                "actual_carrier": effective_carrier,
+                "actual_tracking_code": effective_tracking,
+                "carrier": effective_carrier,
+                "completed_at": now_str,
+                "completed_by": username,
+                "completion_note": note,
+            })
+            history = list(internal.get("history") or [])
+            history.append({
+                "timestamp": now_str,
+                "action": "Hoàn thành đơn hàng",
+                "user": username,
+                "details": history_note,
+            })
+            internal["history"] = history
+            logger.info(f"🎉 Hoàn thành đơn {order_dict.get('order_number')} thành công bởi {username}.")
+            return internal
 
-        history_note = (
-            f"Hoàn thành đơn hàng - Tổng tiền thực tế: {float(actual_total):,.0f} VNĐ, "
-            f"Phí ship: {float(actual_shipping):,.0f} VNĐ, Đơn vị: {effective_carrier}"
+        return await self._run_order_mutation(
+            order_id_or_sn, current_user, "hoàn thành", _updater, include_live_stock=True, db=db
         )
-        if effective_tracking:
-            history_note += f", Vận đơn: {effective_tracking}"
-        if note:
-            history_note += f" - Ghi chú: {note}"
-
-        col = self._get_orders_collection()
-        await self._atomic_find_one_and_update(
-            col,
-            self._build_atomic_filter(order, cur_status=cur_status, check_status=True),
-            {
-                "$set": {
-                    "internal.order_processing_status": "Hoàn thành",
-                    "internal.completion_info": completion_info,
-                    "internal.actual_total": float(actual_total),
-                    "internal.actual_shipping": float(actual_shipping),
-                    "internal.actual_carrier": effective_carrier,
-                    "internal.actual_tracking_code": effective_tracking,
-                    "internal.carrier": effective_carrier,
-                    "internal.completed_at": now_str,
-                    "internal.completed_by": username,
-                    "internal.completion_note": note,
-                },
-                "$push": {
-                    "internal.history": {
-                        "timestamp": now_str,
-                        "action": "Hoàn thành đơn hàng",
-                        "user": username,
-                        "details": history_note,
-                    }
-                },
-            },
-            order["id"],
-        )
-
-        logger.info(f"🎉 Hoàn thành đơn {order.get('order_number')} thành công bởi {username}.")
-        return await self.get_order_detail(order["id"], current_user)
 
     async def cancel_order(
         self,
@@ -912,97 +750,77 @@ class HaravanOrderService:
         reason: str,
         note: str,
         current_user: User,
+        db: Optional[AsyncSession] = None,
     ) -> Dict[str, Any]:
-        """
-        Nghiệp vụ: Hủy đơn hàng (Follow 100% OrderCancelDialog của pmdonhang)
-        - Lưu cancel_info: reason, note, cancelled_at, cancelled_by
-        - Cập nhật trạng thái 'Đã hủy'
-        """
+        """Hủy đơn hàng kèm lý do và nội dung chi tiết tối thiểu 5 ký tự."""
         self._ensure_can_mutate(current_user)
         clean_note = (note or "").strip()
         if len(clean_note) < 5:
             raise BadRequestError("Vui lòng nhập nội dung chi tiết lý do hủy đơn (tối thiểu 5 ký tự).")
 
-        order = await self.get_order_detail(order_id_or_sn, current_user)
-        cur_status = self._ensure_mutable_status(order, "hủy")
+        async def _updater(order_dict: Dict[str, Any], _session: AsyncSession) -> Dict[str, Any]:
+            now_str = datetime.now(timezone.utc).isoformat()
+            username = current_user.username
+            cancel_info = {
+                "reason": reason,
+                "note": clean_note,
+                "cancelled_by": username,
+                "cancelled_at": now_str,
+            }
+            history_note = f"Hủy đơn hàng - Lý do: {reason} - Ghi chú: {clean_note}"
 
-        now_str = datetime.now(timezone.utc).isoformat()
-        username = current_user.username
+            internal = copy.deepcopy(order_dict.get("internal") or {})
+            internal.update({
+                "order_processing_status": "Đã hủy",
+                "cancel_info": cancel_info,
+                "cancel_reason": reason,
+                "cancel_note": clean_note,
+                "cancelled_by": username,
+                "cancelled_at": now_str,
+            })
+            history = list(internal.get("history") or [])
+            history.append({
+                "timestamp": now_str,
+                "action": "Hủy đơn hàng",
+                "user": username,
+                "details": history_note,
+            })
+            internal["history"] = history
+            logger.info(f"❌ Đã hủy đơn {order_dict.get('order_number')} - Lý do: {reason}.")
+            return internal
 
-        cancel_info = {
-            "reason": reason,
-            "note": clean_note,
-            "cancelled_by": username,
-            "cancelled_at": now_str,
-        }
-
-        history_note = f"Hủy đơn hàng - Lý do: {reason} - Ghi chú: {clean_note}"
-
-        col = self._get_orders_collection()
-        await self._atomic_find_one_and_update(
-            col,
-            self._build_atomic_filter(order, cur_status=cur_status, check_status=True),
-            {
-                "$set": {
-                    "internal.order_processing_status": "Đã hủy",
-                    "internal.cancel_info": cancel_info,
-                    "internal.cancel_reason": reason,
-                    "internal.cancel_note": clean_note,
-                    "internal.cancelled_by": username,
-                    "internal.cancelled_at": now_str,
-                },
-                "$push": {
-                    "internal.history": {
-                        "timestamp": now_str,
-                        "action": "Hủy đơn hàng",
-                        "user": username,
-                        "details": history_note,
-                    }
-                },
-            },
-            order["id"],
+        return await self._run_order_mutation(
+            order_id_or_sn, current_user, "hủy", _updater, include_live_stock=True, db=db
         )
-
-        logger.info(f"❌ Đã hủy đơn {order.get('order_number')} - Lý do: {reason}.")
-        return await self.get_order_detail(order["id"], current_user)
 
     async def update_admin_note(
         self,
         order_id_or_sn: str,
         note: str,
         current_user: User,
+        db: Optional[AsyncSession] = None,
     ) -> Dict[str, Any]:
-        """
-        Nghiệp vụ: Cập nhật ghi chú nội bộ (admin) cho đơn hàng Haravan (Follow 100% pmdonhang)
-        - Lưu internal.admin_notes
-        - Thêm lịch sử 'Chỉnh sửa ghi chú admin'
-        """
-        self._ensure_can_mutate(current_user)
-        order = await self.get_order_detail(order_id_or_sn, current_user)
-        now_str = datetime.now(timezone.utc).isoformat()
-        username = current_user.username
+        """Cập nhật ghi chú nội bộ (admin_notes)."""
+        async def _updater(order_dict: Dict[str, Any], _session: AsyncSession) -> Dict[str, Any]:
+            now_str = datetime.now(timezone.utc).isoformat()
+            username = current_user.username
 
-        col = self._get_orders_collection()
-        await self._atomic_find_one_and_update(
-            col,
-            self._build_atomic_filter(order, check_status=False),
-            {
-                "$set": {
-                    "internal.admin_notes": note,
-                },
-                "$push": {
-                    "internal.history": {
-                        "timestamp": now_str,
-                        "action": "Chỉnh sửa ghi chú admin",
-                        "user": username,
-                        "details": f"Cập nhật ghi chú nội bộ: {note}",
-                    }
-                },
-            },
-            order["id"],
+            internal = copy.deepcopy(order_dict.get("internal") or {})
+            internal["admin_notes"] = note
+            history = list(internal.get("history") or [])
+            history.append({
+                "timestamp": now_str,
+                "action": "Chỉnh sửa ghi chú admin",
+                "user": username,
+                "details": f"Cập nhật ghi chú nội bộ: {note}",
+            })
+            internal["history"] = history
+            logger.info(f"📝 Đã cập nhật ghi chú admin cho đơn {order_dict.get('order_number')} bởi {username}.")
+            return internal
+
+        return await self._run_order_mutation(
+            order_id_or_sn, current_user, None, _updater, include_live_stock=True, db=db
         )
-        logger.info(f"📝 Đã cập nhật ghi chú admin cho đơn {order.get('order_number')} bởi {username}.")
-        return await self.get_order_detail(order["id"], current_user)
 
     async def attach_order_file(
         self,
@@ -1011,95 +829,76 @@ class HaravanOrderService:
         file_url: str,
         file_name: str,
         current_user: User,
+        db: Optional[AsyncSession] = None,
     ) -> Dict[str, Any]:
-        """
-        Nghiệp vụ: Đính kèm tệp đơn hàng hoặc vận đơn (Follow 100% pmdonhang)
-        - file_type: 'order' (File đơn hàng / PDF hóa đơn) hoặc 'tracking' (File vận đơn / phiếu gửi)
-        - Lưu trường internal tương ứng:
-            internal.order_file, internal.order_file_name, internal.order_file_uploaded_by, internal.order_file_uploaded_at
-            internal.tracking_file, internal.tracking_file_name, internal.tracking_file_uploaded_by, internal.tracking_file_uploaded_at
-        - Thêm lịch sử 'Upload file đơn hàng' hoặc 'Upload file vận đơn'
-        """
+        """Đính kèm tệp đơn hàng ('order') hoặc vận đơn ('tracking')."""
         self._ensure_can_mutate(current_user)
         if file_type not in ["order", "tracking"]:
             raise BadRequestError(f"Loại tệp '{file_type}' không hợp lệ. Chỉ chấp nhận 'order' hoặc 'tracking'.")
 
-        order = await self.get_order_detail(order_id_or_sn, current_user)
-        now_str = datetime.now(timezone.utc).isoformat()
-        username = current_user.username
-        prefix = f"{file_type}_file"
-        file_label = "đơn hàng" if file_type == "order" else "vận đơn"
+        async def _updater(order_dict: Dict[str, Any], _session: AsyncSession) -> Dict[str, Any]:
+            now_str = datetime.now(timezone.utc).isoformat()
+            username = current_user.username
+            prefix = f"{file_type}_file"
+            file_label = "đơn hàng" if file_type == "order" else "vận đơn"
 
-        update_fields = {
-            f"internal.{prefix}": file_url,
-            f"internal.{prefix}_name": file_name,
-            f"internal.{prefix}_uploaded_by": username,
-            f"internal.{prefix}_uploaded_at": now_str,
-        }
+            internal = copy.deepcopy(order_dict.get("internal") or {})
+            internal.update({
+                prefix: file_url,
+                f"{prefix}_name": file_name,
+                f"{prefix}_uploaded_by": username,
+                f"{prefix}_uploaded_at": now_str,
+            })
+            history = list(internal.get("history") or [])
+            history.append({
+                "timestamp": now_str,
+                "action": f"Upload file {file_label}",
+                "user": username,
+                "details": f"File: {file_name} - URL: {file_url}",
+            })
+            internal["history"] = history
+            logger.info(f"📎 Đã đính kèm file {file_label} '{file_name}' cho đơn {order_dict.get('order_number')} bởi {username}.")
+            return internal
 
-        col = self._get_orders_collection()
-        await self._atomic_find_one_and_update(
-            col,
-            self._build_atomic_filter(order, check_status=False),
-            {
-                "$set": update_fields,
-                "$push": {
-                    "internal.history": {
-                        "timestamp": now_str,
-                        "action": f"Upload file {file_label}",
-                        "user": username,
-                        "details": f"File: {file_name} - URL: {file_url}",
-                    }
-                },
-            },
-            order["id"],
+        return await self._run_order_mutation(
+            order_id_or_sn, current_user, None, _updater, include_live_stock=True, db=db
         )
-        logger.info(f"📎 Đã đính kèm file {file_label} '{file_name}' cho đơn {order.get('order_number')} bởi {username}.")
-        return await self.get_order_detail(order["id"], current_user)
 
     async def remove_order_file(
         self,
         order_id_or_sn: str,
         file_type: str,
         current_user: User,
+        db: Optional[AsyncSession] = None,
     ) -> Dict[str, Any]:
-        """
-        Nghiệp vụ: Gỡ bỏ tệp đính kèm đơn hàng hoặc vận đơn
-        """
+        """Gỡ bỏ tệp đính kèm đơn hàng hoặc vận đơn."""
         self._ensure_can_mutate(current_user)
         if file_type not in ["order", "tracking"]:
             raise BadRequestError(f"Loại tệp '{file_type}' không hợp lệ. Chỉ chấp nhận 'order' hoặc 'tracking'.")
 
-        order = await self.get_order_detail(order_id_or_sn, current_user)
-        now_str = datetime.now(timezone.utc).isoformat()
-        username = current_user.username
-        prefix = f"{file_type}_file"
-        file_label = "đơn hàng" if file_type == "order" else "vận đơn"
+        async def _updater(order_dict: Dict[str, Any], _session: AsyncSession) -> Dict[str, Any]:
+            now_str = datetime.now(timezone.utc).isoformat()
+            username = current_user.username
+            prefix = f"{file_type}_file"
+            file_label = "đơn hàng" if file_type == "order" else "vận đơn"
 
-        col = self._get_orders_collection()
-        await self._atomic_find_one_and_update(
-            col,
-            self._build_atomic_filter(order, check_status=False),
-            {
-                "$unset": {
-                    f"internal.{prefix}": "",
-                    f"internal.{prefix}_name": "",
-                    f"internal.{prefix}_uploaded_by": "",
-                    f"internal.{prefix}_uploaded_at": "",
-                },
-                "$push": {
-                    "internal.history": {
-                        "timestamp": now_str,
-                        "action": f"Xóa file {file_label}",
-                        "user": username,
-                        "details": f"Đã gỡ bỏ file {file_label}",
-                    }
-                },
-            },
-            order["id"],
+            internal = copy.deepcopy(order_dict.get("internal") or {})
+            for key in (prefix, f"{prefix}_name", f"{prefix}_uploaded_by", f"{prefix}_uploaded_at"):
+                internal.pop(key, None)
+            history = list(internal.get("history") or [])
+            history.append({
+                "timestamp": now_str,
+                "action": f"Xóa file {file_label}",
+                "user": username,
+                "details": f"Đã gỡ bỏ file {file_label}",
+            })
+            internal["history"] = history
+            logger.info(f"🗑️ Đã gỡ bỏ file {file_label} cho đơn {order_dict.get('order_number')} bởi {username}.")
+            return internal
+
+        return await self._run_order_mutation(
+            order_id_or_sn, current_user, None, _updater, include_live_stock=True, db=db
         )
-        logger.info(f"🗑️ Đã gỡ bỏ file {file_label} cho đơn {order.get('order_number')} bởi {username}.")
-        return await self.get_order_detail(order["id"], current_user)
 
 
 # Singleton instance

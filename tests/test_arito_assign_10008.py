@@ -43,7 +43,7 @@ def test_haravan_assign_modal_includes_10008_column_and_stock_cell():
 
 @pytest.mark.asyncio
 async def test_arito_recommend_best_store_supports_10008_and_prefers_retail_on_tie():
-    service = AritoInventoryService(mongo_uri="mongodb://localhost:27017")
+    service = AritoInventoryService()
     items = [{"sku": "SKU-1", "quantity": 2}, {"sku": "SKU-2", "quantity": 1}]
 
     # Case 1: Tie between 10001 and 10008 -> 10001 retail store wins tie, 10008 still ranked
@@ -103,3 +103,53 @@ async def test_arito_recommend_best_store_supports_10008_and_prefers_retail_on_t
     assert res_ecom["recommended_store"] == "10008"
     assert res_ecom["fulfilled_items_count"] == 2
     assert res_ecom["missing_items"] == []
+
+
+@pytest.mark.asyncio
+async def test_arito_recommend_best_store_10008_from_postgresql_store_inventories():
+    from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
+    from app.core.database import Base
+    from app.models.inventory import StoreInventory
+    from app.models.product import Product
+    from app.models.store import Store
+
+    engine = create_async_engine("sqlite+aiosqlite:///:memory:", echo=False)
+    async with engine.begin() as conn:
+        await conn.run_sync(Base.metadata.create_all)
+    session_local = async_sessionmaker(engine, class_=AsyncSession, expire_on_commit=False)
+
+    try:
+        async with session_local() as db:
+            st1 = Store(id="st-10001", code="10001", name="21TD", is_active=True)
+            st8 = Store(id="st-10008", code="10008", name="Kho Ecom", is_active=True)
+            prod = Product(id="p-1", sku="SKU-ECOM", name="Online SKU", base_price=50000.0, is_active=True)
+            db.add_all([st1, st8, prod])
+            await db.flush()
+            db.add_all([
+                StoreInventory(
+                    store_id=st1.id,
+                    product_id=prod.id,
+                    sku="SKU-ECOM",
+                    total_stock=0.0,
+                    reserved_stock=0.0,
+                    available_stock=0.0,
+                    safety_stock=2.0,
+                ),
+                StoreInventory(
+                    store_id=st8.id,
+                    product_id=prod.id,
+                    sku="SKU-ECOM",
+                    total_stock=12.0,
+                    reserved_stock=0.0,
+                    available_stock=10.0,
+                    safety_stock=2.0,
+                ),
+            ])
+            await db.commit()
+
+            svc = AritoInventoryService(session_factory=session_local)
+            rec = await svc.recommend_best_store_for_order([{"sku": "SKU-ECOM", "quantity": 3}], db=db)
+            assert rec["recommended_store"] == "10008"
+            assert rec["stock_details"]["SKU-ECOM"]["branches"]["10008"]["stock"] == 12.0
+    finally:
+        await engine.dispose()

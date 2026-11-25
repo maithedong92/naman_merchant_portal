@@ -649,22 +649,40 @@ def test_haravan_inventory_check_rbac_and_safe_content_disposition(client):
 
 
 @pytest.mark.asyncio
-async def test_haravan_order_service_atomic_conflict_and_completed_guard():
-    svc = HaravanOrderService(mongo_uri="mongodb://localhost:27017")
-    admin = _make_user(is_superuser=True)
+async def test_haravan_order_service_completed_and_cancelled_guards():
+    from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
+    from app.core.database import Base
+    from app.models.haravan_order import HaravanOrder
 
-    # Completed order cannot be completed twice
-    svc.get_order_detail = AsyncMock(return_value={"id": "1", "internal": {"order_processing_status": "Hoàn thành"}})
-    with pytest.raises(BadRequestError):
-        await svc.complete_order("1", 100.0, 0.0, "Grab", "", "", admin)
+    engine = create_async_engine("sqlite+aiosqlite:///:memory:", echo=False)
+    async with engine.begin() as conn:
+        await conn.run_sync(Base.metadata.create_all)
+    session_local = async_sessionmaker(engine, class_=AsyncSession, expire_on_commit=False)
 
-    # Race condition where find_one_and_update returns None raises ConflictError (409)
-    mock_col = MagicMock()
-    mock_col.find_one_and_update.return_value = None
-    svc._get_orders_collection = MagicMock(return_value=mock_col)
-    svc.get_order_detail = AsyncMock(return_value={"id": "1", "order_number": "#1", "internal": {"order_processing_status": "Đã phân tuyến", "assigned_store": "10001"}})
-    with pytest.raises(ConflictError):
-        await svc.pack_order("1", admin)
+    try:
+        async with session_local() as db:
+            db.add(
+                HaravanOrder(
+                    id="1",
+                    order_number="#1",
+                    order_processing_status="Hoàn thành",
+                    assigned_store="10001",
+                    payload={"id": "1", "order_number": "#1"},
+                    internal={"order_processing_status": "Hoàn thành", "assigned_store": "10001"},
+                )
+            )
+            await db.commit()
+
+        svc = HaravanOrderService(session_factory=session_local)
+        admin = _make_user(is_superuser=True)
+
+        # Completed order cannot be completed twice or packed
+        with pytest.raises(BadRequestError):
+            await svc.complete_order("1", 100.0, 0.0, "Grab", "", "", admin)
+        with pytest.raises(BadRequestError):
+            await svc.pack_order("1", admin)
+    finally:
+        await engine.dispose()
 
 
 # ==============================================================================

@@ -43,7 +43,7 @@ def hash_password(password: str) -> str:
 
 def verify_password(plain_password: str, hashed_password: str) -> bool:
     """
-    Verify a plaintext password against a stored hash from naman_internal_app.user or PostgreSQL.
+    Verify a plaintext password against a stored PostgreSQL password hash.
     Supports bcrypt ($2a$/$2b$/$2y$), legacy 32-char hex MD5, and 64-char hex SHA-256.
     """
     if not plain_password or not hashed_password:

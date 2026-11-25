@@ -1,13 +1,10 @@
-import asyncio
 import json
 import logging
-import re
 import secrets
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional, Tuple
 
-from pymongo import MongoClient
-from sqlalchemy import delete, desc, func, or_, select
+from sqlalchemy import desc, func, or_, select
 from sqlalchemy.orm import selectinload
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -37,196 +34,11 @@ settings = get_settings()
 
 
 class AuthService:
-    """Service handling User Authentication (MongoDB naman_internal_app.user + PG shadow), Token Lifecycle, RBAC, and Security Auditing."""
-
-    def __init__(self):
-        self._mongo_client: Optional[MongoClient] = None
+    """Service handling pure PostgreSQL User Authentication, Token Lifecycle, RBAC, and Security Auditing."""
 
     def close(self) -> None:
-        """Close the MongoDB client connection pool on shutdown."""
-        if self._mongo_client is not None:
-            try:
-                self._mongo_client.close()
-            except Exception:
-                pass
-            self._mongo_client = None
-
-    def _get_mongo_user_collection(self):
-        """Return MongoDB collection handle for naman_internal_app.user."""
-        if self._mongo_client is None:
-            self._mongo_client = MongoClient(
-                settings.AUTH_MONGO_URI,
-                serverSelectionTimeoutMS=5000,
-                connectTimeoutMS=5000,
-                socketTimeoutMS=8000,
-            )
-        return self._mongo_client[settings.AUTH_MONGO_DB][settings.AUTH_MONGO_COLLECTION]
-
-    def _find_mongo_user_sync(self, identifier: str) -> Optional[Dict[str, Any]]:
-        """
-        Look up user in MongoDB naman_internal_app.user strictly by username or user_id (never email).
-        Prefers active documents if multiple records match.
-        """
-        ident = identifier.strip()
-        if not ident:
-            return None
-        col = self._get_mongo_user_collection()
-        escaped = re.escape(ident)
-        ci_exact = {"$regex": f"^{escaped}$", "$options": "i"}
-        docs = list(
-            col.find(
-                {
-                    "$or": [
-                        {"username": ci_exact},
-                        {"user_id": ident},
-                    ]
-                }
-            ).limit(10)
-        )
-        if not docs:
-            return None
-        # Prefer active records over inactive/resigned duplicates
-        docs.sort(
-            key=lambda d: (
-                0 if str(d.get("status") or "").strip().lower() == "active" else 1,
-                0 if not d.get("MarkForDelete") else 1,
-            )
-        )
-        return docs[0]
-
-    def _list_active_mongo_users_sync(self) -> List[Dict[str, Any]]:
-        """Fetch all active, non-deleted user documents from MongoDB naman_internal_app.user."""
-        col = self._get_mongo_user_collection()
-        return list(
-            col.find(
-                {
-                    "status": {"$regex": "^active$", "$options": "i"},
-                    "MarkForDelete": {"$ne": True},
-                }
-            )
-        )
-
-    def _update_mongo_password_sync(self, mongo_id: Any, new_hashed_password: str) -> None:
-        """Update password hash in MongoDB naman_internal_app.user."""
-        col = self._get_mongo_user_collection()
-        col.update_one({"_id": mongo_id}, {"$set": {"password": new_hashed_password}})
-
-    @staticmethod
-    def _extract_mongo_fields(doc: Dict[str, Any], store_code_to_id: Dict[str, str]) -> Dict[str, Any]:
-        """Map a MongoDB naman_internal_app.user document to NAM-UMP User attributes."""
-        raw_username = str(doc.get("username") or doc.get("user_id") or "").strip()[:50]
-        user_id_code = str(doc.get("user_id") or str(doc.get("_id") or "")[-6:]).strip()
-        eci = doc.get("ECI") if isinstance(doc.get("ECI"), dict) else {}
-
-        full_name = str(
-            doc.get("FullName")
-            or doc.get("fullname")
-            or doc.get("name")
-            or raw_username
-        ).strip()[:100]
-
-        phone_raw = str(
-            doc.get("phone")
-            or doc.get("phone_number")
-            or eci.get("MobilePhone")
-            or ""
-        ).strip()
-        phone_number = phone_raw[:20] if phone_raw else None
-
-        raw_email = str(doc.get("email") or eci.get("Email") or "").strip().lower()
-        safe_slug = re.sub(r"[^a-z0-9._-]", "", raw_username.lower()) or f"user{user_id_code}"
-        if not raw_email or "@" not in raw_email:
-            raw_email = f"{safe_slug}@namanmarket.com.vn"
-
-        status_str = str(doc.get("status") or "active").strip().lower()
-        is_active = (status_str == "active") and not bool(doc.get("MarkForDelete"))
-
-        dept_str = str(doc.get("dept") or doc.get("DeptName") or "").strip()
-        # Phần phân quyền & chi nhánh trên NAM-UMP do IT cấu hình thủ công;
-        # không tự mapping quyền/chi nhánh từ HR MongoDB để tránh cấp quá quyền.
-        store_id = None
-        role = UserRole.READ_ONLY.value
-        is_superuser = False
-
-        stored_pw = str(doc.get("password") or "").strip()
-        if not stored_pw:
-            stored_pw = "!DISABLED!"
-
-        return {
-            "username": raw_username,
-            "user_id_code": user_id_code,
-            "safe_slug": safe_slug,
-            "email": raw_email[:100],
-            "full_name": full_name or raw_username,
-            "phone_number": phone_number,
-            "role": role,
-            "store_id": store_id,
-            "is_active": is_active,
-            "is_superuser": is_superuser,
-            "hashed_password": stored_pw[:255],
-        }
-
-    async def _upsert_pg_shadow_user(
-        self,
-        db: AsyncSession,
-        mongo_doc: Dict[str, Any],
-        store_code_to_id: Optional[Dict[str, str]] = None,
-    ) -> User:
-        """Synchronize a MongoDB user document into PostgreSQL users shadow table."""
-        if store_code_to_id is None:
-            stores_res = await db.execute(select(Store))
-            store_code_to_id = {s.code: s.id for s in stores_res.scalars().all()}
-
-        mapped = self._extract_mongo_fields(mongo_doc, store_code_to_id)
-        stmt = (
-            select(User)
-            .where(func.lower(User.username) == mapped["username"].lower())
-            .options(selectinload(User.store))
-            .with_for_update()
-        )
-        user = (await db.execute(stmt)).scalar_one_or_none()
-
-        # Resolve unique email safely
-        candidate_email = mapped["email"]
-        email_conflict_stmt = select(User.id).where(func.lower(User.email) == candidate_email.lower())
-        if user:
-            email_conflict_stmt = email_conflict_stmt.where(User.id != user.id)
-        if (await db.execute(email_conflict_stmt)).scalar_one_or_none():
-            candidate_email = f"{mapped['safe_slug']}.{mapped['user_id_code']}@namanmarket.com.vn"[:100]
-
-        if user:
-            # IT assigns RBAC role / branch manually in NAM-UMP; HR sync only refreshes profile & status.
-            user.username = mapped["username"]
-            user.email = candidate_email
-            user.hashed_password = mapped["hashed_password"]
-            user.full_name = mapped["full_name"]
-            user.phone_number = mapped["phone_number"]
-            if getattr(user, "portal_disabled", False):
-                user.is_active = False
-            else:
-                user.is_active = mapped["is_active"]
-        else:
-            user = User(
-                username=mapped["username"],
-                email=candidate_email,
-                hashed_password=mapped["hashed_password"],
-                full_name=mapped["full_name"],
-                phone_number=mapped["phone_number"],
-                role=mapped["role"],
-                store_id=mapped["store_id"],
-                is_active=mapped["is_active"],
-                is_superuser=mapped["is_superuser"],
-            )
-            db.add(user)
-
-        await db.flush()
-        # Reload store relationship cleanly
-        reloaded = (
-            await db.execute(
-                select(User).where(User.id == user.id).options(selectinload(User.store))
-            )
-        ).scalar_one()
-        return reloaded
+        """No-op kept for clean application shutdown compatibility."""
+        return None
 
     async def _revoke_all_refresh_tokens(
         self,
@@ -277,57 +89,35 @@ class AuthService:
         user_agent: Optional[str] = None,
     ) -> Tuple[User, TokenResponse]:
         """
-        Authenticate user credentials directly against MongoDB (103.175.248.250:27011 / naman_internal_app.user)
-        with brute-force lockout protection and automatic shadow sync into PostgreSQL.
-        Issues JWT access token and rotating refresh token upon success.
+        Authenticate user credentials strictly by username in PostgreSQL `users` table
+        with brute-force lockout protection, legacy hash auto-upgrade, and rotating refresh tokens.
         """
         now = datetime.now(timezone.utc)
         ident = username_or_email.strip()
 
-        mongo_doc: Optional[Dict[str, Any]] = None
-        if settings.AUTH_MONGO_ENABLED:
-            try:
-                mongo_doc = await asyncio.to_thread(self._find_mongo_user_sync, ident)
-            except Exception as mongo_ex:
-                logger.error(f"Lỗi kết nối MongoDB naman_internal_app.user khi đăng nhập '{ident}': {mongo_ex}")
-                raise UnauthorizedError("Không thể kết nối máy chủ xác thực nội bộ Nam An (MongoDB). Vui lòng thử lại sau.")
+        stmt = (
+            select(User)
+            .where(func.lower(User.username) == ident.lower())
+            .options(selectinload(User.store))
+            .with_for_update()
+        )
+        user = (await db.execute(stmt)).scalar_one_or_none()
 
-            if not mongo_doc:
-                verify_password("fake_password_dummy", "$2b$12$e8YQ3d1hB5u7.wF36wGjveU78cT0fK5G3uB7G1YvD.Zq2hI4uX3Xy")
-                await self.log_security_event(
-                    db=db,
-                    event_type="LOGIN_FAILED",
-                    username=ident,
-                    ip_address=ip_address,
-                    user_agent=user_agent,
-                    details={"reason": "MONGO_USER_NOT_FOUND"},
-                )
-                await db.commit()
-                raise UnauthorizedError("Tên đăng nhập hoặc mật khẩu không chính xác.")
-
-            user = await self._upsert_pg_shadow_user(db, mongo_doc)
-        else:
-            stmt = (
-                select(User)
-                .where(func.lower(User.username) == ident.lower())
-                .options(selectinload(User.store))
-                .with_for_update()
+        if not user:
+            verify_password(
+                "fake_password_dummy",
+                "$2b$12$e8YQ3d1hB5u7.wF36wGjveU78cT0fK5G3uB7G1YvD.Zq2hI4uX3Xy",
             )
-            result = await db.execute(stmt)
-            user = result.scalar_one_or_none()
-
-            if not user:
-                verify_password("fake_password_dummy", "$2b$12$e8YQ3d1hB5u7.wF36wGjveU78cT0fK5G3uB7G1YvD.Zq2hI4uX3Xy")
-                await self.log_security_event(
-                    db=db,
-                    event_type="LOGIN_FAILED",
-                    username=ident,
-                    ip_address=ip_address,
-                    user_agent=user_agent,
-                    details={"reason": "USER_NOT_FOUND"},
-                )
-                await db.commit()
-                raise UnauthorizedError("Tên đăng nhập hoặc mật khẩu không chính xác.")
+            await self.log_security_event(
+                db=db,
+                event_type="LOGIN_FAILED",
+                username=ident,
+                ip_address=ip_address,
+                user_agent=user_agent,
+                details={"reason": "USER_NOT_FOUND"},
+            )
+            await db.commit()
+            raise UnauthorizedError("Tên đăng nhập hoặc mật khẩu không chính xác.")
 
         # Check account lockout
         if user.locked_until and user.locked_until > now:
@@ -346,7 +136,7 @@ class AuthService:
                 f"Tài khoản đang bị tạm khóa do nhập sai mật khẩu quá nhiều lần. Vui lòng thử lại sau {remaining_mins} phút."
             )
 
-        # Check if user is active (synced from MongoDB status == 'active' and not portal_disabled)
+        # Check active status and portal_disabled
         if not user.is_active or getattr(user, "portal_disabled", False):
             await self.log_security_event(
                 db=db,
@@ -360,10 +150,9 @@ class AuthService:
             await db.commit()
             if getattr(user, "portal_disabled", False):
                 raise UnauthorizedError("Tài khoản đã bị vô hiệu hóa trên cổng Portal.")
-            raise UnauthorizedError("Tài khoản nhân sự đã ngừng kích hoạt trên hệ thống nội bộ Nam An.")
+            raise UnauthorizedError("Tài khoản nhân sự đã ngừng kích hoạt trên hệ thống Nam An Portal.")
 
-        # Verify password directly against MongoDB hash (or PG hash if Mongo auth disabled)
-        target_hash = str(mongo_doc.get("password") or "") if mongo_doc is not None else user.hashed_password
+        target_hash = str(user.hashed_password or "")
         if not verify_password(password, target_hash):
             user.failed_login_attempts += 1
             is_locked = False
@@ -404,12 +193,8 @@ class AuthService:
         user.failed_login_attempts = 0
         user.locked_until = None
         user.last_login_at = now
-        # Upgrade legacy unsalted MD5/SHA-256 hash in MongoDB/PostgreSQL to bcrypt on successful login
-        if target_hash and not str(target_hash).strip().startswith("$2"):
-            upgraded_hash = hash_password(password)
-            if mongo_doc is not None and mongo_doc.get("_id") is not None:
-                await asyncio.to_thread(self._update_mongo_password_sync, mongo_doc["_id"], upgraded_hash)
-            user.hashed_password = upgraded_hash
+        if target_hash and not target_hash.strip().startswith("$2"):
+            user.hashed_password = hash_password(password)
 
         # Generate access and refresh tokens
         token_payload = {
@@ -424,7 +209,6 @@ class AuthService:
         access_token, access_exp = create_access_token(token_payload)
         refresh_raw, refresh_hash, refresh_exp = create_refresh_token({"sub": user.id})
 
-        # Save refresh token record
         refresh_token_record = RefreshToken(
             user_id=user.id,
             token_hash=refresh_hash,
@@ -454,7 +238,6 @@ class AuthService:
             expires_in=expires_in,
             user=UserResponse.model_validate(user),
         )
-
         return user, token_response
 
     async def refresh_access_token(
@@ -465,12 +248,11 @@ class AuthService:
         user_agent: Optional[str] = None,
     ) -> TokenResponse:
         """
-        Validate and rotate refresh token.
+        Validate and rotate refresh token against PostgreSQL users.
         Revokes old refresh token and issues a new access/refresh pair.
         """
         now = datetime.now(timezone.utc)
 
-        # 1. Decode JWT
         payload = decode_token(refresh_token_str)
         if payload.get("type") != "refresh":
             raise UnauthorizedError("Token cung cấp không phải là Refresh Token hợp lệ.")
@@ -479,11 +261,9 @@ class AuthService:
         if not user_id:
             raise UnauthorizedError("Payload token không chứa mã người dùng.")
 
-        # 2. Check token in database (lock row to prevent concurrent refresh races)
         hashed = hash_token(refresh_token_str)
         stmt = select(RefreshToken).where(RefreshToken.token_hash == hashed).with_for_update()
-        result = await db.execute(stmt)
-        token_record = result.scalar_one_or_none()
+        token_record = (await db.execute(stmt)).scalar_one_or_none()
 
         if not token_record:
             await self.log_security_event(
@@ -498,11 +278,11 @@ class AuthService:
             raise UnauthorizedError("Refresh token không tồn tại hoặc đã bị hủy bỏ.")
 
         if token_record.revoked_at is not None:
-            # Token reuse detection! Possible security breach: revoke all tokens for this user
             await self._revoke_all_refresh_tokens(db, user_id, now)
 
-            user_stmt = select(User).where(User.id == user_id).with_for_update()
-            user_obj = (await db.execute(user_stmt)).scalar_one_or_none()
+            user_obj = (
+                await db.execute(select(User).where(User.id == user_id).with_for_update())
+            ).scalar_one_or_none()
             if user_obj is not None:
                 user_obj.token_version = int(getattr(user_obj, "token_version", 0) or 0) + 1
 
@@ -515,38 +295,26 @@ class AuthService:
                 details={"reason": "REVOKED_TOKEN_PRESENTED_ALL_SESSIONS_INVALIDATED"},
             )
             await db.commit()
-            raise UnauthorizedError("Phát hiện hành vi tái sử dụng Refresh Token đã bị thu hồi. Toàn bộ phiên đăng nhập đã bị vô hiệu để đảm bảo an toàn.")
+            raise UnauthorizedError(
+                "Phát hiện hành vi tái sử dụng Refresh Token đã bị thu hồi. Toàn bộ phiên đăng nhập đã bị vô hiệu để đảm bảo an toàn."
+            )
 
         if token_record.expires_at <= now:
             token_record.revoked_at = now
             await db.commit()
             raise UnauthorizedError("Refresh token đã hết hạn sử dụng. Vui lòng đăng nhập lại.")
 
-        # 3. Fetch user (and re-sync active status & role from MongoDB if enabled)
-        user_stmt = select(User).where(User.id == user_id).options(selectinload(User.store))
-        user_result = await db.execute(user_stmt)
-        user = user_result.scalar_one_or_none()
-
-        if user and settings.AUTH_MONGO_ENABLED:
-            try:
-                mongo_doc = await asyncio.to_thread(self._find_mongo_user_sync, user.username)
-                if mongo_doc:
-                    user = await self._upsert_pg_shadow_user(db, mongo_doc)
-                else:
-                    user.is_active = False
-            except Exception as refresh_mongo_ex:
-                logger.error(f"Không thể đối chiếu lại MongoDB khi refresh token cho '{user.username}': {refresh_mongo_ex}")
-                raise UnauthorizedError("Không thể xác minh trạng thái tài khoản trên hệ thống nội bộ. Vui lòng đăng nhập lại.")
+        user = (
+            await db.execute(select(User).where(User.id == user_id).options(selectinload(User.store)))
+        ).scalar_one_or_none()
 
         if not user or not user.is_active or getattr(user, "portal_disabled", False):
             token_record.revoked_at = now
             await db.commit()
             raise UnauthorizedError("Người dùng không tồn tại hoặc đã bị vô hiệu hóa.")
 
-        # 4. Token Rotation: Revoke current refresh token
         token_record.revoked_at = now
 
-        # 5. Issue new access token and refresh token
         token_payload = {
             "sub": user.id,
             "username": user.username,
@@ -559,15 +327,15 @@ class AuthService:
         new_access_token, access_exp = create_access_token(token_payload)
         new_refresh_raw, new_refresh_hash, new_refresh_exp = create_refresh_token({"sub": user.id})
 
-        # Save new refresh token
-        new_refresh_record = RefreshToken(
-            user_id=user.id,
-            token_hash=new_refresh_hash,
-            expires_at=new_refresh_exp,
-            ip_address=ip_address,
-            user_agent=user_agent,
+        db.add(
+            RefreshToken(
+                user_id=user.id,
+                token_hash=new_refresh_hash,
+                expires_at=new_refresh_exp,
+                ip_address=ip_address,
+                user_agent=user_agent,
+            )
         )
-        db.add(new_refresh_record)
 
         await self.log_security_event(
             db=db,
@@ -608,12 +376,10 @@ class AuthService:
                 RefreshToken.user_id == user.id,
                 RefreshToken.revoked_at.is_(None),
             )
-            result = await db.execute(stmt)
-            token = result.scalar_one_or_none()
+            token = (await db.execute(stmt)).scalar_one_or_none()
             if token:
                 token.revoked_at = now
         else:
-            # Revoke all active sessions of this user
             await self._revoke_all_refresh_tokens(db, user.id, now)
 
         user.token_version = int(getattr(user, "token_version", 0) or 0) + 1
@@ -637,7 +403,7 @@ class AuthService:
         ip_address: Optional[str] = None,
         user_agent: Optional[str] = None,
     ) -> None:
-        """Change user password in MongoDB naman_internal_app.user and PG shadow, invalidating active refresh sessions."""
+        """Change user password in PostgreSQL and invalidate all active refresh sessions."""
         now = datetime.now(timezone.utc)
         locked_user = (
             await db.execute(select(User).where(User.id == user.id).with_for_update())
@@ -662,19 +428,7 @@ class AuthService:
                 f"Tài khoản đang bị tạm khóa do nhập sai mật khẩu quá nhiều lần. Vui lòng thử lại sau {remaining_mins} phút."
             )
 
-        mongo_doc: Optional[Dict[str, Any]] = None
-        target_hash = user.hashed_password
-        if settings.AUTH_MONGO_ENABLED:
-            try:
-                mongo_doc = await asyncio.to_thread(self._find_mongo_user_sync, user.username)
-            except Exception as mongo_ex:
-                logger.error(f"Lỗi kết nối MongoDB naman_internal_app.user khi đổi mật khẩu '{user.username}': {mongo_ex}")
-                raise UnauthorizedError("Không thể kết nối máy chủ xác thực nội bộ Nam An (MongoDB). Vui lòng thử lại sau.")
-            if not mongo_doc:
-                raise UnauthorizedError("Không tìm thấy tài khoản trên hệ thống xác thực nội bộ.")
-            target_hash = str(mongo_doc.get("password") or "")
-
-        if not verify_password(current_password, target_hash):
+        if not verify_password(current_password, str(user.hashed_password or "")):
             user.failed_login_attempts = int(getattr(user, "failed_login_attempts", 0) or 0) + 1
             is_locked = False
             if user.failed_login_attempts >= settings.MAX_FAILED_LOGIN_ATTEMPTS:
@@ -716,21 +470,11 @@ class AuthService:
         if current_password == new_password:
             raise ValidationError("Mật khẩu mới không được trùng với mật khẩu hiện tại.")
 
-        new_hashed = hash_password(new_password)
-        if settings.AUTH_MONGO_ENABLED:
-            if not mongo_doc or mongo_doc.get("_id") is None:
-                raise UnauthorizedError("Không tìm thấy tài khoản trên hệ thống xác thực nội bộ.")
-            try:
-                await asyncio.to_thread(self._update_mongo_password_sync, mongo_doc["_id"], new_hashed)
-            except Exception as mongo_ex:
-                logger.error(f"Lỗi cập nhật mật khẩu trên MongoDB cho '{user.username}': {mongo_ex}")
-                raise UnauthorizedError("Không thể cập nhật mật khẩu trên máy chủ xác thực nội bộ Nam An (MongoDB). Vui lòng thử lại sau.")
-        user.hashed_password = new_hashed
+        user.hashed_password = hash_password(new_password)
         user.failed_login_attempts = 0
         user.locked_until = None
         user.token_version = int(getattr(user, "token_version", 0) or 0) + 1
 
-        # Invalidate all existing refresh tokens for security
         await self._revoke_all_refresh_tokens(db, user.id, now)
 
         await self.log_security_event(
@@ -753,25 +497,22 @@ class AuthService:
         user_in: UserCreate,
         actor_user: Optional[User] = None,
     ) -> User:
-        """Create a new portal user."""
+        """Create a new portal user in PostgreSQL."""
         normalized_username = user_in.username.strip()
         normalized_email = user_in.email.strip().lower()
 
-        # Check case-insensitive uniqueness of username
         check_user = await db.execute(
             select(User).where(func.lower(User.username) == normalized_username.lower())
         )
         if check_user.scalar_one_or_none():
             raise ConflictError(f"Tên đăng nhập '{normalized_username}' đã tồn tại trong hệ thống.")
 
-        # Check case-insensitive uniqueness of email
         check_email = await db.execute(
             select(User).where(func.lower(User.email) == normalized_email)
         )
         if check_email.scalar_one_or_none():
             raise ConflictError(f"Email '{user_in.email}' đã được đăng ký cho tài khoản khác.")
 
-        # If store_id provided, verify store exists
         if user_in.store_id:
             store_res = await db.execute(select(Store).where(Store.id == user_in.store_id))
             if not store_res.scalar_one_or_none():
@@ -839,12 +580,9 @@ class AuthService:
                 )
             )
 
-        # Count total
-        from sqlalchemy import func
         count_query = select(func.count()).select_from(query.subquery())
         total = (await db.execute(count_query)).scalar() or 0
 
-        # Paginate
         offset = (page - 1) * page_size
         stmt = query.order_by(desc(User.created_at)).offset(offset).limit(page_size)
         result = await db.execute(stmt)
@@ -853,8 +591,7 @@ class AuthService:
     async def get_user_by_id(self, db: AsyncSession, user_id: str) -> User:
         """Fetch user by primary ID."""
         stmt = select(User).where(User.id == user_id).options(selectinload(User.store))
-        result = await db.execute(stmt)
-        user = result.scalar_one_or_none()
+        user = (await db.execute(stmt)).scalar_one_or_none()
         if not user:
             raise NotFoundError("User", user_id)
         return user
@@ -866,7 +603,7 @@ class AuthService:
         user_in: UserUpdate,
         actor_user: Optional[User] = None,
     ) -> User:
-        """Update user profile or permissions with self-lockout, last-admin, and audit guards."""
+        """Update user profile, RBAC permissions, or reset password in PostgreSQL."""
         stmt = (
             select(User)
             .where(User.id == user_id)
@@ -904,11 +641,6 @@ class AuthService:
                 raise ConflictError(
                     "Không thể vô hiệu hóa hoặc hạ quyền SUPER_ADMIN đang hoạt động cuối cùng của hệ thống."
                 )
-
-        if user_in.password and settings.AUTH_MONGO_ENABLED:
-            raise ValidationError(
-                "Tài khoản đồng bộ từ HR cần đổi mật khẩu trực tiếp trên hệ thống HR nội bộ."
-            )
 
         old_role = user.role
         old_store_id = user.store_id
@@ -1041,104 +773,16 @@ class AuthService:
     # Seed SuperAdmin
     # ==========================================================================
 
-    async def sync_users_from_mongodb(
-        self,
-        db: AsyncSession,
-        purge_demo_accounts: bool = True,
-    ) -> Dict[str, Any]:
-        """
-        Synchronize all active accounts from MongoDB (103.175.248.250:27011 / naman_internal_app.user)
-        into PostgreSQL shadow table, and remove/disable old demo accounts not present in MongoDB.
-        """
-        from app.services.channel_service import DEFAULT_STORES
-
-        # Ensure all 4 Nam An default stores exist before mapping CH10001..CH10006
-        for store_data in DEFAULT_STORES:
-            code = store_data["code"]
-            existing_store = (await db.execute(select(Store).where(Store.code == code))).scalar_one_or_none()
-            if not existing_store:
-                db.add(
-                    Store(
-                        code=code,
-                        name=store_data["name"],
-                        address=store_data.get("address"),
-                        phone=store_data.get("phone"),
-                        is_active=True,
-                    )
-                )
-        await db.flush()
-
-        stores_res = await db.execute(select(Store))
-        store_code_to_id = {s.code: s.id for s in stores_res.scalars().all()}
-
-        mongo_docs = await asyncio.to_thread(self._list_active_mongo_users_sync)
-        synced_usernames_lower = set()
-        role_counts = {r.value: 0 for r in UserRole}
-
-        for doc in mongo_docs:
-            raw_u = str(doc.get("username") or doc.get("user_id") or "").strip()
-            if not raw_u:
-                continue
-            user_obj = await self._upsert_pg_shadow_user(db, doc, store_code_to_id=store_code_to_id)
-            synced_usernames_lower.add(user_obj.username.lower())
-            role_counts[user_obj.role] = role_counts.get(user_obj.role, 0) + 1
-
-        purged_count = 0
-        deactivated_count = 0
-        now = datetime.now(timezone.utc)
-        if synced_usernames_lower:
-            demo_prefixes = ("manager_1000", "staff_1000")
-            demo_exact = {"admin", "shopee_tester"}
-            pg_users = (await db.execute(select(User))).scalars().all()
-            for u in pg_users:
-                ulow = u.username.lower()
-                if ulow not in synced_usernames_lower:
-                    if purge_demo_accounts and (ulow in demo_exact or ulow.startswith(demo_prefixes)):
-                        await db.delete(u)
-                        purged_count += 1
-                    elif ulow != "admin" and u.is_active:
-                        u.is_active = False
-                        u.token_version = int(getattr(u, "token_version", 0) or 0) + 1
-                        await self._revoke_all_refresh_tokens(db, u.id, now)
-                        deactivated_count += 1
-
-        await db.commit()
-        return {
-            "mongo_active_users": len(synced_usernames_lower),
-            "role_breakdown": role_counts,
-            "demo_accounts_deleted": purged_count,
-            "stale_accounts_deactivated": deactivated_count,
-        }
-
     async def seed_initial_superadmin(self, db: AsyncSession) -> Optional[User]:
-        """
-        Startup hook: When AUTH_MONGO_ENABLED is True, syncs active users from MongoDB naman_internal_app.user.
-        Otherwise falls back to seeding local superadmin.
-        """
-        if settings.AUTH_MONGO_ENABLED:
-            try:
-                summary = await self.sync_users_from_mongodb(db=db, purge_demo_accounts=True)
-                logger.info(
-                    f"✅ Đã đồng bộ tài khoản đăng nhập từ MongoDB naman_internal_app.user: {summary}"
-                )
-                return None
-            except Exception as mongo_ex:
-                logger.warning(f"Không thể đồng bộ khởi động từ MongoDB naman_internal_app.user: {mongo_ex}")
-                await db.rollback()
-                return None
-
+        """Startup hook: seed initial SuperAdmin in PostgreSQL if missing and configured."""
         try:
             stmt = select(User).where(User.role == UserRole.SUPER_ADMIN.value)
-            result = await db.execute(stmt)
-            existing_admin = result.scalars().first()
-
+            existing_admin = (await db.execute(stmt)).scalars().first()
             if existing_admin:
                 return existing_admin
 
-            # Also verify if initial username exists
             stmt_user = select(User).where(User.username == settings.INITIAL_ADMIN_USERNAME)
-            user_res = await db.execute(stmt_user)
-            if user_res.scalars().first():
+            if (await db.execute(stmt_user)).scalars().first():
                 return None
 
             if not settings.INITIAL_ADMIN_PASSWORD:
@@ -1172,20 +816,18 @@ class AuthService:
         default_password: Optional[str] = None,
     ) -> List[dict]:
         """
-        Idempotent function that seeds Store Managers and Staff accounts for all 4 Nam An branches.
-        Creates 1 Manager and 1 Staff per branch if they don't already exist.
+        Idempotent function that seeds Store Managers and Staff accounts for all Nam An branches.
         """
         from app.services.channel_service import DEFAULT_STORES
 
         effective_password = default_password or secrets.token_urlsafe(12)
         created_accounts = []
         try:
-            # 1. Ensure all default stores exist in DB
             for store_data in DEFAULT_STORES:
                 code = store_data["code"]
-                stmt = select(Store).where(Store.code == code)
-                res = await db.execute(stmt)
-                store = res.scalar_one_or_none()
+                store = (
+                    await db.execute(select(Store).where(Store.code == code))
+                ).scalar_one_or_none()
                 if not store:
                     store = Store(
                         code=code,
@@ -1197,10 +839,8 @@ class AuthService:
                     db.add(store)
                     await db.flush()
 
-                # 2. Seed Manager for this store
                 mgr_username = f"manager_{code}"
-                mgr_stmt = select(User).where(User.username == mgr_username)
-                if not (await db.execute(mgr_stmt)).scalar_one_or_none():
+                if not (await db.execute(select(User).where(User.username == mgr_username))).scalar_one_or_none():
                     store_short = store.name.replace("Nam An Market - ", "")
                     mgr_user = User(
                         username=mgr_username,
@@ -1222,10 +862,8 @@ class AuthService:
                         "store_name": store.name,
                     })
 
-                # 3. Seed Staff for this store
                 staff_username = f"staff_{code}"
-                staff_stmt = select(User).where(User.username == staff_username)
-                if not (await db.execute(staff_stmt)).scalar_one_or_none():
+                if not (await db.execute(select(User).where(User.username == staff_username))).scalar_one_or_none():
                     store_short = store.name.replace("Nam An Market - ", "")
                     staff_user = User(
                         username=staff_username,

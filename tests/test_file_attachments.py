@@ -119,62 +119,66 @@ async def test_file_service_download_bytes_mocked():
 
 @pytest.mark.asyncio
 async def test_haravan_order_service_attach_and_remove_file(mock_admin_user):
-    """Kiểm tra HaravanOrderService cập nhật đúng trường internal và lịch sử audit."""
-    sample_order = {
-        "id": 999111,
-        "order_number": "#NA999111",
-        "internal": {
-            "order_processing_status": "Đã phân tuyến",
-            "history": [],
-        },
-    }
+    """Kiểm tra HaravanOrderService cập nhật đúng trường internal và lịch sử audit trên PostgreSQL."""
+    from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
+    from app.core.database import Base
+    from app.models.haravan_order import HaravanOrder
+    from app.services.haravan_order_service import HaravanOrderService
 
-    mock_col = MagicMock()
-    mock_col.find_one_and_update.return_value = sample_order
-    with patch.object(haravan_order_service, "_get_orders_collection", return_value=mock_col):
-        with patch.object(haravan_order_service, "get_order_detail", new_callable=AsyncMock) as mock_get_detail:
-            mock_get_detail.return_value = sample_order
+    engine = create_async_engine("sqlite+aiosqlite:///:memory:", echo=False)
+    async with engine.begin() as conn:
+        await conn.run_sync(Base.metadata.create_all)
+    session_local = async_sessionmaker(engine, class_=AsyncSession, expire_on_commit=False)
 
+    try:
+        async with session_local() as db:
+            db.add(
+                HaravanOrder(
+                    id="999111",
+                    order_number="#NA999111",
+                    order_processing_status="Đã phân tuyến",
+                    payload={"id": "999111", "order_number": "#NA999111"},
+                    internal={"order_processing_status": "Đã phân tuyến", "history": []},
+                )
+            )
+            await db.commit()
+
+        svc = HaravanOrderService(session_factory=session_local)
+        with patch("app.services.haravan_order_service.arito_service.get_inventory_by_skus", new_callable=AsyncMock, return_value={}):
             # 1. Attach file đơn hàng
-            updated = await haravan_order_service.attach_order_file(
+            updated = await svc.attach_order_file(
                 order_id_or_sn="999111",
                 file_type="order",
                 file_url="https://namanapi.namanmarket.com/orders/2026/10/invoice.pdf",
                 file_name="invoice.pdf",
                 current_user=mock_admin_user,
             )
-            assert updated is not None
-            mock_col.find_one_and_update.assert_called()
-            args, kwargs = mock_col.find_one_and_update.call_args
-            update_payload = args[1]
-            assert update_payload["$set"]["internal.order_file"] == "https://namanapi.namanmarket.com/orders/2026/10/invoice.pdf"
-            assert update_payload["$set"]["internal.order_file_name"] == "invoice.pdf"
-            assert update_payload["$set"]["internal.order_file_uploaded_by"] == "admin"
-            assert update_payload["$push"]["internal.history"]["action"] == "Upload file đơn hàng"
+            assert updated["internal"]["order_file"] == "https://namanapi.namanmarket.com/orders/2026/10/invoice.pdf"
+            assert updated["internal"]["order_file_name"] == "invoice.pdf"
+            assert updated["internal"]["order_file_uploaded_by"] == "admin"
+            assert updated["internal"]["history"][-1]["action"] == "Upload file đơn hàng"
 
             # 2. Attach file vận đơn
-            await haravan_order_service.attach_order_file(
+            updated_track = await svc.attach_order_file(
                 order_id_or_sn="999111",
                 file_type="tracking",
                 file_url="https://namanapi.namanmarket.com/orders/2026/10/tracking.pdf",
                 file_name="tracking.pdf",
                 current_user=mock_admin_user,
             )
-            args, kwargs = mock_col.find_one_and_update.call_args
-            update_payload = args[1]
-            assert update_payload["$set"]["internal.tracking_file"] == "https://namanapi.namanmarket.com/orders/2026/10/tracking.pdf"
-            assert update_payload["$push"]["internal.history"]["action"] == "Upload file vận đơn"
+            assert updated_track["internal"]["tracking_file"] == "https://namanapi.namanmarket.com/orders/2026/10/tracking.pdf"
+            assert updated_track["internal"]["history"][-1]["action"] == "Upload file vận đơn"
 
             # 3. Remove file
-            await haravan_order_service.remove_order_file(
+            removed = await svc.remove_order_file(
                 order_id_or_sn="999111",
                 file_type="order",
                 current_user=mock_admin_user,
             )
-            args, kwargs = mock_col.find_one_and_update.call_args
-            update_payload = args[1]
-            assert "internal.order_file" in update_payload["$unset"]
-            assert update_payload["$push"]["internal.history"]["action"] == "Xóa file đơn hàng"
+            assert "order_file" not in removed["internal"]
+            assert removed["internal"]["history"][-1]["action"] == "Xóa file đơn hàng"
+    finally:
+        await engine.dispose()
 
 
 def test_api_upload_order_file_endpoint(mock_admin_user):

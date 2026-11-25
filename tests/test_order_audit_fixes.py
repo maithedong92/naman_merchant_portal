@@ -449,64 +449,86 @@ def test_file_service_blocks_ssrf_urls_and_allows_trusted_host():
 
 @pytest.mark.asyncio
 async def test_haravan_rbac_regex_escape_and_state_machine(unassigned_staff_user, branch_10001_manager):
-    """Verify Haravan unassigned STAFF isolation, branch manager cross-store assign block, regex escaping, and terminal state guards."""
-    svc = HaravanOrderService(mongo_uri="mongodb://localhost:27017")
-    mock_col = MagicMock()
-    mock_col.count_documents.return_value = 0
-    mock_cursor = MagicMock()
-    mock_cursor.sort.return_value.skip.return_value.limit.return_value = []
-    mock_col.find.return_value = mock_cursor
-    svc._get_orders_collection = MagicMock(return_value=mock_col)
+    """Verify Haravan unassigned STAFF isolation, branch manager cross-store assign block, ILIKE escaping, and terminal state guards."""
+    from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
+    from app.core.database import Base
+    from app.models.haravan_order import HaravanOrder
 
-    # 1. Unassigned STAFF (store_id=None) gets 0 orders and cannot view branch orders
-    u_items, u_total = svc.list_orders_sync(current_user=unassigned_staff_user)
-    assert u_total == 0
-    assert u_items == []
-    assert svc.count_incomplete_orders_sync(current_user=unassigned_staff_user) == 0
+    engine = create_async_engine("sqlite+aiosqlite:///:memory:", echo=False)
+    async with engine.begin() as conn:
+        await conn.run_sync(Base.metadata.create_all)
+    session_local = async_sessionmaker(engine, class_=AsyncSession, expire_on_commit=False)
 
-    # 2. Search with +84 and parentheses is escaped and combined with unassigned_only via $and
-    admin = User(id="u-adm", username="admin", role=UserRole.SUPER_ADMIN.value, is_active=True, is_superuser=True)
-    items, total = svc.list_orders_sync(
-        current_user=admin,
-        unassigned_only=True,
-        search="+84901234567 (VIP)",
-    )
-    assert total == 0
-    built_query = mock_col.count_documents.call_args[0][0]
-    assert "$and" in built_query
-    assert len(built_query["$and"]) == 2
+    try:
+        async with session_local() as db:
+            db.add_all([
+                HaravanOrder(
+                    id="888",
+                    order_number="#NA888",
+                    assigned_store="10001",
+                    order_processing_status="Đơn hàng mới",
+                    payload={"id": "888", "order_number": "#NA888", "line_items": []},
+                    internal={"order_processing_status": "Đơn hàng mới", "assigned_store": "10001"},
+                ),
+                HaravanOrder(
+                    id="999",
+                    order_number="#NA999",
+                    order_processing_status="Đã hủy",
+                    payload={"id": "999", "order_number": "#NA999"},
+                    internal={"order_processing_status": "Đã hủy"},
+                ),
+                HaravanOrder(
+                    id="1000",
+                    order_number="#NA1000",
+                    order_processing_status="Hoàn thành",
+                    payload={"id": "1000", "order_number": "#NA1000"},
+                    internal={"order_processing_status": "Hoàn thành"},
+                ),
+            ])
+            await db.commit()
 
-    # 3. Branch manager at 10001 cannot assign an order to rival branch 10005
-    svc.get_order_detail = AsyncMock(
-        return_value={"id": "888", "order_number": "#NA888", "line_items": [], "internal": {"order_processing_status": "Đơn hàng mới", "assigned_store": None}}
-    )
-    with pytest.raises(ForbiddenError):
-        await svc.assign_order(
-            order_id_or_sn="888",
-            store_code="10005",
-            reason="Đẩy đơn sang chi nhánh khác",
-            note="",
-            current_user=branch_10001_manager,
+        svc = HaravanOrderService(session_factory=session_local)
+
+        # 1. Unassigned STAFF (store_id=None) gets 0 orders and cannot view branch orders
+        u_items, u_total = await svc.list_orders(current_user=unassigned_staff_user)
+        assert u_total == 0
+        assert u_items == []
+        assert await svc.count_incomplete_orders(current_user=unassigned_staff_user) == 0
+
+        # 2. Search with special LIKE/regex characters + unassigned_only works safely
+        admin = User(id="u-adm", username="admin", role=UserRole.SUPER_ADMIN.value, is_active=True, is_superuser=True)
+        items, total = await svc.list_orders(
+            current_user=admin,
+            unassigned_only=True,
+            search="+84901234567 (VIP) %_",
         )
+        assert total == 0
+        assert items == []
 
-    # 4. Cancelled order cannot be completed, and Completed order cannot be cancelled
-    svc.get_order_detail = AsyncMock(
-        return_value={"id": "999", "order_number": "#NA999", "internal": {"order_processing_status": "Đã hủy"}}
-    )
-    with pytest.raises(BadRequestError):
-        await svc.complete_order("999", 100000.0, 15000.0, "Grab", "TRK", "Note", admin)
+        # 3. Branch manager at 10001 cannot assign an order to rival branch 10005
+        with pytest.raises(ForbiddenError):
+            await svc.assign_order(
+                order_id_or_sn="888",
+                store_code="10005",
+                reason="Đẩy đơn sang chi nhánh khác",
+                note="",
+                current_user=branch_10001_manager,
+            )
 
-    svc.get_order_detail = AsyncMock(
-        return_value={"id": "1000", "order_number": "#NA1000", "internal": {"order_processing_status": "Hoàn thành"}}
-    )
-    with pytest.raises(BadRequestError):
-        await svc.cancel_order("1000", "Đổi ý", "Khách hàng báo đổi ý hủy đơn", admin)
+        # 4. Cancelled order cannot be completed, and Completed order cannot be cancelled
+        with pytest.raises(BadRequestError):
+            await svc.complete_order("999", 100000.0, 15000.0, "Grab", "TRK", "Note", admin)
+
+        with pytest.raises(BadRequestError):
+            await svc.cancel_order("1000", "Đổi ý", "Khách hàng báo đổi ý hủy đơn", admin)
+    finally:
+        await engine.dispose()
 
 
 @pytest.mark.asyncio
 async def test_arito_recommend_aggregates_duplicate_skus_and_returns_none_when_zero_stock():
-    """Verify AritoInventoryService sums duplicate SKU lines and returns recommended_store=None when all retail branches have 0 stock."""
-    svc = AritoInventoryService(mongo_uri="mongodb://localhost:27017")
+    """Verify AritoInventoryService sums duplicate SKU lines and returns recommended_store=None when all branches have 0 stock."""
+    svc = AritoInventoryService()
     # Branch 10001 has 4 units, Branch 10004 has 6 units; order has two lines of SKU_A (3 + 2 = 5 units total)
     mock_stock = {
         "SKU_A": {

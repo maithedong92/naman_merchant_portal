@@ -1,21 +1,26 @@
-import asyncio
+from contextlib import asynccontextmanager
 import logging
 from typing import Any, Dict, List, Optional
-from pymongo import MongoClient
+from sqlalchemy import func, select
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import get_settings
+from app.core.database import AsyncSessionLocal
+from app.models.inventory import StoreInventory
+from app.models.store import Store
 
 logger = logging.getLogger("naman_portal.arito_service")
 
 
 class AritoInventoryService:
     """
-    Dịch vụ tra cứu tồn kho thực tế từ hệ thống ERP Arito (MongoDB collection: arito_database.cttk).
-    Hỗ trợ đối soát và kiểm tra tồn kho theo từng chi nhánh:
+    Dịch vụ tra cứu tồn kho thực tế từ dữ liệu Poppies ERP / CTTK được lưu trữ trong PostgreSQL (`store_inventories`).
+    Hỗ trợ đối soát và kiểm tra tồn kho theo từng chi nhánh / kho:
       - 10001: Siêu thị 21 Thảo Điền, TP. Thủ Đức
       - 10004: Siêu thị 46 Hưng Phúc, Phú Mỹ Hưng, Q.7
       - 10005: Siêu thị 17 Mai Chí Thọ, TP. Thủ Đức
       - 10006: Siêu thị 303 Nguyễn Văn Trỗi, Q. Phú Nhuận
+      - 10008: Kho Tổng / Ecom
     """
 
     STORE_BRANCH_NAMES = {
@@ -29,58 +34,51 @@ class AritoInventoryService:
     RETAIL_BRANCHES = ("10001", "10004", "10005", "10006")
     DISPATCH_BRANCHES = ("10001", "10004", "10005", "10006", "10008")
 
-    def __init__(self, mongo_uri: Optional[str] = None):
+    def __init__(self, session_factory=None):
         self.settings = get_settings()
-        self.mongo_uri = mongo_uri or self.settings.MONGO_URI
-        self._client: Optional[MongoClient] = None
-
-    def _get_cttk_collection(self):
-        """Khởi tạo kết nối tới collection cttk của arito_database."""
-        if self._client is None:
-            self._client = MongoClient(
-                self.mongo_uri,
-                serverSelectionTimeoutMS=5000,
-                socketTimeoutMS=10000,
-                maxPoolSize=15,
-            )
-        db = self._client[self.settings.ARITO_DB]
-        return db[self.settings.ARITO_INVENTORY_COLLECTION]
+        self._session_factory = session_factory
 
     def close(self):
-        """Đóng kết nối MongoDB khi tắt service."""
-        if self._client:
-            try:
-                self._client.close()
-            except Exception:
-                pass
-            self._client = None
+        """No-op kept for clean application shutdown compatibility."""
+        return None
 
-    def check_connection(self) -> Dict[str, Any]:
-        """Kiểm tra kết nối và số lượng bản ghi tồn kho trong arito_database."""
+    @asynccontextmanager
+    async def _session_scope(self, db: Optional[AsyncSession] = None):
+        if db is not None:
+            yield db
+            return
+        factory = self._session_factory or AsyncSessionLocal
+        async with factory() as session:
+            yield session
+
+    async def check_connection(self, db: Optional[AsyncSession] = None) -> Dict[str, Any]:
+        """Kiểm tra kết nối PostgreSQL và tổng số bản ghi tồn kho store_inventories."""
         try:
-            col = self._get_cttk_collection()
-            count = col.estimated_document_count()
+            async with self._session_scope(db) as session:
+                count = (await session.execute(select(func.count(StoreInventory.id)))).scalar() or 0
+            count_int = int(count)
             return {
                 "connected": True,
-                "database": self.settings.ARITO_DB,
-                "collection": self.settings.ARITO_INVENTORY_COLLECTION,
-                "total_records": count,
-                "message": f"Kết nối Arito ERP thành công. Hiện có {count:,} bản ghi tồn kho.",
+                "database": "postgresql",
+                "collection": "store_inventories",
+                "total_records": count_int,
+                "message": f"Kết nối tồn kho ERP (PostgreSQL / Poppies CTTK) thành công. Hiện có {count_int:,} bản ghi tồn kho.",
             }
         except Exception as ex:
-            logger.error(f"Lỗi kết nối Arito ERP: {ex}")
+            logger.error(f"Lỗi kiểm tra tồn kho ERP PostgreSQL: {ex}")
             return {
                 "connected": False,
-                "database": self.settings.ARITO_DB,
-                "collection": self.settings.ARITO_INVENTORY_COLLECTION,
+                "database": "postgresql",
+                "collection": "store_inventories",
                 "total_records": 0,
-                "message": "Không thể kết nối Arito ERP.",
+                "message": "Không thể kết nối cơ sở dữ liệu tồn kho ERP.",
             }
 
-    def get_inventory_by_skus_sync(self, skus: List[str]) -> Dict[str, Dict[str, Any]]:
+    async def get_inventory_by_skus(
+        self, skus: List[str], db: Optional[AsyncSession] = None
+    ) -> Dict[str, Dict[str, Any]]:
         """
-        Truy vấn tồn kho đồng bộ từ collection cttk theo danh sách mã vật tư (ma_vt / SKU).
-        Pipeline: match ma_vt in skus, group theo (ma_vt, ma_vi_tri), sum(sl_ton).
+        Truy vấn tồn kho thực tế từ bảng `store_inventories` trong PostgreSQL theo danh sách SKU.
         """
         if not skus:
             return {}
@@ -90,29 +88,20 @@ class AritoInventoryService:
             return {}
 
         try:
-            col = self._get_cttk_collection()
-            pipeline = [
-                {
-                    "$match": {
-                        "ma_vt": {"$in": clean_skus},
-                        "ma_lo": {"$ne": ""},  # Loại bỏ lô hàng rỗng
-                    }
-                },
-                {
-                    "$group": {
-                        "_id": {
-                            "ma_vt": "$ma_vt",
-                            "ma_vi_tri": "$ma_vi_tri",
-                        },
-                        "total_qty": {"$sum": "$sl_ton"},
-                    }
-                },
-            ]
+            async with self._session_scope(db) as session:
+                stmt = (
+                    select(
+                        StoreInventory.sku,
+                        Store.code,
+                        func.sum(StoreInventory.total_stock).label("total_qty"),
+                    )
+                    .join(Store, Store.id == StoreInventory.store_id)
+                    .where(StoreInventory.sku.in_(clean_skus))
+                    .group_by(StoreInventory.sku, Store.code)
+                )
+                rows = (await session.execute(stmt)).all()
 
-            results = col.aggregate(pipeline)
             inventory_map: Dict[str, Dict[str, Any]] = {}
-
-            # Khởi tạo khung mẫu cho các SKU
             for sku in clean_skus:
                 inventory_map[sku] = {
                     "sku": sku,
@@ -124,38 +113,31 @@ class AritoInventoryService:
                     "raw_locations": {},
                 }
 
-            for doc in results:
-                sku = doc["_id"].get("ma_vt")
-                loc = str(doc["_id"].get("ma_vi_tri", "")).strip()
-                qty = float(doc.get("total_qty", 0.0))
+            for sku_val, raw_code, total_qty in rows:
+                sku = str(sku_val or "").strip()
+                loc = str(raw_code or "").strip()
+                qty = float(total_qty or 0.0)
+                if sku not in inventory_map:
+                    continue
 
-                if sku in inventory_map:
-                    inventory_map[sku]["raw_locations"][loc] = qty
-                    # Thử match trực tiếp hoặc loại bỏ hậu tố vị trí kho (ví dụ: 10001A -> 10001)
-                    clean_loc = loc.rstrip("AaBb")
-                    target_branch = (
-                        loc
-                        if loc in inventory_map[sku]["branches"]
-                        else (clean_loc if clean_loc in inventory_map[sku]["branches"] else None)
-                    )
-                    if target_branch:
-                        inventory_map[sku]["branches"][target_branch]["stock"] += qty
-                        inventory_map[sku]["total_stock_all_branches"] += qty
+                inventory_map[sku]["raw_locations"][loc] = qty
+                clean_loc = loc.rstrip("AaBb")
+                target_branch = (
+                    loc
+                    if loc in inventory_map[sku]["branches"]
+                    else (clean_loc if clean_loc in inventory_map[sku]["branches"] else None)
+                )
+                if target_branch:
+                    inventory_map[sku]["branches"][target_branch]["stock"] += qty
+                    inventory_map[sku]["total_stock_all_branches"] += qty
 
             return inventory_map
         except Exception as e:
-            logger.error(f"Lỗi khi truy vấn tồn kho Arito: {e}")
+            logger.error(f"Lỗi khi truy vấn tồn kho ERP PostgreSQL: {e}")
             return {}
 
-    async def get_inventory_by_skus(self, skus: List[str]) -> Dict[str, Dict[str, Any]]:
-        """
-        Phiên bản bất đồng bộ (Non-blocking) chạy trong ThreadPool để không nghẽn FastAPI event loop.
-        """
-        loop = asyncio.get_running_loop()
-        return await loop.run_in_executor(None, self.get_inventory_by_skus_sync, skus)
-
     async def recommend_best_store_for_order(
-        self, items: List[Dict[str, Any]]
+        self, items: List[Dict[str, Any]], db: Optional[AsyncSession] = None
     ) -> Dict[str, Any]:
         """
         Gợi ý chi nhánh tối ưu nhất để phân tuyến dựa trên số lượng tồn kho đáp ứng của các sản phẩm.
@@ -176,7 +158,7 @@ class AritoInventoryService:
         if not skus:
             return {"recommended_store": None, "reason": "Đơn hàng không có mã SKU"}
 
-        stock_data = await self.get_inventory_by_skus(skus)
+        stock_data = await self.get_inventory_by_skus(skus, db=db)
         store_scores: Dict[str, int] = {code: 0 for code in self.DISPATCH_BRANCHES}
         store_missing_skus: Dict[str, List[str]] = {
             code: [] for code in self.DISPATCH_BRANCHES

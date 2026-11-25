@@ -21,13 +21,6 @@
 
         <!-- Action Buttons -->
         <div class="flex flex-wrap items-center gap-2 text-[12px]">
-            <span id="hr-sync-cron-badge" class="px-2.5 py-1.5 rounded-md bg-[#F7F6F3] border border-[rgba(55,53,47,0.09)] text-[11px] font-medium text-[#787774]" title="Cronjob đồng bộ tài khoản HR từ MongoDB (UTC+7); phân quyền do IT quản lý thủ công">
-                ⏰ Tự động HR: 07:00 &amp; 14:00 (2 lần/ngày)
-            </span>
-            <button id="btn-seed-staff" onclick="triggerSeedStaff()" class="px-2.5 py-1.5 rounded-md bg-white border border-[rgba(55,53,47,0.12)] text-[#37352F] hover:bg-[rgba(55,53,47,0.06)] disabled:opacity-50 transition-colors flex items-center space-x-1 font-medium" title="Chạy đồng bộ nhân sự HR từ hệ thống nhân sự nội bộ (không ghi đè phân quyền IT đã gán)">
-                <span>🔄</span>
-                <span>Đồng Bộ HR Ngay</span>
-            </button>
             <button onclick="openSecurityLogsModal()" class="px-2.5 py-1.5 rounded-md bg-white border border-[rgba(55,53,47,0.12)] text-[#37352F] hover:bg-[rgba(55,53,47,0.06)] transition-colors flex items-center space-x-1 font-medium">
                 <svg class="w-3.5 h-3.5 text-[#787774]" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                     <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z"/>
@@ -931,60 +924,10 @@
         tbody.innerHTML = html;
     }
 
-    // Sync Staff from internal HR source
-    async function triggerSeedStaff() {
-        if (!confirm('Xác nhận đồng bộ danh sách tài khoản nhân sự từ hệ thống nhân sự nội bộ?')) return;
-
-        const btn = document.getElementById('btn-seed-staff');
-        const origHtml = btn ? btn.innerHTML : '';
-        if (btn) {
-            btn.disabled = true;
-            btn.innerHTML = '<span class="animate-spin inline-block">⏳</span><span>Đang đồng bộ...</span>';
-        }
-        try {
-            const res = await authFetch('/api/v1/users/sync-mongo', {
-                method: 'POST'
-            });
-            const json = await res.json();
-            if (res.ok && json.success) {
-                showToast(json.message || "Đã đồng bộ nhân sự nội bộ thành công!", "success");
-                await loadUsers();
-            } else {
-                showToast(json.message || "Không thể đồng bộ tài khoản nhân sự", "error");
-            }
-        } catch(e) {
-            showToast("Lỗi kết nối máy chủ khi đồng bộ nhân sự", "error");
-        } finally {
-            if (btn) {
-                btn.disabled = false;
-                btn.innerHTML = origHtml;
-            }
-            loadHrSyncStatus();
-        }
-    }
-
-    async function loadHrSyncStatus() {
-        const badge = document.getElementById('hr-sync-cron-badge');
-        if (!badge) return;
-        try {
-            const res = await authFetch('/api/v1/users/hr-sync/status');
-            if (!res.ok) return;
-            const json = await res.json();
-            if (json.success && json.data) {
-                const st = json.data;
-                const scheduleText = st.schedule_vn || '07:00, 14:00';
-                const lastRun = st.last_run_at ? formatDateTime(st.last_run_at) : 'Chưa chạy kỳ nào';
-                badge.textContent = `⏰ Cron HR: ${scheduleText} (${st.runs_per_day || 2} lần/ngày)`;
-                badge.title = `Trạng thái: ${st.is_running ? 'Đang bật' : 'Tạm tắt'} | Kế tiếp: ${st.next_run_vn || '--'} | Gần nhất: ${lastRun} | Phân quyền do IT quản lý thủ công`;
-            }
-        } catch (e) {}
-    }
-
     // Initialize Page
     document.addEventListener('DOMContentLoaded', async () => {
         await loadStores();
         await loadUsers();
-        loadHrSyncStatus();
     });
 </script>
 {% endblock %}

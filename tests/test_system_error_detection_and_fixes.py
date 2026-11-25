@@ -279,11 +279,26 @@ async def test_error_service_normalization_spike_redaction_bulk_and_health_probe
     health = await error_service.get_system_health(db)
     comp_names = {c.name for c in health.components}
     assert "PostgreSQL Local Database" in comp_names
-    assert "MongoDB (Haravan & Arito ERP)" in comp_names
+    assert "Poppies ERP & Kho CTTK (PostgreSQL)" in comp_names
     assert "Background Sync Workers" in comp_names
+    assert not any("mongo" in name.lower() for name in comp_names)
     assert health.error_summary.open_errors == 0
     assert health.error_summary.critical_errors == 0
     assert health.status == "HEALTHY"
+
+
+def test_app_contains_zero_mongodb_or_pymongo_imports():
+    """Verify pymongo, bson, and MongoClient have been completely removed from app/."""
+    import pathlib
+    import re
+
+    app_dir = pathlib.Path(__file__).resolve().parent.parent / "app"
+    offenders = []
+    for py_file in app_dir.rglob("*.py"):
+        text = py_file.read_text(encoding="utf-8")
+        if re.search(r"^\s*(?:from|import)\s+(?:pymongo|bson|motor)\b|MongoClient", text, re.MULTILINE):
+            offenders.append(str(py_file))
+    assert offenders == [], f"Unexpected MongoDB references found: {offenders}"
 
 
 @pytest.mark.asyncio

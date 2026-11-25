@@ -13,6 +13,8 @@ from sqlalchemy.orm.attributes import flag_modified
 
 from app.core.config import get_settings
 from app.core.exceptions import NotFoundError
+from app.models.haravan_order import HaravanOrder
+from app.models.inventory import StoreInventory
 from app.models.operational_error import ErrorSeverity, ErrorStatus, OperationalErrorLog
 from app.schemas.system import (
     ComponentHealth,
@@ -512,7 +514,7 @@ class ErrorService:
             logger.debug(f"Auto-resolve skipped for worker {module}:{error_code}: {log_ex}")
 
     async def get_system_health(self, db: AsyncSession) -> SystemHealthResponse:
-        """Check live connectivity to PostgreSQL, MongoDB/Arito, Channels, and Workers."""
+        """Check live connectivity to PostgreSQL, ERP Stock, Channels, and Workers."""
         now = datetime.now(timezone.utc)
         components: List[ComponentHealth] = []
         recent_probe_cutoff = now - timedelta(minutes=30)
@@ -543,43 +545,47 @@ class ErrorService:
                 )
             )
 
-        # 2. MongoDB (Haravan & Arito ERP) probe
-        if is_test_env:
+        # 2. Poppies ERP & Kho CTTK (PostgreSQL) probe
+        erp_start = time.perf_counter()
+        try:
+            inv_count = int((await db.execute(select(func.count(StoreInventory.id)))).scalar() or 0)
+            hrv_count = int((await db.execute(select(func.count(HaravanOrder.id)))).scalar() or 0)
+            erp_latency = round((time.perf_counter() - erp_start) * 1000, 2)
+            if is_test_env:
+                components.append(
+                    ComponentHealth(
+                        name="Poppies ERP & Kho CTTK (PostgreSQL)",
+                        status="UP",
+                        latency_ms=erp_latency,
+                        details=f"Test mode: tồn kho ERP PostgreSQL sẵn sàng ({inv_count:,} tồn kho · {hrv_count:,} đơn Haravan)",
+                    )
+                )
+            elif inv_count > 0:
+                components.append(
+                    ComponentHealth(
+                        name="Poppies ERP & Kho CTTK (PostgreSQL)",
+                        status="UP",
+                        latency_ms=erp_latency,
+                        details=f"Tồn kho ERP PostgreSQL sẵn sàng ({inv_count:,} bản ghi tồn kho · {hrv_count:,} đơn Haravan)",
+                    )
+                )
+            else:
+                components.append(
+                    ComponentHealth(
+                        name="Poppies ERP & Kho CTTK (PostgreSQL)",
+                        status="DEGRADED",
+                        latency_ms=erp_latency,
+                        details="Chưa có dữ liệu tồn kho CTTK trong PostgreSQL (kiểm tra Poppies Sync Worker)",
+                    )
+                )
+        except Exception as erp_ex:
             components.append(
                 ComponentHealth(
-                    name="MongoDB (Haravan & Arito ERP)",
-                    status="UP",
-                    details="Test mode: bỏ qua ping MongoDB trực tiếp",
+                    name="Poppies ERP & Kho CTTK (PostgreSQL)",
+                    status="DOWN",
+                    details=f"Truy vấn tồn kho ERP PostgreSQL thất bại: {str(erp_ex)[:120]}",
                 )
             )
-        else:
-            mongo_start = time.perf_counter()
-            try:
-                from app.services.arito_service import arito_service
-
-                loop = asyncio.get_running_loop()
-                arito_info = await asyncio.wait_for(
-                    loop.run_in_executor(None, arito_service.check_connection),
-                    timeout=3.0,
-                )
-                mongo_latency = round((time.perf_counter() - mongo_start) * 1000, 2)
-                connected = bool(arito_info.get("connected"))
-                components.append(
-                    ComponentHealth(
-                        name="MongoDB (Haravan & Arito ERP)",
-                        status="UP" if connected else "DOWN",
-                        latency_ms=mongo_latency if connected else None,
-                        details=str(arito_info.get("message") or "Không rõ trạng thái"),
-                    )
-                )
-            except Exception as mongo_ex:
-                components.append(
-                    ComponentHealth(
-                        name="MongoDB (Haravan & Arito ERP)",
-                        status="DOWN",
-                        details=f"Ping MongoDB thất bại/timeout: {str(mongo_ex)[:120]}",
-                    )
-                )
 
         # 3. ShopeeFood Partner S2S API (credentials + recent 30m error probe)
         if settings.SHOPEEFOOD_ENABLED:
@@ -665,17 +671,15 @@ class ErrorService:
                 ComponentHealth(name="ShopeeMart Open Platform API v2", status=sm_status, details=sm_details)
             )
 
-        # 6. Background Sync Workers (4 workers health & consecutive failure telemetry)
+        # 6. Background Sync Workers (3 workers health & consecutive failure telemetry)
         try:
             from app.modules.haravan.sync_worker import haravan_sync_worker
-            from app.services.hr_sync_worker import hr_sync_worker
             from app.services.poppies_sync_worker import poppies_sync_worker
             from app.services.shopeemart_sync_worker import shopeemart_sync_worker
 
             workers = [
                 ("Haravan", haravan_sync_worker),
                 ("Poppies", poppies_sync_worker),
-                ("HR", hr_sync_worker),
                 ("ShopeeMart", shopeemart_sync_worker),
             ]
             running_count = sum(1 for _, w in workers if getattr(w, "_is_running", False))
@@ -687,13 +691,13 @@ class ErrorService:
             ]
             if failing:
                 w_status = "DEGRADED"
-                w_details = f"{running_count}/4 worker chạy · Lỗi: {'; '.join(failing)[:160]}"
+                w_details = f"{running_count}/3 worker chạy · Lỗi: {'; '.join(failing)[:160]}"
             elif is_test_env and running_count == 0:
                 w_status = "UP"
-                w_details = "4 background workers sẵn sàng (Test mode)"
+                w_details = "3 background workers sẵn sàng (Test mode)"
             else:
                 w_status = "UP" if running_count >= 1 else "DEGRADED"
-                w_details = f"{running_count}/4 worker đang chạy ổn định (không có lỗi)"
+                w_details = f"{running_count}/3 worker đang chạy ổn định (không có lỗi)"
         except Exception as w_ex:
             w_status = "DEGRADED"
             w_details = f"Không thể đọc trạng thái worker: {str(w_ex)[:100]}"

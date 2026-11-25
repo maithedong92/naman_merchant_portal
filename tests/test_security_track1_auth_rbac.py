@@ -39,7 +39,6 @@ from app.models.user import AuditSecurityLog, RefreshToken, User, UserRole
 from app.schemas.auth import LoginRequest
 from app.schemas.user import UserCreate, UserUpdate
 from app.services.auth_service import auth_service
-from app.services.hr_sync_worker import HRSyncWorker
 
 
 @pytest.fixture
@@ -539,80 +538,56 @@ async def test_reports_stores_mappings_system_and_health_hardening(client):
 
 
 # ---------------------------------------------------------------------------
-# 8. AuthService & HRSyncWorker Hardening
+# 8. Pure PostgreSQL AuthService Hardening & Audit
 # ---------------------------------------------------------------------------
 
 
 @pytest.mark.asyncio
-async def test_auth_service_hardening_portal_disabled_hr_sync_and_audit():
-    # Sentinel password check
-    mapped = auth_service._extract_mongo_fields({"username": "no_pw", "status": "active"}, {})
-    assert mapped["hashed_password"] == "!DISABLED!"
-    assert verify_password("anything", mapped["hashed_password"]) is False
-
-    # _list_active_mongo_users_sync filters MarkForDelete
-    mock_col = MagicMock()
-    mock_col.find.return_value = []
-    with patch.object(auth_service, "_get_mongo_user_collection", return_value=mock_col):
-        auth_service._list_active_mongo_users_sync()
-    mongo_filter = mock_col.find.call_args[0][0]
-    assert mongo_filter["MarkForDelete"] == {"$ne": True}
+async def test_auth_service_hardening_portal_disabled_password_reset_and_audit():
+    assert verify_password("anything", "!DISABLED!") is False
 
     engine, session_factory = await _make_sqlite_session()
     try:
         async with session_factory() as db:
             # Case-insensitive create_user + AuditSecurityLog
-            with patch("app.services.auth_service.settings.AUTH_MONGO_ENABLED", False):
-                created = await auth_service.create_user(
+            created = await auth_service.create_user(
+                db,
+                UserCreate(
+                    username="  Staff.One  ",
+                    email="STAFF.ONE@namanmarket.com",
+                    full_name="Staff One",
+                    role=UserRole.STAFF,
+                    password="Password123!",
+                ),
+            )
+            assert created.username == "Staff.One"
+            with pytest.raises(ConflictError):
+                await auth_service.create_user(
                     db,
                     UserCreate(
-                        username="  Staff.One  ",
-                        email="STAFF.ONE@namanmarket.com",
-                        full_name="Staff One",
+                        username="staff.one",
+                        email="other@namanmarket.com",
+                        full_name="Dup",
                         role=UserRole.STAFF,
                         password="Password123!",
                     ),
                 )
-                assert created.username == "Staff.One"
-                with pytest.raises(ConflictError):
-                    await auth_service.create_user(
-                        db,
-                        UserCreate(
-                            username="staff.one",
-                            email="other@namanmarket.com",
-                            full_name="Dup",
-                            role=UserRole.STAFF,
-                            password="Password123!",
-                        ),
-                    )
 
-            # Password reset rejected when AUTH_MONGO_ENABLED=True
-            with patch("app.services.auth_service.settings.AUTH_MONGO_ENABLED", True):
-                with pytest.raises(ValidationError):
-                    await auth_service.update_user(db, created.id, UserUpdate(password="NewPass123!"))
-
-            # Add refresh token and deactivate_user -> sets portal_disabled=True, bumps token_version, revokes refresh tokens
+            # SuperAdmin password reset updates hash & revokes refresh tokens in PostgreSQL
             raw_rt, hash_rt, exp_rt = create_refresh_token({"sub": created.id})
             db.add(RefreshToken(user_id=created.id, token_hash=hash_rt, expires_at=exp_rt))
             await db.commit()
 
             prev_ver = created.token_version
+            await auth_service.update_user(db, created.id, UserUpdate(password="NewPass123!"))
+            assert created.token_version == prev_ver + 1
+            rt_after_reset = (await db.execute(select(RefreshToken).where(RefreshToken.token_hash == hash_rt))).scalar_one()
+            assert rt_after_reset.revoked_at is not None
+
+            # Deactivate user -> sets portal_disabled=True, bumps token_version
             deactivated = await auth_service.deactivate_user(db, created.id)
             assert deactivated.is_active is False
             assert deactivated.portal_disabled is True
-            assert deactivated.token_version == prev_ver + 1
-            rt_row = (await db.execute(select(RefreshToken).where(RefreshToken.token_hash == hash_rt))).scalar_one()
-            assert rt_row.revoked_at is not None
-
-            # HR sync must NOT reactivate a portal_disabled account
-            resynced = await auth_service._upsert_pg_shadow_user(
-                db,
-                {"username": "Staff.One", "status": "active", "fullname": "Staff One HR"},
-                store_code_to_id={},
-            )
-            await db.commit()
-            assert resynced.portal_disabled is True
-            assert resynced.is_active is False
 
             # Reactivating clears portal_disabled
             reactivated = await auth_service.update_user(db, created.id, UserUpdate(is_active=True))
@@ -624,71 +599,12 @@ async def test_auth_service_hardening_portal_disabled_hr_sync_and_audit():
             ev_types = {l.event_type for l in logs}
             assert {"USER_CREATED", "USER_DEACTIVATED", "USER_REACTIVATED"}.issubset(ev_types)
 
-            # sync_users_from_mongodb with purge_demo_accounts=False still deactivates resigned staff & revokes tokens
-            resigned = _user(uid="u-resigned", username="nv.resigned", role=UserRole.CS, is_active=True)
-            local_admin = _user(uid="u-adm-local", username="admin", role=UserRole.SUPER_ADMIN, is_active=True, is_superuser=True)
-            db.add_all([resigned, local_admin])
-            _, hash_resigned_rt, exp_resigned_rt = create_refresh_token({"sub": resigned.id})
-            db.add(RefreshToken(user_id=resigned.id, token_hash=hash_resigned_rt, expires_at=exp_resigned_rt))
-            await db.commit()
-
-            with patch.object(
-                auth_service,
-                "_list_active_mongo_users_sync",
-                return_value=[{"username": "Staff.One", "status": "active"}],
-            ):
-                summary = await auth_service.sync_users_from_mongodb(db, purge_demo_accounts=False)
-
-            assert summary["stale_accounts_deactivated"] >= 1
-            await db.refresh(resigned)
-            await db.refresh(local_admin)
-            assert resigned.is_active is False
-            assert resigned.token_version == 1
-            assert local_admin.is_active is True
-            resigned_rt = (
-                await db.execute(select(RefreshToken).where(RefreshToken.token_hash == hash_resigned_rt))
-            ).scalar_one()
-            assert resigned_rt.revoked_at is not None
-
-            # seed_branch_staff_users works without hardcoded NamAn@2026
+            # seed_branch_staff_users works without hardcoded password
             seeded = await auth_service.seed_branch_staff_users(db)
             assert len(seeded) > 0
             assert all("default_password" not in item for item in seeded)
     finally:
         await engine.dispose()
-
-
-@pytest.mark.asyncio
-async def test_hr_sync_worker_rolls_back_before_advisory_unlock():
-    mock_db = AsyncMock()
-    mock_db.bind = SimpleNamespace(dialect=SimpleNamespace(name="postgresql"))
-    lock_res = MagicMock()
-    lock_res.scalar.return_value = True
-    mock_db.execute = AsyncMock(return_value=lock_res)
-
-    class _SessionCM:
-        async def __aenter__(self):
-            return mock_db
-
-        async def __aexit__(self, exc_type, exc, tb):
-            return False
-
-    worker = HRSyncWorker()
-    fake_settings = SimpleNamespace(AUTH_MONGO_ENABLED=True, HR_SYNC_PURGE_DEMO_ACCOUNTS=False)
-    with (
-        patch("app.services.hr_sync_worker.get_settings", return_value=fake_settings),
-        patch("app.services.hr_sync_worker.AsyncSessionLocal", return_value=_SessionCM()),
-        patch(
-            "app.services.hr_sync_worker.auth_service.sync_users_from_mongodb",
-            new=AsyncMock(side_effect=RuntimeError("DB write error")),
-        ),
-    ):
-        res = await worker.sync_once(trigger="test")
-
-    assert res["success"] is False
-    mock_db.rollback.assert_awaited_once()
-    executed_sql = [str(call.args[0]) for call in mock_db.execute.await_args_list]
-    assert any("pg_advisory_unlock" in sql for sql in executed_sql)
 
 
 # ---------------------------------------------------------------------------

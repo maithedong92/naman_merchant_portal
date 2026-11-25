@@ -1443,7 +1443,7 @@
                 // Always monitor incoming GrabMart / ShopeeFood / ShopeeMart PENDING orders even on Haravan tab
                 checkUrgentPlatformOrders();
 
-                // Fetch Haravan Orders from MongoDB + Full-Scope Summary KPIs
+                // Fetch Haravan Orders from PostgreSQL + Full-Scope Summary KPIs
                 const params = new URLSearchParams();
                 params.append('page', currentFilter.page);
                 params.append('page_size', currentFilter.page_size);
@@ -3002,7 +3002,7 @@
                 pane.innerHTML = `
                     <div class="p-8 text-center text-slate-600 bg-slate-50 rounded-xl border border-slate-200">
                         <div class="text-2xl mb-1.5">🕒</div>
-                        <p class="text-[12px] font-medium">Chưa có bản ghi lịch sử nội bộ (MongoDB) cho đơn hàng này.</p>
+                        <p class="text-[12px] font-medium">Chưa có bản ghi lịch sử nội bộ cho đơn hàng này.</p>
                     </div>
                 `;
                 return;
@@ -3173,7 +3173,7 @@
                         <span>📝</span>
                         <span>Ghi Chú Đơn Hàng</span>
                     </span>
-                    <span class="text-[10.5px] text-slate-600 font-medium">Lưu tự động vào MongoDB internal.admin_notes</span>
+                    <span class="text-[10.5px] text-slate-600 font-medium">Lưu tự động vào PostgreSQL internal.admin_notes</span>
                 </div>
                 <div class="grid grid-cols-1 md:grid-cols-2 gap-3">
                     <!-- Customer Note -->

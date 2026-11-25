@@ -23,10 +23,11 @@ from app.core.exceptions import ForbiddenError, UnauthorizedError
 from app.core.security import hash_password
 from app.main import app
 from app.models.channel import Channel
+from app.models.haravan_order import HaravanOrder
 from app.models.inventory import StoreInventory
 from app.models.store import Store, StoreChannelMapping
 from app.models.user import User, UserRole
-from app.schemas.user import UserUpdate
+from app.schemas.user import UserCreate, UserUpdate
 from app.services.auth_service import auth_service
 from app.services.channel_service import (
     DEFAULT_STORES,
@@ -35,13 +36,6 @@ from app.services.channel_service import (
     is_delivery_app_store,
 )
 from app.services.haravan_order_service import haravan_order_service
-from app.services.hr_sync_worker import (
-    HRSyncWorker,
-    VN_TZ,
-    compute_next_run_utc,
-    find_due_slot_key,
-    parse_schedule_slots,
-)
 from app.services.inventory_service import InventoryService
 from app.services.channel_registry import channel_registry
 from app.modules.grabmart.adapter import GrabMartChannelAdapter
@@ -206,7 +200,7 @@ async def test_cs_api_allowed_reads_and_forbidden_mutations(db_session: AsyncSes
             assert (
                 await ac.post("/api/v1/stores", json={"code": "10099", "name": "Blocked Store"})
             ).status_code == 403
-            assert (await ac.get("/api/v1/users/hr-sync/status")).status_code == 403
+            assert (await ac.get("/api/v1/users")).status_code == 403
             assert (await ac.post("/api/v1/haravan/orders/ord-1/pack")).status_code == 403
             assert (await ac.post("/api/v1/haravan/orders/ord-1/complete", json={"actual_total": 10000})).status_code == 403
     finally:
@@ -214,43 +208,40 @@ async def test_cs_api_allowed_reads_and_forbidden_mutations(db_session: AsyncSes
 
 
 @pytest.mark.asyncio
-async def test_cs_can_dispatch_haravan_order_to_store_10008():
+async def test_cs_can_dispatch_haravan_order_to_store_10008(db_session: AsyncSession):
     cs_user = _make_user(role=UserRole.CS)
     assert haravan_order_service._has_global_access(cs_user, allow_read_only=False) is True
 
-    sample_order = {
-        "id": 999001,
-        "order_number": "#NA999001",
-        "line_items": [{"sku": "001020", "quantity": 1}],
-        "internal": {
-            "order_processing_status": "Đơn hàng mới",
-            "assigned_store": None,
-            "history": [],
-        },
-    }
-    mock_col = MagicMock()
+    db_session.add(
+        HaravanOrder(
+            id="999001",
+            order_number="#NA999001",
+            order_processing_status="Đơn hàng mới",
+            assigned_store=None,
+            payload={
+                "id": "999001",
+                "order_number": "#NA999001",
+                "line_items": [{"sku": "001020", "quantity": 1}],
+            },
+            internal={
+                "order_processing_status": "Đơn hàng mới",
+                "assigned_store": None,
+                "history": [],
+            },
+        )
+    )
+    await db_session.commit()
 
-    def _find_one(query):
-        return dict(sample_order)
-
-    def _update_one(filt, update_doc):
-        for k, v in update_doc.get("$set", {}).items():
-            if k.startswith("internal."):
-                sample_order["internal"][k.split(".", 1)[1]] = v
-        return MagicMock(modified_count=1)
-
-    mock_col.find_one.side_effect = _find_one
-    mock_col.update_one.side_effect = _update_one
+    async def _override_db():
+        yield db_session
 
     app.dependency_overrides[get_current_user] = lambda: cs_user
+    app.dependency_overrides[get_db] = _override_db
     try:
-        with (
-            patch.object(haravan_order_service, "_get_orders_collection", return_value=mock_col),
-            patch(
-                "app.services.haravan_order_service.arito_service.get_inventory_by_skus",
-                new_callable=AsyncMock,
-                return_value={"001020": {"10008": 15}},
-            ),
+        with patch(
+            "app.services.haravan_order_service.arito_service.get_inventory_by_skus",
+            new_callable=AsyncMock,
+            return_value={"001020": {"10008": 15}},
         ):
             transport = ASGITransport(app=app)
             async with AsyncClient(transport=transport, base_url="http://test") as ac:
@@ -396,76 +387,31 @@ async def test_poppies_sync_worker_skips_store_10008(db_session: AsyncSession):
 
 
 # ---------------------------------------------------------------------------
-# 3. HR Sync 2x/Day Cronjob & IT Manual RBAC Preservation
+# 3. Pure PostgreSQL User Creation, RBAC Preservation & Password Reset
 # ---------------------------------------------------------------------------
 
 
-def test_hr_cron_schedule_slots_and_due_windows():
-    assert parse_schedule_slots("07:00, 14:00") == [(7, 0), (14, 0)]
-    assert parse_schedule_slots("14:00,07:00,07:00") == [(7, 0), (14, 0)]
-    assert parse_schedule_slots("invalid") == [(7, 0), (14, 0)]
-
-    slots = [(7, 0), (14, 0)]
-    dt_0630_vn = datetime(2026, 11, 20, 6, 30, tzinfo=VN_TZ).astimezone(timezone.utc)
-    dt_0702_vn = datetime(2026, 11, 20, 7, 2, tzinfo=VN_TZ).astimezone(timezone.utc)
-    dt_1000_vn = datetime(2026, 11, 20, 10, 0, tzinfo=VN_TZ).astimezone(timezone.utc)
-    dt_1403_vn = datetime(2026, 11, 20, 14, 3, tzinfo=VN_TZ).astimezone(timezone.utc)
-    dt_1600_vn = datetime(2026, 11, 20, 16, 0, tzinfo=VN_TZ).astimezone(timezone.utc)
-
-    assert compute_next_run_utc(dt_0630_vn, slots).astimezone(VN_TZ).hour == 7
-    assert compute_next_run_utc(dt_0702_vn, slots).astimezone(VN_TZ).hour == 14
-    next_day = compute_next_run_utc(dt_1600_vn, slots).astimezone(VN_TZ)
-    assert (next_day.day, next_day.hour) == (21, 7)
-
-    executed: set[str] = set()
-    slot_morning = find_due_slot_key(dt_0702_vn, slots, executed)
-    assert slot_morning == "2026-11-20 07:00"
-    executed.add(slot_morning)
-    assert find_due_slot_key(dt_0702_vn, slots, executed) is None
-    assert find_due_slot_key(dt_1000_vn, slots, executed) is None
-
-    slot_afternoon = find_due_slot_key(dt_1403_vn, slots, executed)
-    assert slot_afternoon == "2026-11-20 14:00"
-    assert find_due_slot_key(dt_1600_vn, slots, executed) is None
-
-
 @pytest.mark.asyncio
-async def test_hr_sync_defaults_least_privilege_and_preserves_it_rbac(db_session: AsyncSession):
+async def test_pg_user_create_and_superadmin_password_reset_revokes_tokens(db_session: AsyncSession):
     await ChannelService.ensure_default_stores(db_session)
     st_10001 = (await db_session.execute(select(Store).where(Store.code == "10001"))).scalar_one()
 
-    mongo_doc = {
-        "user_id": "9001",
-        "username": "nv.cs01",
-        "email": "nv.cs01@namanmarket.com.vn",
-        "fullname": "Nguyen Van CS",
-        "phone": "0909111222",
-        "dept": "BGD - CH10001 - MKT",
-        "user_role": "admin",
-        "user_lvl": 40,
-        "status": "active",
-    }
-
-    extracted = auth_service._extract_mongo_fields(mongo_doc, {"10001": st_10001.id})
-    assert extracted["role"] == UserRole.READ_ONLY.value
-    assert extracted["store_id"] is None
-    assert extracted["is_superuser"] is False
-
-    # First sync creates user as READ_ONLY with no store
-    created_user = await auth_service._upsert_pg_shadow_user(db_session, mongo_doc, {"10001": st_10001.id})
-    await db_session.commit()
-    assert created_user.role == UserRole.READ_ONLY.value
-    assert created_user.store_id is None
+    created_user = await auth_service.create_user(
+        db_session,
+        UserCreate(
+            username="nv.cs01",
+            email="nv.cs01@namanmarket.com.vn",
+            full_name="Nguyen Van CS",
+            role=UserRole.STORE_MANAGER,
+            store_id=st_10001.id,
+            password="InitialPass123!",
+        ),
+    )
+    assert created_user.role == UserRole.STORE_MANAGER.value
+    assert created_user.store_id == st_10001.id
     assert created_user.is_superuser is False
 
-    # IT manually assigns STORE_MANAGER on branch 10001, then switches user to CS
-    await auth_service.update_user(
-        db_session,
-        created_user.id,
-        UserUpdate(role=UserRole.STORE_MANAGER, store_id=st_10001.id),
-    )
-    assert created_user.store_id == st_10001.id
-
+    # Switch to CS clears store_id unless specified
     await auth_service.update_user(
         db_session,
         created_user.id,
@@ -473,65 +419,29 @@ async def test_hr_sync_defaults_least_privilege_and_preserves_it_rbac(db_session
     )
     assert created_user.role == UserRole.CS.value
     assert created_user.store_id is None
-    assert created_user.is_superuser is False
 
-    # Subsequent HR sync updates profile fields without overwriting IT-assigned role/store/superuser
-    updated_doc = {**mongo_doc, "fullname": "Nguyen Van CS (Updated)", "phone": "0909888777"}
-    resynced_user = await auth_service._upsert_pg_shadow_user(db_session, updated_doc, {"10001": st_10001.id})
-    await db_session.commit()
-    assert resynced_user.full_name == "Nguyen Van CS (Updated)"
-    assert resynced_user.phone_number == "0909888777"
-    assert resynced_user.role == UserRole.CS.value
-    assert resynced_user.store_id is None
-    assert resynced_user.is_superuser is False
+    # SuperAdmin password reset works directly in PostgreSQL and bumps token_version
+    prev_ver = int(created_user.token_version or 0)
+    await auth_service.update_user(
+        db_session,
+        created_user.id,
+        UserUpdate(password="ResetPass456!"),
+    )
+    assert created_user.token_version == prev_ver + 1
 
-
-@pytest.mark.asyncio
-async def test_hr_sync_status_endpoint_for_super_admin():
-    admin = _make_user(uid="adm-1", username="admin", role=UserRole.SUPER_ADMIN, is_superuser=True)
-    app.dependency_overrides[get_current_user] = lambda: admin
-    try:
-        transport = ASGITransport(app=app)
-        async with AsyncClient(transport=transport, base_url="http://test") as ac:
-            res = await ac.get("/api/v1/users/hr-sync/status")
-            assert res.status_code == 200
-            data = res.json()["data"]
-            assert data["runs_per_day"] == 2
-            assert data["schedule_vn"] == "07:00, 14:00"
-    finally:
-        app.dependency_overrides.clear()
-
-    worker = HRSyncWorker()
-    worker.record_manual_run({"mongo_active_users": 12, "stale_accounts_deactivated": 0})
-    st = worker.get_status()
-    assert st["total_runs"] == 1
-    assert st["last_result"]["trigger"] == "manual"
+    # Can log in immediately with new password
+    logged_in_user, token_resp = await auth_service.authenticate_user(
+        db_session,
+        username_or_email="nv.cs01",
+        password="ResetPass456!",
+    )
+    assert logged_in_user.id == created_user.id
+    assert token_resp.access_token
 
 
 # ---------------------------------------------------------------------------
 # 4. Username-Only Login Tests (No Email Lookup)
 # ---------------------------------------------------------------------------
-
-
-def test_mongo_login_lookup_excludes_email_fields():
-    mock_col = MagicMock()
-    cursor = MagicMock()
-    cursor.limit.return_value = [
-        {"username": "nv.cs01", "user_id": "9001", "status": "active"}
-    ]
-    mock_col.find.return_value = cursor
-
-    with patch.object(auth_service, "_get_mongo_user_collection", return_value=mock_col):
-        found = auth_service._find_mongo_user_sync("nv.cs01")
-
-    assert found is not None
-    assert found["username"] == "nv.cs01"
-    query_filter = mock_col.find.call_args[0][0]
-    or_branches = query_filter.get("$or") or []
-    queried_fields = {k for branch in or_branches for k in branch.keys()}
-    assert queried_fields == {"username", "user_id"}
-    assert "email" not in queried_fields
-    assert "ECI.Email" not in queried_fields
 
 
 @pytest.mark.asyncio
@@ -549,21 +459,20 @@ async def test_pg_login_rejects_email_and_accepts_username(db_session: AsyncSess
     db_session.add(u)
     await db_session.commit()
 
-    with patch("app.services.auth_service.settings.AUTH_MONGO_ENABLED", False):
-        with pytest.raises(UnauthorizedError):
-            await auth_service.authenticate_user(
-                db_session,
-                username_or_email="cs01@namanmarket.com.vn",
-                password="StrongPass123!",
-            )
-
-        logged_in_user, token_resp = await auth_service.authenticate_user(
+    with pytest.raises(UnauthorizedError):
+        await auth_service.authenticate_user(
             db_session,
-            username_or_email="NV.CS01",
+            username_or_email="cs01@namanmarket.com.vn",
             password="StrongPass123!",
         )
-        assert logged_in_user.username == "nv.cs01"
-        assert token_resp.access_token
+
+    logged_in_user, token_resp = await auth_service.authenticate_user(
+        db_session,
+        username_or_email="NV.CS01",
+        password="StrongPass123!",
+    )
+    assert logged_in_user.username == "nv.cs01"
+    assert token_resp.access_token
 
 
 # ---------------------------------------------------------------------------
@@ -571,7 +480,7 @@ async def test_pg_login_rejects_email_and_accepts_username(db_session: AsyncSess
 # ---------------------------------------------------------------------------
 
 
-def test_templates_contain_cs_store_10008_and_hr_cron_ui():
+def test_templates_contain_cs_store_10008_and_pure_pg_users_ui():
     root = Path(__file__).resolve().parents[1] / "app" / "templates"
     base_html = (root / "base.html").read_text(encoding="utf-8")
     users_html = (root / "users.html").read_text(encoding="utf-8")
@@ -582,7 +491,8 @@ def test_templates_contain_cs_store_10008_and_hr_cron_ui():
 
     assert "5 Chi nhánh ERP" in base_html
     assert 'value="CS"' in users_html
-    assert "loadHrSyncStatus()" in users_html
+    assert "sync-mongo" not in users_html
+    assert "hr-sync" not in users_html
     assert "currentUser.role === 'CS'" in orders_html
     assert "data-store=\"10008\"" in inventory_html
     assert "canMutateInventory()" in inventory_html
@@ -626,7 +536,7 @@ async def test_lifespan_non_debug_seeds_default_stores(db_session: AsyncSession)
         patch("app.modules.shopeemart.service.shopeemart_client.hydrate_from_db", new_callable=AsyncMock),
         patch("app.modules.haravan.sync_worker.haravan_sync_worker.start_background_worker"),
         patch("app.services.poppies_sync_worker.poppies_sync_worker.start_background_worker"),
-        patch("app.services.hr_sync_worker.hr_sync_worker.start_background_worker"),
+        patch("app.services.shopeemart_sync_worker.shopeemart_sync_worker.start_background_worker"),
         patch("app.main._stop_worker", new_callable=AsyncMock),
     ):
         async with lifespan(app):

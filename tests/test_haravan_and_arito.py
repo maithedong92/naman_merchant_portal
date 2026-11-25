@@ -68,76 +68,176 @@ def test_haravan_sync_worker_normalize_order_preserves_internal():
     assert clean["total_price"] == 450000.0
 
 
-def test_haravan_sync_worker_upsert_order():
-    """Verify upsert_order uses $set and $setOnInsert to protect internal field."""
-    worker = HaravanSyncWorker()
-    mock_col = MagicMock()
-    mock_col.update_one.return_value = MagicMock(matched_count=1)
+@pytest.mark.asyncio
+async def test_haravan_sync_worker_upsert_order_preserves_internal():
+    """Verify upsert_order saves Haravan orders to PostgreSQL while preserving dispatch internal state."""
+    from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
+    from app.core.database import Base
+    from app.models.haravan_order import HaravanOrder
 
-    order_doc = {
-        "id": "112233",
-        "order_number": "#NA1122",
-        "source": "shopee",
-    }
-    success = worker.upsert_order(mock_col, order_doc)
-    assert success is True
+    engine = create_async_engine("sqlite+aiosqlite:///:memory:", echo=False)
+    async with engine.begin() as conn:
+        await conn.run_sync(Base.metadata.create_all)
+    session_local = async_sessionmaker(engine, class_=AsyncSession, expire_on_commit=False)
 
-    # Assert update_one arguments
-    mock_col.update_one.assert_called_once()
-    args, kwargs = mock_col.update_one.call_args
-    query = args[0]
-    update = args[1]
-    assert query == {"id": "112233"}
-    assert "$set" in update
-    assert update["$set"]["order_number"] == "#NA1122"
-    assert "$setOnInsert" in update
-    assert "internal" in update["$setOnInsert"]
-    assert kwargs.get("upsert") is True
+    try:
+        worker = HaravanSyncWorker(session_factory=session_local)
+        async with session_local() as db:
+            ok1 = await worker.upsert_order(
+                db,
+                {
+                    "id": "112233",
+                    "order_number": "#NA1122",
+                    "source": "shopee",
+                    "total_price": 450000,
+                    "internal": {"assigned_store": "10008"},
+                },
+            )
+            await db.commit()
+            assert ok1 is True
+
+            row = await db.get(HaravanOrder, "112233")
+            assert row is not None
+            assert row.order_number == "#NA1122"
+            assert row.assigned_store is None
+            assert row.order_processing_status == "Đơn hàng mới"
+
+            # Simulate operator dispatch assignment in DB
+            row.assigned_store = "10001"
+            row.order_processing_status = "Đã phân tuyến"
+            row.internal = {**row.internal, "assigned_store": "10001", "order_processing_status": "Đã phân tuyến"}
+            await db.commit()
+
+            # Re-sync updated Haravan payload -> internal & assigned_store MUST stay intact!
+            ok2 = await worker.upsert_order(
+                db,
+                {
+                    "id": "112233",
+                    "order_number": "#NA1122",
+                    "source": "shopee",
+                    "financial_status": "paid",
+                    "total_price": 450000,
+                },
+            )
+            await db.commit()
+            assert ok2 is True
+
+            await db.refresh(row)
+            assert row.financial_status == "paid"
+            assert row.assigned_store == "10001"
+            assert row.order_processing_status == "Đã phân tuyến"
+    finally:
+        await engine.dispose()
 
 
 @pytest.mark.asyncio
-async def test_haravan_sync_once():
-    """Verify sync_once fetches orders and writes safely to MongoDB."""
-    mock_client = MagicMock()
-    mock_client.fetch_latest_orders = AsyncMock(
-        return_value=[
-            {"id": "1", "order_number": "#NA1"},
-            {"id": "2", "order_number": "#NA2"},
-        ]
-    )
-    worker = HaravanSyncWorker(client=mock_client)
+async def test_haravan_sync_once_dual_stream_catches_missed_created_order_and_by_code():
+    """Verify sync_once merges created_at desc stream so new orders are not dropped when updated_at desc has bulk updates."""
+    from sqlalchemy import select
+    from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
+    from app.core.database import Base
+    from app.models.haravan_order import HaravanOrder
 
-    with patch.object(worker, "get_mongo_collection") as mock_get_col, \
-         patch.object(worker, "upsert_order", return_value=True) as mock_upsert:
-        mock_get_col.return_value = MagicMock()
+    engine = create_async_engine("sqlite+aiosqlite:///:memory:", echo=False)
+    async with engine.begin() as conn:
+        await conn.run_sync(Base.metadata.create_all)
+    session_local = async_sessionmaker(engine, class_=AsyncSession, expire_on_commit=False)
+
+    try:
+        bulk_updated = [
+            {
+                "id": f"old-{i}",
+                "order_number": f"#NAOLD{i}",
+                "created_at": "2026-04-21T08:00:00Z",
+                "updated_at": "2026-11-24T09:31:38Z",
+            }
+            for i in range(5)
+        ]
+        missed_created = [
+            {
+                "id": "1873718760",
+                "order_number": "26112464YTDA10",
+                "source": "shopee",
+                "created_at": "2026-11-24T09:25:21Z",
+                "updated_at": "2026-11-24T09:25:32Z",
+                "total_price": 250000,
+            }
+        ]
+
+        mock_client = MagicMock()
+        mock_client.fetch_latest_orders = AsyncMock(return_value=bulk_updated)
+        mock_client.fetch_recent_created_orders = AsyncMock(return_value=missed_created)
+        mock_client.fetch_orders_by_query = AsyncMock(
+            return_value=[
+                {
+                    "id": "1873718086",
+                    "order_number": "26112464XGDV1D",
+                    "source": "shopee",
+                    "created_at": "2026-11-24T09:24:37Z",
+                    "updated_at": "2026-11-24T09:24:47Z",
+                }
+            ]
+        )
+
+        worker = HaravanSyncWorker(client=mock_client, session_factory=session_local)
         res = await worker.sync_once(limit=10)
         assert res["success"] is True
-        assert res["processed"] == 2
-        assert worker.last_sync_count == 2
+        assert res["processed"] == 6
+        assert worker.last_sync_count == 6
+
+        by_code = await worker.sync_order_by_code("26112464XGDV1D")
+        assert by_code["success"] is True
+        assert by_code["processed"] == 1
+
+        async with session_local() as db:
+            ids = {r.order_number for r in (await db.execute(select(HaravanOrder))).scalars().all()}
+            assert "26112464YTDA10" in ids
+            assert "26112464XGDV1D" in ids
+    finally:
+        await engine.dispose()
 
 
-def test_arito_inventory_service_sync_and_ranking():
-    """Verify AritoInventoryService aggregates inventory correctly across the 4 stores."""
-    service = AritoInventoryService(mongo_uri="mongodb://localhost:27017")
-    mock_col = MagicMock()
-    # Mock aggregation results from cttk
-    mock_col.aggregate.return_value = [
-        {"_id": {"ma_vt": "SKU_BEEF", "ma_vi_tri": "10001"}, "total_qty": 15.0},
-        {"_id": {"ma_vt": "SKU_BEEF", "ma_vi_tri": "10004"}, "total_qty": 3.0},
-    ]
+@pytest.mark.asyncio
+async def test_arito_inventory_service_sync_and_ranking():
+    """Verify AritoInventoryService aggregates PostgreSQL store_inventories accurately."""
+    from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
+    from app.core.database import Base
+    from app.models.inventory import StoreInventory
+    from app.models.product import Product
+    from app.models.store import Store
 
-    with patch.object(service, "_get_cttk_collection", return_value=mock_col):
-        stock = service.get_inventory_by_skus_sync(["SKU_BEEF"])
-        assert "SKU_BEEF" in stock
-        assert stock["SKU_BEEF"]["branches"]["10001"]["stock"] == 15.0
-        assert stock["SKU_BEEF"]["branches"]["10004"]["stock"] == 3.0
-        assert stock["SKU_BEEF"]["branches"]["10005"]["stock"] == 0.0
+    engine = create_async_engine("sqlite+aiosqlite:///:memory:", echo=False)
+    async with engine.begin() as conn:
+        await conn.run_sync(Base.metadata.create_all)
+    session_local = async_sessionmaker(engine, class_=AsyncSession, expire_on_commit=False)
+
+    try:
+        async with session_local() as db:
+            st1 = Store(id="s1", code="10001", name="TD", is_active=True)
+            st4 = Store(id="s4", code="10004", name="HP", is_active=True)
+            prod = Product(id="p1", sku="SKU_BEEF", name="Beef", base_price=100000.0, is_active=True)
+            db.add_all([st1, st4, prod])
+            await db.flush()
+            db.add_all([
+                StoreInventory(store_id=st1.id, product_id=prod.id, sku="SKU_BEEF", total_stock=15.0, reserved_stock=0.0, available_stock=13.0, safety_stock=2.0),
+                StoreInventory(store_id=st4.id, product_id=prod.id, sku="SKU_BEEF", total_stock=3.0, reserved_stock=0.0, available_stock=1.0, safety_stock=2.0),
+            ])
+            await db.commit()
+
+            service = AritoInventoryService(session_factory=session_local)
+            stock = await service.get_inventory_by_skus(["SKU_BEEF"], db=db)
+            assert "SKU_BEEF" in stock
+            assert stock["SKU_BEEF"]["branches"]["10001"]["stock"] == 15.0
+            assert stock["SKU_BEEF"]["branches"]["10004"]["stock"] == 3.0
+            assert stock["SKU_BEEF"]["branches"]["10005"]["stock"] == 0.0
+    finally:
+        await engine.dispose()
 
 
 @pytest.mark.asyncio
 async def test_arito_recommend_best_store():
     """Verify recommendation algorithm picks the branch with highest stock fulfillment."""
-    service = AritoInventoryService(mongo_uri="mongodb://localhost:27017")
+    service = AritoInventoryService()
     mock_stock = {
         "SKU_MILK": {
             "sku": "SKU_MILK",
@@ -222,87 +322,101 @@ async def test_haravan_order_dispatch_workflow(mock_admin_user):
         },
     }
 
-    from app.services.haravan_order_service import haravan_order_service
+    from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
+    from app.core.database import Base
+    from app.models.haravan_order import HaravanOrder
+    from app.services.haravan_order_service import HaravanOrderService
 
-    # Mock MongoDB collection
-    mock_col = MagicMock()
-    mock_col.find_one.return_value = mock_order_doc
-    mock_col.find_one_and_update.return_value = mock_order_doc
-    mock_col.count_documents.return_value = 1
-    mock_col.find.return_value.sort.return_value.skip.return_value.limit.return_value = [mock_order_doc]
+    engine = create_async_engine("sqlite+aiosqlite:///:memory:", echo=False)
+    async with engine.begin() as conn:
+        await conn.run_sync(Base.metadata.create_all)
+    session_local = async_sessionmaker(engine, class_=AsyncSession, expire_on_commit=False)
 
-    with patch.object(haravan_order_service, "_get_orders_collection", return_value=mock_col), \
-         patch("app.services.arito_service.arito_service.get_inventory_by_skus", new_callable=AsyncMock) as mock_inv:
-        mock_inv.return_value = {"SKU_001": {"branches": {"10001": {"stock": 10.0}}}}
+    try:
+        async with session_local() as db:
+            db.add(
+                HaravanOrder(
+                    id="HV_TEST_999",
+                    order_number="#NA999",
+                    source="checkout_next",
+                    total_price=500000.0,
+                    order_processing_status="Đơn hàng mới",
+                    assigned_store=None,
+                    payload=mock_order_doc,
+                    internal=mock_order_doc["internal"],
+                )
+            )
+            await db.commit()
 
-        # 1. SuperAdmin list unassigned orders
-        orders, total = await haravan_order_service.list_orders(
-            current_user=mock_admin_user,
-            unassigned_only=True,
-        )
-        assert total == 1
-        assert orders[0]["order_number"] == "#NA999"
+        svc = HaravanOrderService(session_factory=session_local)
+        with patch("app.services.haravan_order_service.arito_service.get_inventory_by_skus", new_callable=AsyncMock) as mock_inv:
+            mock_inv.return_value = {"SKU_001": {"branches": {"10001": {"stock": 10.0}}}}
 
-        # 2. Phân tuyến đơn cho chi nhánh 10001
-        assigned = await haravan_order_service.assign_order(
-            order_id_or_sn="HV_TEST_999",
-            store_code="10001",
-            reason="Gần cửa hàng",
-            note="Khách cần gấp trước 12h",
-            current_user=mock_admin_user,
-        )
-        mock_col.find_one_and_update.assert_called()
-        # Verify snapshot and fields were updated
-        update_args = mock_col.find_one_and_update.call_args[0][1]
-        assert update_args["$set"]["internal.assigned_store"] == "10001"
-        assert update_args["$set"]["internal.order_processing_status"] == "Đã phân tuyến"
-        assert "internal.assignment_stock" in update_args["$set"]
+            # 1. SuperAdmin list unassigned orders
+            orders, total = await svc.list_orders(
+                current_user=mock_admin_user,
+                unassigned_only=True,
+            )
+            assert total == 1
+            assert orders[0]["order_number"] == "#NA999"
 
-        # 3. Nhân viên 10001 yêu cầu phân tuyến lại (thiếu hàng)
-        mock_order_doc["internal"]["assigned_store"] = "10001"
-        reassigned = await haravan_order_service.request_reassignment(
-            order_id_or_sn="HV_TEST_999",
-            reason="Cửa hàng không có hàng",
-            note="Hết thăn bò Úc tại kệ",
-            current_user=staff_10001,
-        )
-        reassign_update = mock_col.find_one_and_update.call_args[0][1]
-        assert reassign_update["$set"]["internal.assigned_store"] is None
-        assert reassign_update["$set"]["internal.order_processing_status"] == "Yêu cầu phân tuyến lại"
+            # 2. Phân tuyến đơn cho chi nhánh 10001
+            assigned = await svc.assign_order(
+                order_id_or_sn="HV_TEST_999",
+                store_code="10001",
+                reason="Gần cửa hàng",
+                note="Khách cần gấp trước 12h",
+                current_user=mock_admin_user,
+            )
+            assert assigned["internal"]["assigned_store"] == "10001"
+            assert assigned["internal"]["order_processing_status"] == "Đã phân tuyến"
+            assert "assignment_stock" in assigned["internal"]
 
-        # 4. Đóng gói đơn hàng
-        await haravan_order_service.pack_order(
-            order_id_or_sn="HV_TEST_999",
-            current_user=staff_10001,
-        )
-        pack_update = mock_col.find_one_and_update.call_args[0][1]
-        assert pack_update["$set"]["internal.order_processing_status"] == "Đã đóng gói"
+            # 3. Nhân viên 10001 yêu cầu phân tuyến lại (thiếu hàng)
+            reassigned = await svc.request_reassignment(
+                order_id_or_sn="HV_TEST_999",
+                reason="Cửa hàng không có hàng",
+                note="Hết thăn bò Úc tại kệ",
+                current_user=staff_10001,
+            )
+            assert reassigned["internal"]["assigned_store"] is None
+            assert reassigned["internal"]["order_processing_status"] == "Yêu cầu phân tuyến lại"
 
-        # 5. Gửi vận đơn
-        await haravan_order_service.ship_order(
-            order_id_or_sn="HV_TEST_999",
-            tracking_code="AHA12345678",
-            carrier="Ahamove",
-            current_user=staff_10001,
-        )
-        ship_update = mock_col.find_one_and_update.call_args[0][1]
-        assert ship_update["$set"]["internal.order_processing_status"] == "Đã gửi vận đơn"
-        assert ship_update["$set"]["internal.tracking_code"] == "AHA12345678"
+            # Re-assign back to 10001 so staff_10001 can pack/ship/complete
+            await svc.assign_order("HV_TEST_999", "10001", "Phân tuyến lại", "", mock_admin_user)
 
-        # 6. Hoàn thành đơn hàng
-        await haravan_order_service.complete_order(
-            order_id_or_sn="HV_TEST_999",
-            actual_total=505000.0,
-            actual_shipping=25000.0,
-            actual_carrier="Ahamove",
-            tracking_code="AHA12345678",
-            note="Giao thành công, khách đã trả tiền mặt",
-            current_user=staff_10001,
-        )
-        complete_update = mock_col.find_one_and_update.call_args[0][1]
-        assert complete_update["$set"]["internal.order_processing_status"] == "Hoàn thành"
-        assert complete_update["$set"]["internal.completion_info"]["actual_total"] == "505000.0"
-        assert complete_update["$set"]["internal.completion_info"]["actual_carrier"] == "Ahamove"
+            # 4. Đóng gói đơn hàng
+            packed = await svc.pack_order(
+                order_id_or_sn="HV_TEST_999",
+                current_user=staff_10001,
+            )
+            assert packed["internal"]["order_processing_status"] == "Đã đóng gói"
+
+            # 5. Gửi vận đơn
+            shipped = await svc.ship_order(
+                order_id_or_sn="HV_TEST_999",
+                tracking_code="AHA12345678",
+                carrier="Ahamove",
+                current_user=staff_10001,
+            )
+            assert shipped["internal"]["order_processing_status"] == "Đã gửi vận đơn"
+            assert shipped["internal"]["tracking_code"] == "AHA12345678"
+
+            # 6. Hoàn thành đơn hàng
+            completed = await svc.complete_order(
+                order_id_or_sn="HV_TEST_999",
+                actual_total=505000.0,
+                actual_shipping=25000.0,
+                actual_carrier="Ahamove",
+                tracking_code="AHA12345678",
+                note="Giao thành công, khách đã trả tiền mặt",
+                current_user=staff_10001,
+            )
+            assert completed["internal"]["order_processing_status"] == "Hoàn thành"
+            assert completed["internal"]["completion_info"]["actual_total"] == 505000.0
+            assert completed["internal"]["completion_info"]["actual_carrier"] == "Ahamove"
+    finally:
+        await engine.dispose()
 
 
 def test_haravan_orders_html_ui_components():
@@ -350,42 +464,67 @@ def test_haravan_orders_html_ui_components():
 
 @pytest.mark.asyncio
 async def test_haravan_incomplete_orders_filter_query(mock_admin_user):
-    """Verify that incomplete orders filter uses $nin: ['Hoàn thành', 'Đã hủy'] matching pmdonhang."""
+    """Verify that incomplete orders filter excludes Hoàn thành and Đã hủy in PostgreSQL."""
+    from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
+    from app.core.database import Base
+    from app.models.haravan_order import HaravanOrder
     from app.services.haravan_order_service import HaravanOrderService
-    svc = HaravanOrderService()
 
-    with patch.object(svc, "_get_orders_collection") as mock_get_col:
-        mock_col = MagicMock()
-        mock_col.count_documents.return_value = 10
-        mock_col.find.return_value.sort.return_value.skip.return_value.limit.return_value = []
-        mock_get_col.return_value = mock_col
+    engine = create_async_engine("sqlite+aiosqlite:///:memory:", echo=False)
+    async with engine.begin() as conn:
+        await conn.run_sync(Base.metadata.create_all)
+    session_local = async_sessionmaker(engine, class_=AsyncSession, expire_on_commit=False)
 
-        # Test incomplete_only=True
+    try:
+        async with session_local() as db:
+            db.add_all([
+                HaravanOrder(id="1", order_number="#1", order_processing_status="Đơn hàng mới", payload={"id": "1"}, internal={"order_processing_status": "Đơn hàng mới"}),
+                HaravanOrder(id="2", order_number="#2", order_processing_status="Đã phân tuyến", assigned_store="10001", payload={"id": "2"}, internal={"order_processing_status": "Đã phân tuyến", "assigned_store": "10001"}),
+                HaravanOrder(id="3", order_number="#3", order_processing_status="Hoàn thành", assigned_store="10001", payload={"id": "3"}, internal={"order_processing_status": "Hoàn thành", "assigned_store": "10001"}),
+                HaravanOrder(id="4", order_number="#4", order_processing_status="Đã hủy", payload={"id": "4"}, internal={"order_processing_status": "Đã hủy"}),
+            ])
+            await db.commit()
+
+        svc = HaravanOrderService(session_factory=session_local)
         items, total = await svc.list_orders(current_user=mock_admin_user, incomplete_only=True)
-        query = mock_col.find.call_args[0][0]
-        assert query["internal.order_processing_status"] == {"$nin": ["Hoàn thành", "Đã hủy"]}
+        assert total == 2
+        assert {i["id"] for i in items} == {"1", "2"}
 
-        # Test status="Chưa hoàn thành"
-        items, total = await svc.list_orders(current_user=mock_admin_user, status="Chưa hoàn thành")
-        query2 = mock_col.find.call_args[0][0]
-        assert query2["internal.order_processing_status"] == {"$nin": ["Hoàn thành", "Đã hủy"]}
+        items2, total2 = await svc.list_orders(current_user=mock_admin_user, status="Chưa hoàn thành")
+        assert total2 == 2
+        assert {i["id"] for i in items2} == {"1", "2"}
+
+        cnt = await svc.count_incomplete_orders(current_user=mock_admin_user)
+        assert cnt == 2
+    finally:
+        await engine.dispose()
 
 
 @pytest.mark.asyncio
 async def test_haravan_count_incomplete_orders(mock_admin_user):
-    """Verify counting incomplete orders."""
+    """Verify counting incomplete orders with cancelled_status exclusion."""
+    from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
+    from app.core.database import Base
+    from app.models.haravan_order import HaravanOrder
     from app.services.haravan_order_service import HaravanOrderService
-    svc = HaravanOrderService()
 
-    with patch.object(svc, "_get_orders_collection") as mock_get_col:
-        mock_col = MagicMock()
-        mock_col.count_documents.return_value = 28
-        mock_get_col.return_value = mock_col
+    engine = create_async_engine("sqlite+aiosqlite:///:memory:", echo=False)
+    async with engine.begin() as conn:
+        await conn.run_sync(Base.metadata.create_all)
+    session_local = async_sessionmaker(engine, class_=AsyncSession, expire_on_commit=False)
 
-        cnt = await svc.count_incomplete_orders(current_user=mock_admin_user)
-        assert cnt == 28
-        query = mock_col.count_documents.call_args[0][0]
-        assert query["internal.order_processing_status"] == {"$nin": ["Hoàn thành", "Đã hủy"]}
+    try:
+        async with session_local() as db:
+            db.add_all([
+                HaravanOrder(id="1", order_number="#1", order_processing_status="Đơn hàng mới", cancelled_status="uncancelled", payload={"id": "1"}, internal={"order_processing_status": "Đơn hàng mới"}),
+                HaravanOrder(id="2", order_number="#2", order_processing_status="Đơn hàng mới", cancelled_status="cancelled", payload={"id": "2"}, internal={"order_processing_status": "Đơn hàng mới"}),
+            ])
+            await db.commit()
+
+        svc = HaravanOrderService(session_factory=session_local)
+        assert await svc.count_incomplete_orders(current_user=mock_admin_user) == 1
+    finally:
+        await engine.dispose()
 
 
 def test_haravan_incomplete_count_api_endpoint(mock_admin_user):
@@ -429,41 +568,49 @@ def test_haravan_update_admin_note_endpoint(mock_admin_user):
 
 @pytest.mark.asyncio
 async def test_haravan_sync_once_skips_unchanged_orders():
-    """Verify HaravanSyncWorker skips redundant MongoDB writes when order version fingerprint matches."""
-    orders_batch = [
-        {
-            "id": "9001",
-            "order_number": "#NA9001",
-            "updated_at": "2026-11-07T14:00:00Z",
-            "financial_status": "paid",
-            "fulfillment_status": "notfulfilled",
-            "cancelled_status": "uncancelled",
-        },
-        {
-            "id": "9002",
-            "order_number": "#NA9002",
-            "updated_at": "2026-11-07T14:01:00Z",
-            "financial_status": "pending",
-            "fulfillment_status": "notfulfilled",
-            "cancelled_status": "uncancelled",
-        },
-    ]
-    mock_client = MagicMock()
-    mock_client.fetch_latest_orders = AsyncMock(return_value=orders_batch)
-    worker = HaravanSyncWorker(client=mock_client)
+    """Verify HaravanSyncWorker skips redundant PostgreSQL writes when order version fingerprint matches."""
+    from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
+    from app.core.database import Base
 
-    with patch.object(worker, "get_mongo_collection", return_value=MagicMock()), \
-         patch.object(worker, "upsert_order", return_value=True) as mock_upsert:
+    engine = create_async_engine("sqlite+aiosqlite:///:memory:", echo=False)
+    async with engine.begin() as conn:
+        await conn.run_sync(Base.metadata.create_all)
+    session_local = async_sessionmaker(engine, class_=AsyncSession, expire_on_commit=False)
+
+    try:
+        orders_batch = [
+            {
+                "id": "9001",
+                "order_number": "#NA9001",
+                "updated_at": "2026-11-07T14:00:00Z",
+                "financial_status": "paid",
+                "fulfillment_status": "notfulfilled",
+                "cancelled_status": "uncancelled",
+            },
+            {
+                "id": "9002",
+                "order_number": "#NA9002",
+                "updated_at": "2026-11-07T14:01:00Z",
+                "financial_status": "pending",
+                "fulfillment_status": "notfulfilled",
+                "cancelled_status": "uncancelled",
+            },
+        ]
+        mock_client = MagicMock()
+        mock_client.fetch_latest_orders = AsyncMock(return_value=orders_batch)
+        mock_client.fetch_recent_created_orders = AsyncMock(return_value=[])
+        worker = HaravanSyncWorker(client=mock_client, session_factory=session_local)
+
         res1 = await worker.sync_once(limit=10)
         assert res1["processed"] == 2
         assert res1["unchanged"] == 0
-        assert mock_upsert.call_count == 2
 
-        # Second poll with identical `updated_at` & statuses -> 0 MongoDB writes!
+        # Second poll with identical `updated_at` & statuses -> 0 DB writes!
         res2 = await worker.sync_once(limit=10)
         assert res2["processed"] == 0
         assert res2["unchanged"] == 2
-        assert mock_upsert.call_count == 2
+    finally:
+        await engine.dispose()
 
 
 def test_haravan_full_address_helper_renders_ward_district_province():

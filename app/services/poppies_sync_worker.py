@@ -174,7 +174,7 @@ class PoppiesSyncWorker:
 
                 await db.commit()
                 cttk_res = await poppies_service.sync_stock_cttk_realtime(
-                    db=db, create_missing_inventories=False, batch_size=10000
+                    db=db, create_missing_inventories=True, batch_size=10000
                 )
                 flipped_skus = cttk_res.get("availability_changed_skus") or []
                 if flipped_skus:

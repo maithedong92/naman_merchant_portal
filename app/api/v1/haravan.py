@@ -5,9 +5,10 @@ import io
 import os
 import re
 import urllib.parse
-from fastapi import APIRouter, Depends, Query, Body, UploadFile, File, Form, Response
+from fastapi import APIRouter, Depends, Query, UploadFile, File, Form, Response
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import (
     get_current_user,
@@ -17,6 +18,7 @@ from app.api.deps import (
     require_store_manager,
     require_staff,
 )
+from app.core.database import get_db
 from app.core.responses import APIResponse
 from app.models.user import User
 from app.modules.haravan.sync_worker import haravan_sync_worker
@@ -59,13 +61,24 @@ async def get_haravan_status(
     "/sync",
     response_model=APIResponse[Dict[str, Any]],
     summary="Kích hoạt đồng bộ đơn hàng Haravan thủ công",
-    description="Kích hoạt lấy ngay các đơn hàng mới nhất từ Haravan API về MongoDB (Chỉ SuperAdmin hoặc Cửa hàng trưởng).",
+    description="Kích hoạt lấy ngay các đơn hàng mới nhất (updated_at & created_at) hoặc kéo trực tiếp theo mã đơn từ Haravan API về PostgreSQL.",
 )
 async def trigger_haravan_sync(
     limit: Optional[int] = Query(50, ge=1, le=200, description="Số lượng đơn hàng cần đồng bộ"),
+    order_code: Optional[str] = Query(None, max_length=100, description="Tùy chọn mã đơn cần kéo trực tiếp từ Haravan"),
+    lookback_hours: int = Query(48, ge=1, le=168, description="Số giờ quét đơn mới theo created_at"),
     current_user: User = Depends(require_order_dispatcher),
+    db: AsyncSession = Depends(get_db),
 ):
-    result = await haravan_sync_worker.sync_once(limit=limit)
+    if order_code and order_code.strip():
+        result = await haravan_sync_worker.sync_order_by_code(order_code.strip(), db=db)
+    else:
+        result = await haravan_sync_worker.sync_once(
+            limit=limit,
+            include_created_sweep=True,
+            created_lookback_hours=lookback_hours,
+            db=db,
+        )
     if not result.get("success"):
         return APIResponse.fail(
             message=result.get("error", "Lỗi trong quá trình đồng bộ đơn hàng."),
@@ -80,15 +93,16 @@ async def trigger_haravan_sync(
 @router.get(
     "/inventory-check",
     response_model=APIResponse[Dict[str, Any]],
-    summary="Tra cứu tồn kho thực tế Arito ERP",
-    description="Tra cứu số lượng tồn kho của danh sách SKU trên 4 siêu thị Nam An Market (10001, 10004, 10005, 10006).",
+    summary="Tra cứu tồn kho thực tế ERP (PostgreSQL CTTK)",
+    description="Tra cứu số lượng tồn kho của danh sách SKU trên 5 kho/chi nhánh Nam An Market (10001, 10004, 10005, 10006, 10008).",
 )
 async def check_arito_inventory(
     skus: str = Query(..., max_length=5000, description="Danh sách SKU cách nhau bởi dấu phẩy, ví dụ: '001020,001021'"),
     current_user: User = Depends(require_order_dispatcher),
+    db: AsyncSession = Depends(get_db),
 ):
     sku_list = [s.strip() for s in skus.split(",") if s.strip()][:200]
-    stock_data = await arito_service.get_inventory_by_skus(sku_list)
+    stock_data = await arito_service.get_inventory_by_skus(sku_list, db=db)
     return APIResponse.ok(
         data=stock_data,
         message=f"Tra cứu tồn kho thành công cho {len(stock_data)} SKU.",
@@ -99,32 +113,34 @@ async def check_arito_inventory(
     "/recommend-store",
     response_model=APIResponse[Dict[str, Any]],
     summary="Gợi ý chi nhánh tối ưu để phân tuyến đơn hàng",
-    description="Phân tích tồn kho Arito của các món trong đơn hàng và đề xuất chi nhánh có đủ hàng nhất để phân tuyến.",
+    description="Phân tích tồn kho CTTK của các món trong đơn hàng và đề xuất chi nhánh có đủ hàng nhất để phân tuyến.",
 )
 async def recommend_store_for_order(
     payload: RecommendStoreRequest,
     current_user: User = Depends(require_order_dispatcher),
+    db: AsyncSession = Depends(get_db),
 ):
-    recommendation = await arito_service.recommend_best_store_for_order(payload.items)
+    recommendation = await arito_service.recommend_best_store_for_order(payload.items, db=db)
     return APIResponse.ok(
         data=recommendation,
-        message="Đề xuất chi nhánh phân tuyến thành công dựa trên tồn kho Arito.",
+        message="Đề xuất chi nhánh phân tuyến thành công dựa trên tồn kho ERP.",
     )
 
 
 @router.get(
     "/arito-status",
     response_model=APIResponse[Dict[str, Any]],
-    summary="Kiểm tra kết nối Arito ERP",
-    description="Kiểm tra trạng thái kết nối tới cơ sở dữ liệu Arito MongoDB và tổng số bản ghi tồn kho.",
+    summary="Kiểm tra trạng thái kho CTTK ERP (PostgreSQL)",
+    description="Kiểm tra trạng thái bảng tồn kho store_inventories trong PostgreSQL và tổng số bản ghi.",
 )
 async def get_arito_status(
     current_user: User = Depends(require_super_admin),
+    db: AsyncSession = Depends(get_db),
 ):
-    status_info = await asyncio.to_thread(arito_service.check_connection)
+    status_info = await arito_service.check_connection(db=db)
     return APIResponse.ok(
         data=status_info,
-        message=status_info.get("message", "Kiểm tra Arito hoàn tất."),
+        message=status_info.get("message", "Kiểm tra tồn kho ERP hoàn tất."),
     )
 
 
@@ -169,7 +185,7 @@ from app.services.haravan_order_service import haravan_order_service
     "/orders",
     response_model=APIResponse[Dict[str, Any]],
     summary="Danh sách đơn hàng Haravan Omnichannel",
-    description="Tra cứu danh sách đơn hàng Haravan từ MongoDB. Áp dụng Store Isolation RBAC: Staff chỉ thấy đơn đã phân tuyến về chi nhánh mình. SuperAdmin thấy tất cả và có thể lọc đơn chưa phân tuyến.",
+    description="Tra cứu danh sách đơn hàng Haravan từ PostgreSQL. Áp dụng Store Isolation RBAC: Staff chỉ thấy đơn đã phân tuyến về chi nhánh mình. SuperAdmin thấy tất cả và có thể lọc đơn chưa phân tuyến.",
 )
 async def list_haravan_orders(
     status: Optional[str] = Query(None, description="Lọc trạng thái xử lý nội bộ"),
@@ -181,6 +197,7 @@ async def list_haravan_orders(
     page: int = Query(1, ge=1, le=1000, description="Trang hiện tại"),
     page_size: int = Query(25, ge=1, le=100, description="Số đơn mỗi trang"),
     current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
 ):
     items, total = await haravan_order_service.list_orders(
         current_user=current_user,
@@ -192,6 +209,7 @@ async def list_haravan_orders(
         incomplete_only=incomplete_only,
         page=page,
         page_size=page_size,
+        db=db,
     )
     return APIResponse.ok(
         data={
@@ -214,10 +232,12 @@ async def list_haravan_orders(
 async def get_incomplete_count(
     store_code: Optional[str] = Query(None, description="Lọc theo mã chi nhánh"),
     current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
 ):
     count = await haravan_order_service.count_incomplete_orders(
         current_user=current_user,
         store_code=store_code,
+        db=db,
     )
     return APIResponse.ok(
         data={"count": count},
@@ -236,12 +256,14 @@ async def get_haravan_orders_summary(
     source: Optional[str] = Query(None, description="Lọc theo nguồn đơn"),
     search: Optional[str] = Query(None, description="Tìm kiếm từ khóa"),
     current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
 ):
     summary = await haravan_order_service.get_orders_summary(
         current_user=current_user,
         store_code=store_code,
         source=source,
         search=search,
+        db=db,
     )
     return APIResponse.ok(
         data=summary,
@@ -252,14 +274,15 @@ async def get_haravan_orders_summary(
 @router.get(
     "/orders/{order_id}",
     response_model=APIResponse[Dict[str, Any]],
-    summary="Chi tiết đơn hàng Haravan & Tồn kho Arito",
-    description="Lấy chi tiết 1 đơn hàng Haravan kèm theo số lượng tồn kho Arito ERP thời gian thực của các SKU tại 4 chi nhánh.",
+    summary="Chi tiết đơn hàng Haravan & Tồn kho ERP",
+    description="Lấy chi tiết 1 đơn hàng Haravan kèm theo số lượng tồn kho ERP thời gian thực của các SKU tại các chi nhánh.",
 )
 async def get_haravan_order_detail(
     order_id: str,
     current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
 ):
-    order = await haravan_order_service.get_order_detail(order_id, current_user)
+    order = await haravan_order_service.get_order_detail(order_id, current_user, db=db)
     return APIResponse.ok(
         data=order,
         message="Lấy chi tiết đơn hàng Haravan thành công.",
@@ -270,12 +293,13 @@ async def get_haravan_order_detail(
     "/orders/{order_id}/assign",
     response_model=APIResponse[Dict[str, Any]],
     summary="Phân tuyến đơn hàng cho chi nhánh",
-    description="Điều phối viên gán đơn hàng cho 1 trong 4 siêu thị Nam An (10001, 10004, 10005, 10006, 10008). Tự động chụp snapshot tồn kho Arito.",
+    description="Điều phối viên gán đơn hàng cho 1 trong 5 kho/siêu thị Nam An (10001, 10004, 10005, 10006, 10008). Tự động chụp snapshot tồn kho.",
 )
 async def assign_haravan_order(
     order_id: str,
     payload: AssignOrderRequest,
     current_user: User = Depends(require_order_dispatcher),
+    db: AsyncSession = Depends(get_db),
 ):
     updated = await haravan_order_service.assign_order(
         order_id_or_sn=order_id,
@@ -283,6 +307,7 @@ async def assign_haravan_order(
         reason=payload.reason,
         note=payload.note,
         current_user=current_user,
+        db=db,
     )
     return APIResponse.ok(
         data=updated,
@@ -300,12 +325,14 @@ async def reassign_haravan_order(
     order_id: str,
     payload: ReassignOrderRequest,
     current_user: User = Depends(require_order_operator),
+    db: AsyncSession = Depends(get_db),
 ):
     updated = await haravan_order_service.request_reassignment(
         order_id_or_sn=order_id,
         reason=payload.reason,
         note=payload.note,
         current_user=current_user,
+        db=db,
     )
     return APIResponse.ok(
         data=updated,
@@ -322,10 +349,12 @@ async def reassign_haravan_order(
 async def pack_haravan_order(
     order_id: str,
     current_user: User = Depends(require_staff),
+    db: AsyncSession = Depends(get_db),
 ):
     updated = await haravan_order_service.pack_order(
         order_id_or_sn=order_id,
         current_user=current_user,
+        db=db,
     )
     return APIResponse.ok(
         data=updated,
@@ -343,6 +372,7 @@ async def ship_haravan_order(
     order_id: str,
     payload: ShipOrderRequest,
     current_user: User = Depends(require_order_operator),
+    db: AsyncSession = Depends(get_db),
 ):
     updated = await haravan_order_service.ship_order(
         order_id_or_sn=order_id,
@@ -350,6 +380,7 @@ async def ship_haravan_order(
         carrier=payload.carrier,
         current_user=current_user,
         note=payload.note,
+        db=db,
     )
     return APIResponse.ok(
         data=updated,
@@ -361,12 +392,13 @@ async def ship_haravan_order(
     "/orders/{order_id}/complete",
     response_model=APIResponse[Dict[str, Any]],
     summary="Xác nhận hoàn thành đơn hàng",
-    description="Chốt tổng tiền thực tế, cước ship thực tế, đơn vị vận chuyển và hoàn tất đơn hàng theo đúng chuẩn pmdonhang.",
+    description="Chốt tổng tiền thực tế, cước ship thực tế, đơn vị vận chuyển và hoàn tất đơn hàng.",
 )
 async def complete_haravan_order(
     order_id: str,
     payload: CompleteOrderRequest,
     current_user: User = Depends(require_staff),
+    db: AsyncSession = Depends(get_db),
 ):
     updated = await haravan_order_service.complete_order(
         order_id_or_sn=order_id,
@@ -376,6 +408,7 @@ async def complete_haravan_order(
         tracking_code=payload.tracking_code,
         note=payload.note,
         current_user=current_user,
+        db=db,
     )
     return APIResponse.ok(
         data=updated,
@@ -393,12 +426,14 @@ async def cancel_haravan_order(
     order_id: str,
     payload: CancelOrderRequest,
     current_user: User = Depends(require_order_operator),
+    db: AsyncSession = Depends(get_db),
 ):
     updated = await haravan_order_service.cancel_order(
         order_id_or_sn=order_id,
         reason=payload.reason,
         note=payload.note,
         current_user=current_user,
+        db=db,
     )
     return APIResponse.ok(
         data=updated,
@@ -414,17 +449,19 @@ class AdminNoteRequest(BaseModel):
     "/orders/{order_id}/admin-note",
     response_model=APIResponse[Dict[str, Any]],
     summary="Cập nhật ghi chú nội bộ admin cho đơn hàng",
-    description="Lưu ghi chú nội bộ (admin_notes) và tự động ghi lịch sử thay đổi (Follow 100% pmdonhang).",
+    description="Lưu ghi chú nội bộ (admin_notes) và tự động ghi lịch sử thay đổi.",
 )
 async def update_haravan_admin_note(
     order_id: str,
     payload: AdminNoteRequest,
     current_user: User = Depends(require_order_operator),
+    db: AsyncSession = Depends(get_db),
 ):
     updated = await haravan_order_service.update_admin_note(
         order_id_or_sn=order_id,
         note=payload.note,
         current_user=current_user,
+        db=db,
     )
     return APIResponse.ok(
         data=updated,
@@ -433,20 +470,21 @@ async def update_haravan_admin_note(
 
 
 # ==============================================================================
-# QUẢN LÝ TỆP ĐÍNH KÈM ĐƠN HÀNG & VẬN ĐƠN (FOLLOW 100% PMDONHANG)
+# QUẢN LÝ TỆP ĐÍNH KÈM ĐƠN HÀNG & VẬN ĐƠN
 # ==============================================================================
 
 @router.post(
     "/orders/{order_id}/files/upload",
     response_model=APIResponse[Dict[str, Any]],
     summary="Tải lên tệp đính kèm đơn hàng hoặc vận đơn",
-    description="Tải lên tệp (PDF/Ảnh) lên máy chủ lưu trữ (namanapi.namanmarket.com) và gắn vào đơn hàng (Follow 100% pmdonhang).",
+    description="Tải lên tệp (PDF/Ảnh) lên máy chủ lưu trữ (namanapi.namanmarket.com) và gắn vào đơn hàng.",
 )
 async def upload_order_file(
     order_id: str,
     file: UploadFile = File(..., description="Tệp tin cần tải lên (PDF, PNG, JPG, WEBP)"),
     file_type: str = Form("order", description="Loại tệp: 'order' (Hóa đơn/Đơn gốc) hoặc 'tracking' (Vận đơn/Phiếu gửi)"),
     current_user: User = Depends(require_order_operator),
+    db: AsyncSession = Depends(get_db),
 ):
     if file_type not in ("order", "tracking"):
         return APIResponse.fail(
@@ -454,7 +492,7 @@ async def upload_order_file(
             error_code="INVALID_FILE_TYPE",
         )
 
-    await haravan_order_service.get_order_detail(order_id, current_user)
+    await haravan_order_service.get_order_detail(order_id, current_user, skip_live_stock=True, db=db)
 
     file_bytes = await file.read(file_service.MAX_FILE_SIZE + 1)
     if not file_bytes:
@@ -488,6 +526,7 @@ async def upload_order_file(
         file_url=file_url,
         file_name=filename,
         current_user=current_user,
+        db=db,
     )
 
     file_info = {
@@ -513,6 +552,7 @@ async def delete_order_file(
     order_id: str,
     file_type: str,
     current_user: User = Depends(require_order_operator),
+    db: AsyncSession = Depends(get_db),
 ):
     if file_type not in ("order", "tracking"):
         return APIResponse.fail(
@@ -524,6 +564,7 @@ async def delete_order_file(
         order_id_or_sn=order_id,
         file_type=file_type,
         current_user=current_user,
+        db=db,
     )
     return APIResponse.ok(
         data=updated_order,
@@ -540,11 +581,12 @@ async def download_order_file_proxy(
     order_id: str,
     file_type: str,
     current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
 ):
     if file_type not in ("order", "tracking"):
         return Response(content="Loại tệp không hợp lệ. Chỉ chấp nhận 'order' hoặc 'tracking'.", status_code=400)
 
-    order = await haravan_order_service.get_order_detail(order_id, current_user)
+    order = await haravan_order_service.get_order_detail(order_id, current_user, skip_live_stock=True, db=db)
     prefix = f"{file_type}_file"
     file_url = order.get("internal", {}).get(prefix)
     if not file_url:

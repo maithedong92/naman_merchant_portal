@@ -95,88 +95,31 @@ def read_only_user():
     )
 
 
-class _FakeMongoCursor:
-    def __init__(self, docs):
-        self._docs = list(docs)
+async def _make_haravan_sqlite_svc(docs):
+    """Build an in-memory SQLite session factory seeded with HaravanOrder docs."""
+    from app.models.haravan_order import HaravanOrder
 
-    def sort(self, field, direction):
-        reverse = direction < 0
-        self._docs.sort(key=lambda d: d.get(field) or "", reverse=reverse)
-        return self
+    engine = create_async_engine("sqlite+aiosqlite:///:memory:", echo=False)
+    async with engine.begin() as conn:
+        await conn.run_sync(Base.metadata.create_all)
+    session_local = async_sessionmaker(engine, class_=AsyncSession, expire_on_commit=False)
 
-    def skip(self, n):
-        self._docs = self._docs[n:]
-        return self
+    async with session_local() as db:
+        for d in docs:
+            payload = {k: v for k, v in d.items() if k != "internal"}
+            internal = d.get("internal") or {}
+            mirrors = HaravanOrder.extract_mirror_fields(payload, internal)
+            db.add(
+                HaravanOrder(
+                    id=str(d["id"]),
+                    **mirrors,
+                    payload=payload,
+                    internal=internal,
+                )
+            )
+        await db.commit()
 
-    def limit(self, n):
-        self._docs = self._docs[:n]
-        return self
-
-    def __iter__(self):
-        return iter(self._docs)
-
-
-class _FakeMongoCollection:
-    """Minimal subset of PyMongo collection filtering for Haravan summary unit tests."""
-
-    def __init__(self, docs):
-        self.docs = docs
-
-    @staticmethod
-    def _get_nested(doc, path):
-        cur = doc
-        for part in path.split("."):
-            if not isinstance(cur, dict) or part not in cur:
-                return _MISSING
-            cur = cur[part]
-        return cur
-
-    @classmethod
-    def _matches(cls, doc, query):
-        if not query:
-            return True
-        for key, cond in query.items():
-            if key == "$and":
-                if not all(cls._matches(doc, sub) for sub in cond):
-                    return False
-                continue
-            if key == "$or":
-                if not any(cls._matches(doc, sub) for sub in cond):
-                    return False
-                continue
-            val = cls._get_nested(doc, key)
-            if isinstance(cond, dict):
-                if "$exists" in cond:
-                    exists = val is not _MISSING
-                    if exists != bool(cond["$exists"]):
-                        return False
-                if "$ne" in cond:
-                    if val is not _MISSING and val == cond["$ne"]:
-                        return False
-                if "$nin" in cond:
-                    if val is not _MISSING and val in cond["$nin"]:
-                        return False
-                if "$in" in cond:
-                    if val is _MISSING or val not in cond["$in"]:
-                        return False
-                if "$regex" in cond:
-                    flags = re.IGNORECASE if "i" in str(cond.get("$options", "")) else 0
-                    if val is _MISSING or val is None or not re.search(cond["$regex"], str(val), flags):
-                        return False
-            else:
-                if val is _MISSING or val != cond:
-                    return False
-        return True
-
-    def count_documents(self, query):
-        return sum(1 for d in self.docs if self._matches(d, query))
-
-    def find(self, query, projection=None):
-        matched = [d for d in self.docs if self._matches(d, query)]
-        return _FakeMongoCursor(matched)
-
-
-_MISSING = object()
+    return engine, HaravanOrderService(session_factory=session_local)
 
 
 def _extract_js_function(source: str, func_name: str) -> str:
@@ -273,7 +216,8 @@ def test_orders_html_has_haravan_ship_in_popup_list_and_upload_modal():
 # 2. Accurate Full-Scope KPI Summary (Haravan & Unified Channels)
 # ==============================================================================
 
-def test_haravan_summary_counts_full_scope_independently_of_pagination(client, super_admin, staff_10001):
+@pytest.mark.asyncio
+async def test_haravan_summary_counts_full_scope_independently_of_pagination(client, super_admin, staff_10001):
     vn_tz = timezone(timedelta(hours=7))
     now_vn = datetime.now(vn_tz)
     yesterday_vn = now_vn - timedelta(days=2)
@@ -312,9 +256,9 @@ def test_haravan_summary_counts_full_scope_independently_of_pagination(client, s
         {"id": "7", "order_number": "#NA7", "cancelled_status": "cancelled", "total_price": 150000, "internal": {"order_processing_status": "Đã hủy", "assigned_store": None}},
     ]
 
-    svc = HaravanOrderService()
-    with patch.object(svc, "_get_orders_collection", return_value=_FakeMongoCollection(docs)):
-        summary_admin = svc.get_orders_summary_sync(super_admin)
+    engine, svc = await _make_haravan_sqlite_svc(docs)
+    try:
+        summary_admin = await svc.get_orders_summary(super_admin)
         assert summary_admin["total_orders"] == 7
         assert summary_admin["unassigned_count"] == 1
         assert summary_admin["assigned_count"] == 1
@@ -325,7 +269,7 @@ def test_haravan_summary_counts_full_scope_independently_of_pagination(client, s
         assert summary_admin["revenue_today"] == 520000.0
 
         # Branch user only counts store 10001A
-        summary_branch = svc.get_orders_summary_sync(staff_10001)
+        summary_branch = await svc.get_orders_summary(staff_10001)
         assert summary_branch["total_orders"] == 4
         assert summary_branch["unassigned_count"] == 0
         assert summary_branch["assigned_count"] == 1
@@ -333,6 +277,8 @@ def test_haravan_summary_counts_full_scope_independently_of_pagination(client, s
         assert summary_branch["shipped_count"] == 1
         assert summary_branch["completed_today_count"] == 1
         assert summary_branch["revenue_today"] == 520000.0
+    finally:
+        await engine.dispose()
 
     # API endpoint wiring check
     app.dependency_overrides[get_current_user] = lambda: super_admin
@@ -408,22 +354,20 @@ async def test_unified_order_summary_respects_channel_code_and_total_orders(clie
 
 @pytest.mark.asyncio
 async def test_cancel_requires_clear_detail_haravan_and_manual_platform(super_admin):
-    svc = HaravanOrderService()
-    for bad_note in ("", "   ", "Hủy", "1234"):
-        with pytest.raises(BadRequestError):
-            await svc.cancel_order("1000", "Khách hàng yêu cầu hủy", bad_note, super_admin)
+    engine_hrv, svc = await _make_haravan_sqlite_svc([
+        {"id": "1000", "order_number": "#NA1000", "internal": {"order_processing_status": "Đơn hàng mới"}},
+    ])
+    try:
+        for bad_note in ("", "   ", "Hủy", "1234"):
+            with pytest.raises(BadRequestError):
+                await svc.cancel_order("1000", "Khách hàng yêu cầu hủy", bad_note, super_admin)
 
-    # Valid detail succeeds
-    with (
-        patch.object(svc, "get_order_detail", AsyncMock(side_effect=[
-            {"id": "1000", "order_number": "#NA1000", "internal": {"order_processing_status": "Đơn hàng mới"}},
-            {"id": "1000", "order_number": "#NA1000", "internal": {"order_processing_status": "Đã hủy", "cancel_note": "Khách gọi đổi địa chỉ khác"}},
-        ])),
-        patch.object(svc, "_get_orders_collection", return_value=MagicMock()),
-        patch.object(svc, "_atomic_find_one_and_update", AsyncMock(return_value={})),
-    ):
-        cancelled = await svc.cancel_order("1000", "Khách hàng yêu cầu hủy", "Khách gọi đổi địa chỉ khác", super_admin)
-        assert cancelled["internal"]["order_processing_status"] == "Đã hủy"
+        with patch("app.services.haravan_order_service.arito_service.get_inventory_by_skus", new_callable=AsyncMock, return_value={}):
+            cancelled = await svc.cancel_order("1000", "Khách hàng yêu cầu hủy", "Khách gọi đổi địa chỉ khác", super_admin)
+            assert cancelled["internal"]["order_processing_status"] == "Đã hủy"
+            assert cancelled["internal"]["cancel_note"] == "Khách gọi đổi địa chỉ khác"
+    finally:
+        await engine_hrv.dispose()
 
     # Platform OrderService: manual CANCELLED without >= 5 char detail raises ValidationError; webhook exempt
     engine = create_async_engine("sqlite+aiosqlite:///:memory:", echo=False)
@@ -735,19 +679,60 @@ def test_cs_rbac_parity_and_toast_zindex_and_race_guards_in_templates():
 
 @pytest.mark.asyncio
 async def test_haravan_sync_worker_and_service_blocks_externally_cancelled(super_admin):
+    from sqlalchemy import select
+    from app.models.haravan_order import HaravanOrder
+
     # 1. HaravanSyncWorker flips externally cancelled docs to 'Đã hủy' (while keeping 'Hoàn thành')
-    col = MagicMock()
-    worker = HaravanSyncWorker()
-    worker.upsert_order(col, {"id": 9991, "order_number": "#NA9991", "cancelled_status": "cancelled"})
-    assert col.update_one.call_count == 2
-    first_insert = col.update_one.call_args_list[0].args[1]["$setOnInsert"]["internal"]
-    assert first_insert["order_processing_status"] == "Đã hủy"
-    second_filter = col.update_one.call_args_list[1].args[0]
-    assert second_filter["internal.order_processing_status"] == {"$nin": ["Hoàn thành", "Đã hủy"]}
-    assert col.update_one.call_args_list[1].args[1]["$set"]["internal.order_processing_status"] == "Đã hủy"
+    worker_engine = create_async_engine("sqlite+aiosqlite:///:memory:", echo=False)
+    worker_session_local = async_sessionmaker(worker_engine, class_=AsyncSession, expire_on_commit=False)
+    try:
+        async with worker_engine.begin() as conn:
+            await conn.run_sync(Base.metadata.create_all)
+
+        worker = HaravanSyncWorker()
+        async with worker_session_local() as db:
+            await worker.upsert_order(
+                db,
+                {"id": 9991, "order_number": "#NA9991", "cancelled_status": "cancelled"},
+            )
+            row_9991 = (await db.execute(select(HaravanOrder).where(HaravanOrder.id == "9991"))).scalar_one()
+            assert row_9991.order_processing_status == "Đã hủy"
+            assert row_9991.internal["order_processing_status"] == "Đã hủy"
+
+            await worker.upsert_order(
+                db,
+                {"id": 9993, "order_number": "#NA9993", "cancelled_status": "uncancelled"},
+            )
+            await worker.upsert_order(
+                db,
+                {"id": 9993, "order_number": "#NA9993", "cancelled_status": "cancelled"},
+            )
+            row_9993 = (await db.execute(select(HaravanOrder).where(HaravanOrder.id == "9993"))).scalar_one()
+            assert row_9993.order_processing_status == "Đã hủy"
+            assert row_9993.internal["order_processing_status"] == "Đã hủy"
+
+            done_row = HaravanOrder(
+                id="9994",
+                order_number="#NA9994",
+                order_processing_status="Hoàn thành",
+                cancelled_status="uncancelled",
+                total_price=1000.0,
+                payload={"id": "9994", "order_number": "#NA9994", "cancelled_status": "uncancelled"},
+                internal={"order_processing_status": "Hoàn thành", "assigned_store": "10001"},
+            )
+            db.add(done_row)
+            await db.flush()
+            await worker.upsert_order(
+                db,
+                {"id": 9994, "order_number": "#NA9994", "cancelled_status": "cancelled"},
+            )
+            row_9994 = (await db.execute(select(HaravanOrder).where(HaravanOrder.id == "9994"))).scalar_one()
+            assert row_9994.order_processing_status == "Hoàn thành"
+            assert row_9994.internal["order_processing_status"] == "Hoàn thành"
+    finally:
+        await worker_engine.dispose()
 
     # 2. HaravanOrderService blocks mutations on externally cancelled orders even with stale status
-    svc = HaravanOrderService()
     ext_cancelled = {
         "id": "9992",
         "order_number": "#NA9992",
@@ -755,7 +740,8 @@ async def test_haravan_sync_worker_and_service_blocks_externally_cancelled(super
         "line_items": [],
         "internal": {"order_processing_status": "Đơn hàng mới", "assigned_store": None},
     }
-    with patch.object(svc, "get_order_detail", AsyncMock(return_value=ext_cancelled)):
+    svc_engine, svc = await _make_haravan_sqlite_svc([ext_cancelled])
+    try:
         with pytest.raises(BadRequestError):
             await svc.assign_order("9992", "10001", "Test", "", super_admin)
         with pytest.raises(BadRequestError):
@@ -766,9 +752,12 @@ async def test_haravan_sync_worker_and_service_blocks_externally_cancelled(super
             await svc.complete_order("9992", 1000.0, 0.0, "Grab", "TRK1", "Done", super_admin)
         with pytest.raises(BadRequestError):
             await svc.cancel_order("9992", "Khách hủy", "Khách báo hủy từ trước", super_admin)
+    finally:
+        await svc_engine.dispose()
 
 
-def test_haravan_parse_vn_datetime_naive_and_money_and_unassigned_scope(super_admin, staff_10001):
+@pytest.mark.asyncio
+async def test_haravan_parse_vn_datetime_naive_and_money_and_unassigned_scope(super_admin, staff_10001):
     vn_tz = timezone(timedelta(hours=7))
     now_vn = datetime.now(vn_tz)
     yesterday_vn = now_vn - timedelta(days=2)
@@ -806,17 +795,19 @@ def test_haravan_parse_vn_datetime_naive_and_money_and_unassigned_scope(super_ad
         },
     ]
 
-    svc = HaravanOrderService()
-    with patch.object(svc, "_get_orders_collection", return_value=_FakeMongoCollection(docs)):
-        sum_admin = svc.get_orders_summary_sync(super_admin)
+    engine, svc = await _make_haravan_sqlite_svc(docs)
+    try:
+        sum_admin = await svc.get_orders_summary(super_admin)
         assert sum_admin["completed_today_count"] == 1
         assert sum_admin["revenue_today"] == 1250000.0
 
         # Branch user & store-filtered admin must BOTH get 0 items for unassigned_only=True
-        items_staff, total_staff = svc.list_orders_sync(current_user=staff_10001, unassigned_only=True)
+        items_staff, total_staff = await svc.list_orders(current_user=staff_10001, unassigned_only=True)
         assert (items_staff, total_staff) == ([], 0)
-        items_adm_store, total_adm_store = svc.list_orders_sync(current_user=super_admin, store_code="10001A", unassigned_only=True)
+        items_adm_store, total_adm_store = await svc.list_orders(current_user=super_admin, store_code="10001A", unassigned_only=True)
         assert (items_adm_store, total_adm_store) == ([], 0)
+    finally:
+        await engine.dispose()
 
 
 @pytest.mark.asyncio

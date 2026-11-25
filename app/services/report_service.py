@@ -11,6 +11,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
 from app.models.channel import Channel
+from app.models.haravan_order import HaravanOrder
 from app.models.order import UnifiedOrder, UnifiedOrderStatus
 from app.models.store import Store
 from app.schemas.report import (
@@ -112,7 +113,7 @@ class ReportService:
         return resolved_from, resolved_to
 
     @classmethod
-    def _fetch_haravan_orders_for_report(
+    async def _fetch_haravan_orders_for_report(
         cls,
         db: Any,
         from_date: Optional[date] = None,
@@ -124,28 +125,30 @@ class ReportService:
         existing_keys: Optional[Set[str]] = None,
     ) -> List[Any]:
         """
-        Resiliently fetch Haravan Omnichannel orders from MongoDB for unified reporting,
+        Resiliently fetch Haravan Omnichannel orders from PostgreSQL for unified reporting,
         deduplicating any orders already present in PostgreSQL unified_orders.
         """
         if not isinstance(db, AsyncSession):
             return []
 
+        from_dt = datetime.combine(from_date, time.min, tzinfo=VN_TZ).astimezone(timezone.utc) if from_date else None
+        to_dt = datetime.combine(to_date, time.max, tzinfo=VN_TZ).astimezone(timezone.utc) if to_date else None
+
         try:
-            from app.modules.haravan.sync_worker import haravan_sync_worker
-
-            col = haravan_sync_worker.get_mongo_collection()
-            mongo_query: Dict[str, Any] = {}
+            stmt = select(HaravanOrder).order_by(HaravanOrder.haravan_created_at.desc().nullslast())
             if store_code:
-                mongo_query["internal.assigned_store"] = str(store_code)
-
-            docs = list(col.find(mongo_query).sort("created_at", -1).limit(2000))
+                stmt = stmt.where(HaravanOrder.assigned_store == str(store_code))
+            if from_dt:
+                stmt = stmt.where(HaravanOrder.haravan_created_at >= from_dt)
+            if to_dt:
+                stmt = stmt.where(HaravanOrder.haravan_created_at <= to_dt)
+            rows = (await db.execute(stmt.limit(5000))).scalars().all()
+            docs = [row.to_dict() for row in rows]
         except Exception as ex:
-            logger.debug(f"Skipping Haravan MongoDB in report aggregation: {ex}")
+            logger.debug(f"Skipping Haravan PostgreSQL in report aggregation: {ex}")
             return []
 
         seen = set(existing_keys or set())
-        from_dt = datetime.combine(from_date, time.min, tzinfo=VN_TZ).astimezone(timezone.utc) if from_date else None
-        to_dt = datetime.combine(to_date, time.max, tzinfo=VN_TZ).astimezone(timezone.utc) if to_date else None
         search_kw = search.strip().lower() if search and search.strip() else None
 
         results: List[Any] = []
@@ -311,7 +314,7 @@ class ReportService:
         pg_discounts = float(sum_row[6] or 0.0)
         pg_delivery_fees = float(sum_row[7] or 0.0)
 
-        # Lightweight key projection for MongoDB deduplication
+        # Lightweight key projection for Haravan deduplication
         keys_stmt = (
             select(
                 UnifiedOrder.channel_order_id,
@@ -334,8 +337,7 @@ class ReportService:
                 if disp_id:
                     existing_keys.add(str(disp_id).strip())
 
-        hrv_orders = await asyncio.to_thread(
-            cls._fetch_haravan_orders_for_report,
+        hrv_orders = await cls._fetch_haravan_orders_for_report(
             db=db,
             from_date=resolved_from,
             to_date=resolved_to,
@@ -344,7 +346,7 @@ class ReportService:
             existing_keys=existing_keys,
         )
 
-        # Combine PG SQL aggregates + Haravan Mongo orders
+        # Combine PG SQL aggregates + Haravan PostgreSQL orders
         hrv_total = len(hrv_orders)
         hrv_completed = sum(1 for o in hrv_orders if o.status == UnifiedOrderStatus.DELIVERED)
         hrv_cancelled = sum(1 for o in hrv_orders if o.status == UnifiedOrderStatus.CANCELLED)
@@ -663,7 +665,7 @@ class ReportService:
         res = await db.execute(stmt)
         orders: List[Any] = list(res.scalars().all())
 
-        # Merge Haravan MongoDB orders when running against a live AsyncSession
+        # Merge Haravan PostgreSQL orders when running against a live AsyncSession
         existing_keys: Set[str] = set()
         if isinstance(db, AsyncSession):
             keys_stmt = (
@@ -685,8 +687,7 @@ class ReportService:
                 if disp_id:
                     existing_keys.add(str(disp_id).strip())
 
-        hrv_orders = await asyncio.to_thread(
-            cls._fetch_haravan_orders_for_report,
+        hrv_orders = await cls._fetch_haravan_orders_for_report(
             db=db,
             from_date=resolved_from,
             to_date=resolved_to,
@@ -865,8 +866,7 @@ class ReportService:
                 break
             offset += len(batch)
 
-        hrv_orders = await asyncio.to_thread(
-            cls._fetch_haravan_orders_for_report,
+        hrv_orders = await cls._fetch_haravan_orders_for_report(
             db=db,
             from_date=resolved_from,
             to_date=resolved_to,

@@ -222,10 +222,7 @@ def test_auth_failed_login_triggers_lockout_and_blocks_subsequent_login(client):
     mock_exec_res.scalar_one_or_none.return_value = locked_candidate
     mock_db.execute = AsyncMock(return_value=mock_exec_res)
 
-    with (
-        patch("app.services.auth_service.settings.AUTH_MONGO_ENABLED", False),
-        patch("app.services.auth_service.auth_service.log_security_event", new=AsyncMock()),
-    ):
+    with patch("app.services.auth_service.auth_service.log_security_event", new=AsyncMock()):
         # Attempt hitting MAX_FAILED_LOGIN_ATTEMPTS locks the account
         res_fail = client.post(
             "/api/v1/auth/login",
@@ -733,10 +730,11 @@ def test_haravan_arito_status_rbac_and_success(client, admin_user, staff_user):
     app.dependency_overrides[get_current_user] = lambda: admin_user
     with patch(
         "app.api.v1.haravan.arito_service.check_connection",
+        new_callable=AsyncMock,
         return_value={
             "connected": True,
-            "database": "arito_database",
-            "collection": "cttk",
+            "database": "postgresql",
+            "collection": "store_inventories",
             "total_records": 999,
             "message": "OK",
         },
@@ -744,41 +742,61 @@ def test_haravan_arito_status_rbac_and_success(client, admin_user, staff_user):
         res = client.get("/api/v1/haravan/arito-status")
     assert res.status_code == 200
     assert res.json()["data"]["connected"] is True
+    assert res.json()["data"]["database"] == "postgresql"
     assert res.json()["data"]["total_records"] == 999
 
 
 @pytest.mark.asyncio
 async def test_arito_service_check_connection_and_inventory_error_handling():
-    service = AritoInventoryService()
+    from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
+    from app.core.database import Base
+    from app.models.inventory import StoreInventory
+    from app.models.product import Product
+    from app.models.store import Store
 
-    # check_connection success
-    mock_col = MagicMock()
-    mock_col.estimated_document_count.return_value = 1234
-    with patch.object(service, "_get_cttk_collection", return_value=mock_col):
-        ok_res = service.check_connection()
-    assert ok_res["connected"] is True
-    assert ok_res["total_records"] == 1234
+    engine = create_async_engine("sqlite+aiosqlite:///:memory:", echo=False)
+    async with engine.begin() as conn:
+        await conn.run_sync(Base.metadata.create_all)
+    session_local = async_sessionmaker(engine, class_=AsyncSession, expire_on_commit=False)
 
-    # check_connection failure
-    with patch.object(service, "_get_cttk_collection", side_effect=RuntimeError("Mongo unreachable")):
-        err_res = service.check_connection()
-    assert err_res["connected"] is False
-    assert err_res["total_records"] == 0
+    try:
+        async with session_local() as db:
+            st = Store(id="st-10001", code="10001", name="TD", is_active=True)
+            prod = Product(id="p-sku1", sku="SKU001", name="Item 1", base_price=10000.0, is_active=True)
+            db.add_all([st, prod])
+            await db.flush()
+            db.add(
+                StoreInventory(
+                    store_id=st.id,
+                    product_id=prod.id,
+                    sku="SKU001",
+                    total_stock=15.0,
+                    reserved_stock=0.0,
+                    available_stock=13.0,
+                    safety_stock=2.0,
+                )
+            )
+            await db.commit()
 
-    # get_inventory_by_skus empty input
-    assert await service.get_inventory_by_skus([]) == {}
+            service = AritoInventoryService(session_factory=session_local)
+            ok_res = await service.check_connection(db=db)
+            assert ok_res["connected"] is True
+            assert ok_res["database"] == "postgresql"
+            assert ok_res["total_records"] == 1
 
-    # get_inventory_by_skus aggregation success (normalizes 10001A -> 10001)
-    mock_col.aggregate.return_value = [
-        {"_id": {"ma_vt": "SKU001", "ma_vi_tri": "10001A"}, "total_qty": 15.0}
-    ]
-    with patch.object(service, "_get_cttk_collection", return_value=mock_col):
-        inv = await service.get_inventory_by_skus(["SKU001"])
-    assert inv["SKU001"]["branches"]["10001"]["stock"] == 15.0
-    assert inv["SKU001"]["total_stock_all_branches"] == 15.0
+            inv = await service.get_inventory_by_skus(["SKU001"], db=db)
+            assert inv["SKU001"]["branches"]["10001"]["stock"] == 15.0
+            assert inv["SKU001"]["total_stock_all_branches"] == 15.0
 
-    # get_inventory_by_skus error handling returns {}
-    mock_col.aggregate.side_effect = RuntimeError("Aggregation timeout")
-    with patch.object(service, "_get_cttk_collection", return_value=mock_col):
-        inv_err = await service.get_inventory_by_skus(["SKU001"])
-    assert inv_err == {}
+        # check_connection and inventory failure handling
+        failing_db = AsyncMock()
+        failing_db.execute = AsyncMock(side_effect=RuntimeError("DB unreachable"))
+        service_err = AritoInventoryService()
+        err_res = await service_err.check_connection(db=failing_db)
+        assert err_res["connected"] is False
+        assert err_res["total_records"] == 0
+
+        assert await service_err.get_inventory_by_skus([]) == {}
+        assert await service_err.get_inventory_by_skus(["SKU001"], db=failing_db) == {}
+    finally:
+        await engine.dispose()

@@ -404,17 +404,19 @@ def test_python_dependencies_are_strictly_pinned():
         for line in (ROOT_DIR / "requirements.txt").read_text(encoding="utf-8").splitlines()
         if line.strip() and not line.strip().startswith("#")
     ]
-    assert len(req_lines) >= 18
+    assert len(req_lines) >= 17
     for line in req_lines:
         assert "==" in line, f"Unpinned requirement in requirements.txt: {line}"
         assert not any(op in line for op in (">=", "<=", "~=", "!="))
 
     req_names = {re.split(r"[\[=]", line)[0].lower().replace("-", "_") for line in req_lines}
-    for required in ("pymongo", "typing_extensions", "cryptography", "email_validator"):
+    assert "pymongo" not in req_names
+    for required in ("typing_extensions", "cryptography", "email_validator"):
         assert required in req_names
 
     pyproject_text = (ROOT_DIR / "pyproject.toml").read_text(encoding="utf-8")
-    for pkg in ("pymongo==", "typing_extensions==", "cryptography=="):
+    assert "pymongo" not in pyproject_text
+    for pkg in ("typing_extensions==", "cryptography=="):
         assert pkg in pyproject_text
 
 
@@ -446,7 +448,8 @@ def test_docker_nginx_alembic_and_hygiene_files():
     assert "PUBLIC_BASE_URL=" in env_example
     assert "SECRETS_ENCRYPTION_KEY=" in env_example
     assert "ssl=require" in env_example
-    assert "tls=true" in env_example
+    assert "MONGO_URI" not in env_example
+    assert "AUTH_MONGO_ENABLED" not in env_example
 
     alembic_env = (ROOT_DIR / "alembic" / "env.py").read_text(encoding="utf-8")
     assert '.replace("%", "%%")' in alembic_env
