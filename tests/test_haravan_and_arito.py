@@ -325,11 +325,12 @@ def test_haravan_orders_html_ui_components():
 
     # 3. Haravan Modals (Follow 100% pmdonhang)
     assert "haravan-assign-modal" in html
-    assert "Tồn Kho Thực Tế Arito ERP (4 Siêu Thị)" in html
+    assert "Tồn Kho Thực Tế Arito ERP (5 Chi Nhánh &amp; Kho)" in html
     assert "10001 (21TD)" in html
     assert "10004 (46NLB)" in html
     assert "10005 (17MCT)" in html
     assert "10006 (303NVT)" in html
+    assert "10008 (Ecom)" in html
 
     assert "haravan-reassign-modal" in html
     assert "Cửa hàng không có hàng" in html

@@ -23,10 +23,11 @@ class AritoInventoryService:
         "10004": "46 Hưng Phúc, Phú Mỹ Hưng Q.7",
         "10005": "17 Mai Chí Thọ, Thủ Đức",
         "10006": "303 Nguyễn Văn Trỗi, Phú Nhuận",
-        "10008": "Kho Tổng",
+        "10008": "Kho Tổng / Ecom",
     }
 
     RETAIL_BRANCHES = ("10001", "10004", "10005", "10006")
+    DISPATCH_BRANCHES = ("10001", "10004", "10005", "10006", "10008")
 
     def __init__(self, mongo_uri: Optional[str] = None):
         self.settings = get_settings()
@@ -176,23 +177,23 @@ class AritoInventoryService:
             return {"recommended_store": None, "reason": "Đơn hàng không có mã SKU"}
 
         stock_data = await self.get_inventory_by_skus(skus)
-        store_scores: Dict[str, int] = {code: 0 for code in self.RETAIL_BRANCHES}
+        store_scores: Dict[str, int] = {code: 0 for code in self.DISPATCH_BRANCHES}
         store_missing_skus: Dict[str, List[str]] = {
-            code: [] for code in self.RETAIL_BRANCHES
+            code: [] for code in self.DISPATCH_BRANCHES
         }
 
         for sku, req_qty in sku_qty_map.items():
             sku_info = stock_data.get(sku, {})
             branches = sku_info.get("branches", {})
 
-            for code in self.RETAIL_BRANCHES:
+            for code in self.DISPATCH_BRANCHES:
                 curr_stock = float(branches.get(code, {}).get("stock", 0.0))
                 if curr_stock >= req_qty:
                     store_scores[code] += 1
                 else:
                     store_missing_skus[code].append(sku)
 
-        # Sắp xếp 4 siêu thị bán lẻ theo số lượng sản phẩm đáp ứng đủ nhiều nhất
+        # Sắp xếp các chi nhánh (ưu tiên 4 siêu thị bán lẻ khi bằng điểm, fallback Kho 10008 khi thiếu hàng ở siêu thị)
         sorted_stores = sorted(
             store_scores.items(), key=lambda kv: kv[1], reverse=True
         )

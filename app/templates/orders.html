@@ -161,7 +161,7 @@
     </div>
 
     <!-- Apple Retail Metric & Workflow Pipeline Stage Cards -->
-    <div class="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3" id="pipeline-stage-tabs">
+    <div class="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3" id="pipeline-stage-tabs">
         <!-- Stage 1: Cần Duyệt Ngay -->
         <button type="button" onclick="setPipelineStage('URGENT')" id="pipeline-tab-urgent" class="pipeline-tab text-left bg-gradient-to-br from-amber-50 to-amber-100/60 rounded-2xl p-4 border border-amber-200/80 apple-shadow cursor-pointer relative overflow-hidden">
             <div class="flex items-center justify-between">
@@ -219,18 +219,6 @@
             <div class="mt-2 flex items-baseline justify-between gap-1.5">
                 <span id="kpi-revenue-today" class="text-lg font-black font-mono text-emerald-700 whitespace-nowrap">0 ₫</span>
                 <span id="kpi-delivered-count" class="text-[11px] font-bold text-slate-500 whitespace-nowrap shrink-0">0 đơn</span>
-            </div>
-        </button>
-
-        <!-- Stage 6: Tất Cả Đơn -->
-        <button type="button" onclick="setPipelineStage('ALL')" id="pipeline-tab-all" class="pipeline-tab text-left bg-white rounded-2xl p-4 border border-slate-200/80 apple-shadow cursor-pointer">
-            <div class="flex items-center justify-between">
-                <span class="text-xs font-bold uppercase tracking-wider text-slate-500">6. Tất Cả Đơn</span>
-                <span class="w-2 h-2 rounded-full bg-slate-400"></span>
-            </div>
-            <div class="mt-2 flex items-baseline justify-between">
-                <span id="kpi-all-count" class="text-3xl font-black font-mono text-slate-900">--</span>
-                <span class="text-[11px] font-medium text-slate-500">Toàn bộ</span>
             </div>
         </button>
     </div>
@@ -597,7 +585,7 @@
 <!-- Modal 5: Haravan Order Store Assignment Modal with Live Arito ERP Stock (Option 3 Apple Retail) -->
 <!-- ======================================================================= -->
 <div id="haravan-assign-modal" class="hidden fixed inset-0 z-[9999] overflow-y-auto bg-slate-950/50 backdrop-blur-sm flex items-center justify-center p-4" style="display: none;">
-    <div class="bg-white rounded-3xl max-w-3xl w-full p-6 sm:p-7 border border-slate-200/80 apple-shadow relative text-slate-900 max-h-[92vh] overflow-y-auto" onclick="event.stopPropagation()">
+    <div class="bg-white rounded-3xl max-w-4xl w-full p-6 sm:p-7 border border-slate-200/80 apple-shadow relative text-slate-900 max-h-[92vh] overflow-y-auto" onclick="event.stopPropagation()">
         <div class="flex items-center justify-between pb-4 border-b border-slate-100">
             <div>
                 <div class="flex items-center space-x-2 mb-1">
@@ -621,7 +609,7 @@
         <div class="my-4 space-y-2.5">
             <div class="flex items-center justify-between">
                 <div class="flex items-center space-x-2">
-                    <span class="text-xs font-bold text-slate-900">Tồn Kho Thực Tế Arito ERP (4 Siêu Thị)</span>
+                    <span class="text-xs font-bold text-slate-900">Tồn Kho Thực Tế Arito ERP (5 Chi Nhánh &amp; Kho)</span>
                     <span class="text-[10px] px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 font-bold">LIVE SYNC</span>
                 </div>
                 <span class="text-xs text-slate-400">Dữ liệu từ Arito ERP DB</span>
@@ -644,6 +632,7 @@
                                 <th class="px-2.5 py-2.5 text-center bg-amber-50/50">10004 (46NLB)</th>
                                 <th class="px-2.5 py-2.5 text-center bg-emerald-50/50">10005 (17MCT)</th>
                                 <th class="px-2.5 py-2.5 text-center bg-purple-50/50">10006 (303NVT)</th>
+                                <th class="px-2.5 py-2.5 text-center bg-slate-100/80">10008 (Ecom)</th>
                             </tr>
                         </thead>
                         <tbody id="assign-modal-stock-tbody" class="divide-y divide-slate-100 font-mono text-xs">
@@ -1328,8 +1317,7 @@
             'PREPARING': 'pipeline-tab-preparing',
             'READY': 'pipeline-tab-ready',
             'DELIVERING': 'pipeline-tab-delivering',
-            'COMPLETED': 'pipeline-tab-completed',
-            'ALL': 'pipeline-tab-all'
+            'COMPLETED': 'pipeline-tab-completed'
         };
 
         Object.keys(stageMap).forEach(key => {
@@ -1539,9 +1527,6 @@
         document.getElementById('kpi-delivering-count').textContent = s.delivering_count;
         document.getElementById('kpi-delivered-count').textContent = `${s.delivered_today_count || 0} đơn`;
         document.getElementById('kpi-revenue-today').textContent = formatVND(s.revenue_today);
-        const totalAll = (s.pending_count || 0) + (s.preparing_count || 0) + (s.ready_count || 0) + (s.delivering_count || 0) + (s.delivered_today_count || 0);
-        const allEl = document.getElementById('kpi-all-count');
-        if (allEl) allEl.textContent = (s.total_orders !== undefined && s.total_orders !== null) ? s.total_orders : totalAll;
 
         // Header Pending Badge & Platform Urgent Pill Badge
         const navBadge = document.getElementById('nav-pending-orders-badge');
@@ -1573,8 +1558,6 @@
         document.getElementById('kpi-delivering-count').textContent = s.shipped_count || 0;
         document.getElementById('kpi-delivered-count').textContent = `${s.completed_today_count || 0} đơn`;
         document.getElementById('kpi-revenue-today').textContent = formatVND(s.revenue_today || 0);
-        const allEl = document.getElementById('kpi-all-count');
-        if (allEl) allEl.textContent = s.total_orders !== undefined ? s.total_orders : 0;
     }
 
     // Play chime & toast alert when new pending quick-commerce orders appear
@@ -3925,7 +3908,7 @@
 
         subtitle.textContent = `Đang tải chi tiết đơn hàng & kiểm tra tồn kho Arito ERP...`;
         summary.innerHTML = `<div class="col-span-3 text-center text-gray-400">Đang tải thông tin...</div>`;
-        tbody.innerHTML = `<tr><td colspan="6" class="p-6 text-center text-gray-400">Đang đối chiếu dữ liệu tồn kho từ Arito ERP...</td></tr>`;
+        tbody.innerHTML = `<tr><td colspan="7" class="p-6 text-center text-gray-400">Đang đối chiếu dữ liệu tồn kho từ Arito ERP...</td></tr>`;
         recBox.classList.add('hidden');
         modal.classList.remove('hidden');
         modal.style.display = 'flex';
@@ -3964,19 +3947,32 @@
             const lineItems = o.line_items || [];
             let tbodyHtml = '';
 
+            const readBranchStock = (skuStock, code) => {
+                if (skuStock && skuStock.branches && skuStock.branches[code] && typeof skuStock.branches[code].stock === 'number') {
+                    return skuStock.branches[code].stock;
+                }
+                if (skuStock && skuStock.raw_locations) {
+                    if (typeof skuStock.raw_locations[code + 'A'] === 'number') return skuStock.raw_locations[code + 'A'];
+                    if (typeof skuStock.raw_locations[code] === 'number') return skuStock.raw_locations[code];
+                }
+                return 0;
+            };
+
             lineItems.forEach(it => {
                 const sku = it.sku || '';
                 const reqQty = Number(it.quantity || 1);
                 const skuStock = liveStock[sku] || { branches: {} };
-                const b10001 = Number((skuStock.branches && skuStock.branches['10001'] && skuStock.branches['10001'].stock) || 0);
-                const b10004 = Number((skuStock.branches && skuStock.branches['10004'] && skuStock.branches['10004'].stock) || 0);
-                const b10005 = Number((skuStock.branches && skuStock.branches['10005'] && skuStock.branches['10005'].stock) || 0);
-                const b10006 = Number((skuStock.branches && skuStock.branches['10006'] && skuStock.branches['10006'].stock) || 0);
+                const b10001 = Number(readBranchStock(skuStock, '10001'));
+                const b10004 = Number(readBranchStock(skuStock, '10004'));
+                const b10005 = Number(readBranchStock(skuStock, '10005'));
+                const b10006 = Number(readBranchStock(skuStock, '10006'));
+                const b10008 = Number(readBranchStock(skuStock, '10008'));
 
                 const getCell = (stk) => {
                     const numStk = Number(stk || 0);
                     const ok = numStk >= reqQty;
-                    return `<td class="px-2 py-1.5 text-center ${ok ? 'text-[#448361] font-semibold bg-[#EDF3EC]/70' : 'text-[#D44C47] font-medium bg-[#FDEBEC]/70'}">${numStk}</td>`;
+                    const displayStk = Number(numStk.toFixed(2)).toString();
+                    return `<td class="px-2 py-1.5 text-center ${ok ? 'text-[#448361] font-semibold bg-[#EDF3EC]/70' : 'text-[#D44C47] font-medium bg-[#FDEBEC]/70'}">${displayStk}</td>`;
                 };
 
                 tbodyHtml += `
@@ -3990,10 +3986,11 @@
                         ${getCell(b10004)}
                         ${getCell(b10005)}
                         ${getCell(b10006)}
+                        ${getCell(b10008)}
                     </tr>
                 `;
             });
-            tbody.innerHTML = tbodyHtml || `<tr><td colspan="6" class="p-4 text-center text-[#787774]">Đơn hàng không có mặt hàng nào.</td></tr>`;
+            tbody.innerHTML = tbodyHtml || `<tr><td colspan="7" class="p-4 text-center text-[#787774]">Đơn hàng không có mặt hàng nào.</td></tr>`;
 
             // Call recommendation API
             try {

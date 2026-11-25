@@ -394,7 +394,12 @@ async def test_unified_order_summary_respects_channel_code_and_total_orders(clie
     assert "/api/v1/haravan/summary" in load_fn
     assert "summaryParams.append('channel_code', currentFilter.channel_code)" in load_fn
     summary_fn = _extract_js_function(html, "renderSummary")
-    assert "s.total_orders !== undefined && s.total_orders !== null" in summary_fn
+    assert "kpi-pending-count" in summary_fn
+    assert "kpi-preparing-count" in summary_fn
+    assert "kpi-ready-count" in summary_fn
+    assert "kpi-delivering-count" in summary_fn
+    assert "kpi-revenue-today" in summary_fn
+    assert "kpi-all-count" not in summary_fn
 
 
 # ==============================================================================
