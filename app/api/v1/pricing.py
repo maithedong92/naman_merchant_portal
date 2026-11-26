@@ -180,3 +180,29 @@ async def poppies_price_change_webhook(
         headers=redact_sensitive_headers(dict(request.headers)),
     )
     return APIResponse.ok(data=res)
+
+
+poppies_webhook_alias_router = APIRouter(
+    prefix="/webhooks/poppies",
+    tags=["Poppies Webhooks"],
+)
+
+
+@poppies_webhook_alias_router.post("/channel-status", status_code=status.HTTP_200_OK)
+async def poppies_channel_status_webhook_alias(
+    request: Request,
+    payload: Dict[str, Any],
+    db: AsyncSession = Depends(get_db),
+    x_poppies_webhook_key: Optional[str] = Header(None, alias="X-Poppies-Webhook-Key"),
+    x_event_id: Optional[str] = Header(None, alias="X-Event-Id"),
+    idempotency_key: Optional[str] = Header(None, alias="Idempotency-Key"),
+):
+    """Alias route for Poppies channel publish/pricing status webhook (same auth & idempotency)."""
+    return await poppies_price_change_webhook(
+        request=request,
+        payload=payload,
+        db=db,
+        x_poppies_webhook_key=x_poppies_webhook_key,
+        x_event_id=x_event_id,
+        idempotency_key=idempotency_key,
+    )

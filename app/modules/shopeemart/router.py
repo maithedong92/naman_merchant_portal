@@ -1057,6 +1057,14 @@ async def push_erp_sku_to_shopee(
     await shopeemart_client.hydrate_from_db(db)
     target_mart_shop = req.shop_id or shopeemart_client.get_mart_shop_id() or None
 
+    raw_hsd = (meta.get("tthh") or {}).get("hsd") if isinstance(meta.get("tthh"), dict) else None
+    shelf_life_days: Optional[int] = None
+    if raw_hsd is not None:
+        try:
+            shelf_life_days = int(float(raw_hsd))
+        except (TypeError, ValueError):
+            shelf_life_days = None
+
     push_result = await shopeemart_client.push_erp_product_to_shopee(
         sku=product.sku,
         name=eff_sm_name,
@@ -1069,6 +1077,8 @@ async def push_erp_sku_to_shopee(
         shop_id=target_mart_shop,
         category_id=req.category_id,
         net_weight_kg=net_weight_val,
+        country_origin=meta.get("countryOrigin"),
+        shelf_life_days=shelf_life_days,
     )
 
     shopee_resp = push_result.get("shopee_response") or {}
@@ -1076,8 +1086,8 @@ async def push_erp_sku_to_shopee(
     used_shop_id = str(push_result.get("shop_id") or "").strip()
     if created_item_id:
         meta["shopee_item_id"] = int(created_item_id)
+        by_shop = dict(meta.get("shopee_items_by_shop") or {})
         if used_shop_id:
-            by_shop = dict(meta.get("shopee_items_by_shop") or {})
             by_shop[used_shop_id] = int(created_item_id)
             meta["shopee_items_by_shop"] = by_shop
             meta["shopee_shop_id"] = used_shop_id
@@ -1087,13 +1097,46 @@ async def push_erp_sku_to_shopee(
         flag_modified(product, "metadata_json")
         await db.commit()
 
-        if req.outlet_shop_id_list:
+        target_outlet_ids = list(req.outlet_shop_id_list or [])
+        if req.publish_all_outlets and not target_outlet_ids:
+            scm_rows = (
+                await db.execute(
+                    select(StoreChannelMapping)
+                    .join(Channel, Channel.id == StoreChannelMapping.channel_id)
+                    .where(
+                        Channel.code.in_(["SHOPEE", "SHOPEEMART", "SHOPEE_MART"]),
+                        StoreChannelMapping.is_active == True,
+                    )
+                )
+            ).scalars().all()
+            seen_out: set = set()
+            for scm in scm_rows:
+                psid = str(scm.partner_store_id or "").strip()
+                if psid.isdigit() and psid != used_shop_id and int(psid) not in seen_out:
+                    seen_out.add(int(psid))
+                    target_outlet_ids.append(int(psid))
+
+        if target_outlet_ids:
             outlet_resp = await shopeemart_client.publish_item_to_outlet_shop(
                 shop_id=used_shop_id,
                 item_id=int(created_item_id),
-                outlet_shop_id_list=req.outlet_shop_id_list,
+                outlet_shop_id_list=target_outlet_ids,
+                original_price=eff_sm_price,
             )
             push_result["outlet_publish_response"] = outlet_resp
+            published_map = outlet_resp.get("published_outlets") if isinstance(outlet_resp, dict) else None
+            if isinstance(published_map, dict):
+                updated_meta = False
+                for out_sid_str, out_info in published_map.items():
+                    out_iid = out_info.get("item_id") if isinstance(out_info, dict) else None
+                    if out_iid:
+                        by_shop[str(out_sid_str)] = int(out_iid)
+                        updated_meta = True
+                if updated_meta:
+                    meta["shopee_items_by_shop"] = by_shop
+                    product.metadata_json = meta
+                    flag_modified(product, "metadata_json")
+                    await db.commit()
 
     mode_str = push_result.get("mode")
     msg = (

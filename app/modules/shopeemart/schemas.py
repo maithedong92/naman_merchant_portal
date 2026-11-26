@@ -65,6 +65,10 @@ class ShopeeMartPushSkuRequest(BaseModel):
     shop_id: Optional[str] = Field(None, description="Target Shopee Shop ID")
     category_id: Optional[int] = Field(None, description="Explicit Shopee leaf category_id (auto-recommended if omitted)")
     outlet_shop_id_list: Optional[List[int]] = Field(None, description="Optional outlet shop IDs to publish to after creation")
+    publish_all_outlets: bool = Field(
+        False,
+        description="Tự động publish từ Mart Shop sang toàn bộ các Outlet Shop đang liên kết",
+    )
 
 
 # ==============================================================================

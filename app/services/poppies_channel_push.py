@@ -364,6 +364,60 @@ async def propagate_skus_to_external_channel(
         for inv in inv_rows
     }
 
+    if adapter.channel_code == "SHOPEEMART" and len(prod_snapshots) <= 20 and hasattr(adapter, "ensure_sku_listed_on_shopee"):
+        prod_by_id: Dict[str, Product] = {str(p.id): p for p in prods}
+        for ps in prod_snapshots:
+            pid = ps["id"]
+            mapping = map_snapshots.get(pid)
+            is_allowed = bool(
+                ps["is_active"]
+                and is_ch_active
+                and (mapping["is_enabled"] if mapping is not None else True)
+            )
+            raw_erp_price = (
+                float(mapping["custom_price"])
+                if (has_partner_pricing and mapping and mapping["custom_price"] is not None)
+                else ps["base_price"]
+            )
+            eff_price = compute_channel_sale_price(raw_erp_price, ps["conversion_rate"])
+            if not is_allowed or eff_price < 1000.0:
+                continue
+
+            prod_obj = prod_by_id.get(pid)
+            if prod_obj is None:
+                continue
+
+            prod_meta = getattr(prod_obj, "metadata_json", None)
+            needs_listing = any(
+                str(psid).strip().isdigit()
+                and not adapter._resolve_shop_item_id(prod_meta, str(psid).strip())
+                for _, psid in outlets
+            )
+            if not needs_listing:
+                continue
+
+            stock_by_store_id: Dict[str, int] = {}
+            for st_id, _ in outlets:
+                inv = inv_by_store_prod.get((st_id, pid))
+                stock_by_store_id[st_id] = (
+                    max(0, int(inv["available_stock"]))
+                    if (inv and not inv["is_out_of_stock"] and inv["available_stock"] > 0)
+                    else 0
+                )
+            try:
+                await adapter.ensure_sku_listed_on_shopee(
+                    product=prod_obj,
+                    db=db,
+                    outlet_targets=outlets,
+                    effective_price=eff_price,
+                    mapping=map_by_pid.get(pid),
+                    stock_by_store_id=stock_by_store_id,
+                )
+            except Exception as list_ex:
+                logger.warning(
+                    f"Không thể tự động tạo/publish SKU '{ps['sku']}' lên ShopeeMart: {list_ex}"
+                )
+
     sync_summaries: List[Dict[str, Any]] = []
     for store_id, partner_store_id in outlets:
         stock_items: List[Dict[str, Any]] = []

@@ -11,7 +11,7 @@ import re
 import socket
 import time
 from typing import Any, Dict, List, Optional, Tuple
-from urllib.parse import quote, urlparse
+from urllib.parse import quote, urlparse, urlunparse
 import httpx
 
 from app.core.config import get_settings
@@ -1072,6 +1072,12 @@ class ShopeeMartClient:
     # 5. Product Listing, Publishing & Mass Outlet Management
     # ==========================================================================
 
+    _TRUSTED_HTTP_UPGRADE_HOSTS = frozenset({
+        "product.hstatic.net",
+        "file.hstatic.net",
+        "theme.hstatic.net",
+    })
+
     @staticmethod
     def _assert_global_ip(ip_str: str) -> None:
         """Ensure an IP address (and any IPv4-mapped IPv6 form) is globally routable."""
@@ -1082,6 +1088,22 @@ class ShopeeMartClient:
         mapped = getattr(ip_obj, "ipv4_mapped", None)
         if mapped is not None and not mapped.is_global:
             raise ValueError("Không được phép tải ảnh từ dải IP nội bộ/riêng tư.")
+
+    @classmethod
+    def _normalize_image_url(cls, image_url: str) -> str:
+        """Upgrade plain http:// URLs on trusted Haravan CDN hosts to https:// without loosening SSRF checks."""
+        cleaned = str(image_url or "").strip()
+        parsed = urlparse(cleaned)
+        host = (parsed.hostname or "").strip().lower()
+        if (
+            parsed.scheme.lower() == "http"
+            and host in cls._TRUSTED_HTTP_UPGRADE_HOSTS
+            and not parsed.username
+            and not parsed.password
+            and parsed.port in (None, 80)
+        ):
+            return urlunparse(parsed._replace(scheme="https", netloc=host))
+        return cleaned
 
     @classmethod
     def _validate_image_url_parts(cls, image_url: str) -> str:
@@ -1154,9 +1176,10 @@ class ShopeeMartClient:
         """
         if not image_url:
             return None
-        await self._validate_external_image_url_async(image_url)
+        normalized_url = self._normalize_image_url(image_url)
+        await self._validate_external_image_url_async(normalized_url)
         if not self.is_configured:
-            digest = hashlib.md5(image_url.encode("utf-8")).hexdigest()[:12]
+            digest = hashlib.md5(normalized_url.encode("utf-8")).hexdigest()[:12]
             return f"vn-sandbox-img-{digest}"
 
         timestamp = int(time.time())
@@ -1169,7 +1192,7 @@ class ShopeeMartClient:
         }
 
         client = self._get_http_client()
-        async with client.stream("GET", image_url, follow_redirects=False, timeout=25.0) as img_resp:
+        async with client.stream("GET", normalized_url, follow_redirects=False, timeout=25.0) as img_resp:
             img_resp.raise_for_status()
             content_length_hdr = img_resp.headers.get("content-length")
             if content_length_hdr is not None:
@@ -1229,9 +1252,9 @@ class ShopeeMartClient:
 
     async def recommend_category(self, item_name: str, shop_id: Optional[str] = None) -> int:
         """
-        Ask Shopee v2 to recommend the valid leaf category_id for an item name.
+        Ask Shopee v2 to recommend ranked leaf category_ids for an item name.
         Endpoint: GET /api/v2/product/category_recommend
-        Returns the last element (leaf category) from the category chain.
+        Shopee returns ranked recommendations best-first, so cat_ids[0] is the top leaf match.
         """
         if not self.is_configured:
             return 100144
@@ -1245,11 +1268,134 @@ class ShopeeMartClient:
             )
             cat_ids = (resp.get("response") or {}).get("category_id") or []
             if isinstance(cat_ids, list) and cat_ids:
-                # Shopee returns path from root to leaf, so the leaf is the last item: [-1]
-                return int(cat_ids[-1])
+                # Shopee category_recommend returns ranked leaf categories best-first: [0]
+                return int(cat_ids[0])
         except Exception as ex:
             logger.warning(f"Could not auto-recommend Shopee category for '{item_name}': {ex}")
         return 100144
+
+    @staticmethod
+    def _attr_value_labels(val: Dict[str, Any]) -> List[str]:
+        """Extract lowercase display labels (base name + localized translations) for an attribute value."""
+        labels: List[str] = []
+        base_name = str(val.get("name") or "").strip().lower()
+        if base_name:
+            labels.append(base_name)
+        for ml in val.get("multi_lang") or []:
+            if isinstance(ml, dict):
+                txt = str(ml.get("value") or "").strip().lower()
+                if txt:
+                    labels.append(txt)
+        return labels
+
+    @classmethod
+    def _pick_origin_attr_value(
+        cls, values: List[Dict[str, Any]], country_origin: Optional[str]
+    ) -> Dict[str, Any]:
+        """Select the best Region of Origin attribute value from Shopee's attribute tree."""
+        generic_origins = {"nhập khẩu", "nhap khau", "imported", "khác", "others", "other"}
+        origin_clean = str(country_origin or "").strip().lower()
+        if origin_clean and origin_clean not in generic_origins:
+            for v in values:
+                if any(origin_clean == lbl for lbl in cls._attr_value_labels(v)):
+                    return v
+            for v in values:
+                if any(origin_clean in lbl or lbl in origin_clean for lbl in cls._attr_value_labels(v)):
+                    return v
+
+        for target in (("others", "khác", "other"), ("vietnam", "việt nam")):
+            for v in values:
+                if any(lbl in target for lbl in cls._attr_value_labels(v)):
+                    return v
+        return values[0]
+
+    @staticmethod
+    def _pick_shelf_life_attr_value(
+        values: List[Dict[str, Any]], shelf_life_days: Optional[int]
+    ) -> Dict[str, Any]:
+        """Select the Shelf Life attribute value matching or rounding up to `shelf_life_days`."""
+        target_months = (
+            max(1, round(float(shelf_life_days) / 30.0))
+            if shelf_life_days is not None and float(shelf_life_days) > 0
+            else 12
+        )
+        parsed: List[Tuple[int, Dict[str, Any]]] = []
+        for v in values:
+            raw_name = str(v.get("name") or "")
+            m_month = re.search(r"(\d+)\s*(?:month|tháng)", raw_name, flags=re.IGNORECASE)
+            if m_month:
+                parsed.append((int(m_month.group(1)), v))
+                continue
+            m_year = re.search(r"(\d+)\s*(?:year|năm)", raw_name, flags=re.IGNORECASE)
+            if m_year:
+                parsed.append((int(m_year.group(1)) * 12, v))
+
+        if not parsed:
+            return values[-1]
+        ge_options = [pair for pair in parsed if pair[0] >= target_months]
+        if ge_options:
+            return min(ge_options, key=lambda pair: pair[0])[1]
+        return min(parsed, key=lambda pair: abs(pair[0] - target_months))[1]
+
+    async def get_mandatory_attributes(
+        self,
+        category_id: int,
+        shop_id: Optional[str] = None,
+        country_origin: Optional[str] = None,
+        shelf_life_days: Optional[int] = None,
+    ) -> List[Dict[str, Any]]:
+        """
+        Fetch mandatory category attributes from `GET /api/v2/product/get_attribute_tree`
+        and build a compliant `attribute_list` payload for `add_item`.
+        """
+        if not self.is_configured:
+            return []
+
+        try:
+            resp = await self.call_api(
+                method="GET",
+                path="/api/v2/product/get_attribute_tree",
+                shop_id=shop_id,
+                params={"category_id_list": str(int(category_id)), "language": "vi"},
+            )
+            tree_entries = (resp.get("response") or {}).get("list") or []
+            attrs = tree_entries[0].get("attribute_tree") or [] if tree_entries and isinstance(tree_entries[0], dict) else []
+            out: List[Dict[str, Any]] = []
+            for a in attrs:
+                if not isinstance(a, dict) or not bool(a.get("mandatory") or a.get("is_mandatory")):
+                    continue
+                attr_id = a.get("attribute_id")
+                if not attr_id:
+                    continue
+                attr_id_int = int(attr_id)
+                attr_name = str(a.get("name") or "").strip().lower()
+                values = [v for v in (a.get("attribute_value_list") or []) if isinstance(v, dict) and v.get("value_id") is not None]
+                if values:
+                    if attr_id_int == 100037 or "origin" in attr_name or "xuất xứ" in attr_name:
+                        picked = self._pick_origin_attr_value(values, country_origin)
+                    elif attr_id_int == 100010 or "shelf" in attr_name or "hạn sử dụng" in attr_name:
+                        picked = self._pick_shelf_life_attr_value(values, shelf_life_days)
+                    else:
+                        picked = next(
+                            (v for v in values if any(lbl in ("others", "khác", "updating") for lbl in self._attr_value_labels(v))),
+                            values[0],
+                        )
+                    out.append({
+                        "attribute_id": attr_id_int,
+                        "attribute_value_list": [{"value_id": int(picked["value_id"])}],
+                    })
+                else:
+                    attr_info = a.get("attribute_info") or {}
+                    val_type = int(attr_info.get("input_validation_type") or 2)
+                    orig_val = "1" if val_type in (1, 3) else "Updating"
+                    out.append({
+                        "attribute_id": attr_id_int,
+                        "attribute_value_list": [{"value_id": 0, "original_value_name": orig_val}],
+                    })
+            return out
+        except Exception as ex:
+            logger.warning(f"Could not load mandatory attributes for Shopee category {category_id}: {ex}")
+            return []
 
     @staticmethod
     def _estimate_weight_kg(
@@ -1299,13 +1445,17 @@ class ShopeeMartClient:
         shop_id: Optional[str] = None,
         category_id: Optional[int] = None,
         net_weight_kg: Optional[float] = None,
+        country_origin: Optional[str] = None,
+        shelf_life_days: Optional[int] = None,
+        attribute_list: Optional[List[Dict[str, Any]]] = None,
     ) -> Dict[str, Any]:
         """
         End-to-end helper to push a Poppies ERP product to Shopee Open Platform v2:
         1. Uploads product image to Shopee Media Space (v2.media_space.upload_image)
         2. Resolves leaf category_id (v2.product.category_recommend)
-        3. Queries enabled 3PL channels (v2.logistics.get_channel_list)
-        4. Calls v2.product.add_item with complete Shopee Live schema
+        3. Resolves mandatory category attributes (v2.product.get_attribute_tree)
+        4. Queries enabled 3PL channels (v2.logistics.get_channel_list)
+        5. Calls v2.product.add_item with complete Shopee Live schema
         """
         target_shop = str(shop_id or self.mart_shop_id or self.default_shop_id or "")
         if not target_shop and self._token_cache:
@@ -1333,6 +1483,20 @@ class ShopeeMartClient:
 
         image_id = await self.upload_image_from_url(image_url) if image_url else None
         resolved_category_id = category_id or await self.recommend_category(clean_name, shop_id=target_shop)
+        resolved_attrs = (
+            attribute_list
+            if attribute_list is not None
+            else (
+                await self.get_mandatory_attributes(
+                    category_id=int(resolved_category_id),
+                    shop_id=target_shop,
+                    country_origin=country_origin,
+                    shelf_life_days=shelf_life_days,
+                )
+                if self.is_configured
+                else []
+            )
+        )
         logistic_info = await self.get_logistics_channel_list(shop_id=target_shop)
         weight_kg = self._estimate_weight_kg(clean_name, net_weight_kg=net_weight_kg)
 
@@ -1361,6 +1525,8 @@ class ShopeeMartClient:
             item_payload["image"] = {"image_id_list": [image_id]}
         if logistic_info:
             item_payload["logistic_info"] = logistic_info
+        if resolved_attrs:
+            item_payload["attribute_list"] = resolved_attrs
 
         api_result = await self.add_item(shop_id=target_shop, item_data=item_payload)
         return {
@@ -1402,27 +1568,81 @@ class ShopeeMartClient:
         item_id: int,
         outlet_shop_id_list: List[int],
         price_list: Optional[List[Dict[str, Any]]] = None,
-        stock_list: Optional[List[Dict[str, Any]]] = None
+        stock_list: Optional[List[Dict[str, Any]]] = None,
+        original_price: Optional[float] = None,
+        outlet_stock_map: Optional[Dict[int, int]] = None,
+        item_status: str = "NORMAL",
     ) -> Dict[str, Any]:
         """
         Publish created Mart item to one or more Outlet Shops.
         Endpoint: POST /api/v2/product/publish_item_to_outlet_shop
         """
-        payload: Dict[str, Any] = {
-            "mart_item_id": int(item_id),
-            "outlet_shop_id_list": outlet_shop_id_list
-        }
-        if price_list:
-            payload["price_list"] = price_list
-        if stock_list:
-            payload["stock_list"] = stock_list
+        if not self.is_configured:
+            payload: Dict[str, Any] = {
+                "mart_item_id": int(item_id),
+                "outlet_shop_id_list": outlet_shop_id_list,
+            }
+            if price_list:
+                payload["price_list"] = price_list
+            if stock_list:
+                payload["stock_list"] = stock_list
+            return await self.call_api(
+                method="POST",
+                path="/api/v2/product/publish_item_to_outlet_shop",
+                shop_id=shop_id,
+                body=payload,
+            )
 
-        return await self.call_api(
-            method="POST",
-            path="/api/v2/product/publish_item_to_outlet_shop",
-            shop_id=shop_id,
-            body=payload
-        )
+        published_outlets: Dict[str, Dict[str, Any]] = {}
+        failed_outlets: List[Dict[str, Any]] = []
+        for raw_outlet_sid in outlet_shop_id_list:
+            outlet_sid = int(raw_outlet_sid)
+            publish_item: Dict[str, Any] = {}
+            if original_price is not None and float(original_price) >= 1000:
+                publish_item["original_price"] = float(round(float(original_price)))
+            if outlet_stock_map and outlet_sid in outlet_stock_map:
+                publish_item["seller_stock"] = [{"stock": max(0, int(outlet_stock_map[outlet_sid]))}]
+            if item_status:
+                publish_item["item_status"] = item_status
+
+            body: Dict[str, Any] = {
+                "mart_item_id": int(item_id),
+                "outlet_shop_id": outlet_sid,
+            }
+            if publish_item:
+                body["publish_item"] = publish_item
+
+            try:
+                resp = await self.call_api(
+                    method="POST",
+                    path="/api/v2/product/publish_item_to_outlet_shop",
+                    shop_id=str(shop_id),
+                    body=body,
+                )
+                resp_body = resp.get("response") or {}
+                outlet_item_id = (
+                    resp_body.get("item_id")
+                    or resp_body.get("outlet_item_id")
+                    or resp_body.get("publish_item_id")
+                )
+                published_outlets[str(outlet_sid)] = {
+                    "item_id": int(outlet_item_id) if outlet_item_id else None,
+                    "response": resp,
+                }
+            except Exception as ex:
+                logger.warning(
+                    f"Could not publish Mart item {item_id} to outlet shop {outlet_sid}: {ex}"
+                )
+                failed_outlets.append({"outlet_shop_id": outlet_sid, "error": str(ex)})
+
+        return {
+            "mart_item_id": int(item_id),
+            "mart_shop_id": str(shop_id),
+            "published_outlets": published_outlets,
+            "failed_outlets": failed_outlets,
+            "success_count": len(published_outlets),
+            "error_count": len(failed_outlets),
+        }
 
     async def batch_update_outlet_stock(
         self,

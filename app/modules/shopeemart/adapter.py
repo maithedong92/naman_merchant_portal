@@ -3,7 +3,7 @@ import inspect
 import json
 import logging
 import traceback
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
@@ -588,6 +588,145 @@ class ShopeeMartChannelAdapter(BaseChannelAdapter):
                 success=False,
                 message=str(ex)
             )
+
+    async def ensure_sku_listed_on_shopee(
+        self,
+        product: Product,
+        db: AsyncSession,
+        outlet_targets: List[Tuple[str, str]],
+        effective_price: float,
+        mapping: Optional[Any] = None,
+        stock_by_store_id: Optional[Dict[str, int]] = None,
+    ) -> Dict[str, Any]:
+        """Create Mart item (`add_item`) if missing and publish it to any unmapped Outlet Shops."""
+        await shopeemart_client.hydrate_from_db(db)
+        if not shopeemart_client.is_configured:
+            return {"skipped": True, "reason": "not_configured"}
+
+        if not await channel_service.is_feature_enabled(self.channel_code, "menu_sync_enabled", db):
+            return {"skipped": True, "reason": "menu_sync_disabled"}
+
+        if not getattr(product, "is_active", False) or float(effective_price or 0.0) < 1000.0:
+            return {"skipped": True, "reason": "inactive_or_invalid_price"}
+
+        mart_shop_id = shopeemart_client.get_mart_shop_id()
+        if not mart_shop_id:
+            return {"skipped": True, "reason": "missing_mart_shop_id"}
+
+        meta = dict(getattr(product, "metadata_json", None) or {})
+        by_shop = dict(meta.get("shopee_items_by_shop") or {})
+        mart_item_id = meta.get("shopee_mart_item_id") or by_shop.get(str(mart_shop_id))
+
+        missing_outlets: List[Tuple[str, str]] = [
+            (str(sid), str(psid).strip())
+            for sid, psid in outlet_targets
+            if str(psid).strip().isdigit()
+            and str(psid).strip() != str(mart_shop_id)
+            and not self._resolve_shop_item_id(meta, str(psid).strip())
+        ]
+        if mart_item_id and not missing_outlets:
+            return {
+                "already_listed": True,
+                "mart_item_id": int(mart_item_id),
+                "created_mart_item": False,
+                "published_outlets": {},
+                "failed_outlets": [],
+            }
+
+        created_mart_item = False
+        if not mart_item_id:
+            eff_name, _ = resolve_channel_product_names(product, mapping)
+            unit_name = meta.get("unit") or getattr(product, "unit", None)
+            barcode_val = meta.get("barcode") or getattr(product, "barcode", None)
+            raw_weight = meta.get("net_weight") or meta.get("weight") or getattr(product, "weight", None)
+            net_weight_val: Optional[float] = None
+            if raw_weight is not None:
+                try:
+                    net_weight_val = float(raw_weight)
+                except (TypeError, ValueError):
+                    net_weight_val = None
+            raw_hsd = (meta.get("tthh") or {}).get("hsd") if isinstance(meta.get("tthh"), dict) else None
+            shelf_life_days: Optional[int] = None
+            if raw_hsd is not None:
+                try:
+                    shelf_life_days = int(float(raw_hsd))
+                except (TypeError, ValueError):
+                    shelf_life_days = None
+
+            init_stock = max([0, *(int(v) for v in (stock_by_store_id or {}).values())])
+            push_res = await shopeemart_client.push_erp_product_to_shopee(
+                sku=product.sku,
+                name=eff_name,
+                price=float(round(effective_price)),
+                stock=init_stock,
+                unit=unit_name,
+                barcode=barcode_val,
+                description=product.description,
+                image_url=product.image_url,
+                shop_id=str(mart_shop_id),
+                net_weight_kg=net_weight_val,
+                country_origin=meta.get("countryOrigin"),
+                shelf_life_days=shelf_life_days,
+            )
+            mart_item_id = ((push_res.get("shopee_response") or {}).get("response") or {}).get("item_id")
+            if not mart_item_id:
+                return {
+                    "created_mart_item": False,
+                    "error": "add_item returned no item_id",
+                    "push_result": push_res,
+                }
+            created_mart_item = True
+            meta["shopee_mart_item_id"] = int(mart_item_id)
+            by_shop[str(mart_shop_id)] = int(mart_item_id)
+            meta["shopee_items_by_shop"] = by_shop
+            product.metadata_json = meta
+            try:
+                flag_modified(product, "metadata_json")
+            except Exception:
+                pass
+            await db.commit()
+
+        published_outlets: Dict[str, Dict[str, Any]] = {}
+        failed_outlets: List[Dict[str, Any]] = []
+        if missing_outlets:
+            outlet_ids = [int(psid) for _, psid in missing_outlets]
+            outlet_stock_map = {
+                int(psid): max(0, int((stock_by_store_id or {}).get(sid, 0)))
+                for sid, psid in missing_outlets
+            }
+            pub_res = await shopeemart_client.publish_item_to_outlet_shop(
+                shop_id=str(mart_shop_id),
+                item_id=int(mart_item_id),
+                outlet_shop_id_list=outlet_ids,
+                original_price=float(round(effective_price)),
+                outlet_stock_map=outlet_stock_map,
+            )
+            published_outlets = dict(pub_res.get("published_outlets") or {})
+            failed_outlets = list(pub_res.get("failed_outlets") or [])
+            meta_updated = False
+            for out_sid_str, out_info in published_outlets.items():
+                out_iid = out_info.get("item_id") if isinstance(out_info, dict) else None
+                if out_iid:
+                    by_shop[str(out_sid_str)] = int(out_iid)
+                    if not meta.get("shopee_item_id"):
+                        meta["shopee_item_id"] = int(out_iid)
+                        meta["shopee_shop_id"] = str(out_sid_str)
+                    meta_updated = True
+            if meta_updated:
+                meta["shopee_items_by_shop"] = by_shop
+                product.metadata_json = meta
+                try:
+                    flag_modified(product, "metadata_json")
+                except Exception:
+                    pass
+                await db.commit()
+
+        return {
+            "created_mart_item": created_mart_item,
+            "mart_item_id": int(mart_item_id),
+            "published_outlets": published_outlets,
+            "failed_outlets": failed_outlets,
+        }
 
     # ==========================================================================
     # 2. Inventory & Stock Batch Update

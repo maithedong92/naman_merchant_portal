@@ -181,11 +181,13 @@ class ShopeeFoodClient:
         self,
         order_code: str,
         mark_as_received: Optional[int] = None,
+        partner_restaurant_id: Optional[str] = None,
     ) -> Dict[str, Any]:
         """
         Retrieve full order details from Foody.
         Endpoint: POST /s2s/order/get_details
         """
+        _ = partner_restaurant_id
         body: Dict[str, Any] = {"order_code": str(order_code)}
         if mark_as_received is not None:
             body["mark_as_received"] = int(mark_as_received)
