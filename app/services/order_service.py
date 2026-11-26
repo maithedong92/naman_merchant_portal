@@ -672,6 +672,7 @@ class OrderService:
         db: Optional[AsyncSession] = None,
         payload: Optional[OrderStatusUpdateSchema] = None,
         sync_to_channel: bool = True,
+        completed_at_override: Optional[datetime] = None,
         **kwargs
     ) -> UnifiedOrder:
         """
@@ -730,9 +731,12 @@ class OrderService:
         elif target_status == UnifiedOrderStatus.PICKED_UP:
             order.picked_up_at = now_utc
         elif target_status == UnifiedOrderStatus.DELIVERED:
+            effective_completed_at = completed_at_override or now_utc
+            if effective_completed_at.tzinfo is None:
+                effective_completed_at = effective_completed_at.replace(tzinfo=timezone.utc)
             if order.picked_up_at is None:
-                order.picked_up_at = now_utc
-            order.completed_at = now_utc
+                order.picked_up_at = effective_completed_at
+            order.completed_at = effective_completed_at
 
         restocked_items: List[Dict[str, Any]] = []
 

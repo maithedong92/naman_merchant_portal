@@ -101,7 +101,7 @@ class GrabMartClient:
         method: str,
         endpoint: str,
         body: Optional[Dict[str, Any]] = None,
-        params: Optional[Dict[str, Any]] = None,
+        params: Optional[Any] = None,
     ) -> Dict[str, Any]:
         """Send authenticated request with Bearer token to GrabMart API."""
         if not self.is_configured:
@@ -256,6 +256,44 @@ class GrabMartClient:
             "cancelCode": cancel_code,
         }
         return await self.call_api("PUT", endpoint, body=payload)
+
+    async def get_orders_by_ids(
+        self,
+        merchant_id: str,
+        order_ids: List[str],
+        batch_size: int = 10,
+    ) -> List[Dict[str, Any]]:
+        """
+        Batch-fetch GrabMart order details by IDs.
+        Endpoint: GET /partner/v1/orders?merchantID=...&orderIDs=...&orderIDs=...
+        GrabMart rejects comma-separated orderIDs with 400 Invalid parameters; repeat the key per ID.
+        """
+        mid = str(merchant_id or "").strip()
+        if not mid or not order_ids:
+            return []
+
+        deduped_ids: List[str] = []
+        seen = set()
+        for raw_id in order_ids:
+            oid = str(raw_id or "").strip()
+            if oid and oid not in seen:
+                seen.add(oid)
+                deduped_ids.append(oid)
+
+        if not deduped_ids:
+            return []
+
+        chunk_len = max(1, min(int(batch_size or 10), 10))
+        collected: List[Dict[str, Any]] = []
+        for idx in range(0, len(deduped_ids), chunk_len):
+            chunk = deduped_ids[idx : idx + chunk_len]
+            params = [("merchantID", mid), *[("orderIDs", oid) for oid in chunk]]
+            resp = await self.call_api("GET", "/partner/v1/orders", params=params)
+            if isinstance(resp, dict) and isinstance(resp.get("orders"), list):
+                for item in resp["orders"]:
+                    if isinstance(item, dict):
+                        collected.append(item)
+        return collected
 
     async def edit_order(
         self,

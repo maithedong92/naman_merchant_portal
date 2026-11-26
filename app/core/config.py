@@ -82,6 +82,9 @@ class Settings(BaseSettings):
     GRABMART_SCOPE: str = "mart.partner_api"
     GRABMART_COUNTRY: str = "VN"
     GRABMART_CURRENCY: str = "VND"
+    GRABMART_RECONCILE_ENABLED: bool = True
+    GRABMART_RECONCILE_INTERVAL_SECONDS: int = 300
+    GRABMART_RECONCILE_MIN_AGE_MINUTES: int = 15
 
     # ShopeeMart / Shopee Open Platform Settings
     SHOPEEMART_ENABLED: bool = True

@@ -1,3 +1,4 @@
+from datetime import datetime, timedelta, timezone
 import inspect
 import json
 import logging
@@ -80,6 +81,36 @@ def resolve_grab_outlet_ids(partner_store_id: str) -> Tuple[str, str]:
     if raw in STORE_CODE_BY_GRAB_MERCHANT:
         return raw, STORE_CODE_BY_GRAB_MERCHANT[raw]
     return raw, raw
+
+
+GRAB_ORDER_STATE_MAP: Dict[str, UnifiedOrderStatus] = {
+    "ACCEPTED": UnifiedOrderStatus.ACCEPTED,
+    "READY": UnifiedOrderStatus.READY,
+    "COLLECTED": UnifiedOrderStatus.PICKED_UP,
+    "DELIVERED": UnifiedOrderStatus.DELIVERED,
+    "COMPLETED": UnifiedOrderStatus.DELIVERED,
+    "CANCELLED": UnifiedOrderStatus.CANCELLED,
+    "FAILED": UnifiedOrderStatus.CANCELLED,
+    "REJECTED": UnifiedOrderStatus.CANCELLED,
+}
+
+
+def _parse_grab_iso_datetime(value: Any) -> Optional[datetime]:
+    """Parse GrabMart ISO-8601 timestamps (including 9-digit nanosecond UTC strings)."""
+    if isinstance(value, datetime):
+        return value.replace(tzinfo=timezone.utc) if value.tzinfo is None else value.astimezone(timezone.utc)
+    raw = str(value or "").strip()
+    if not raw:
+        return None
+    normalized = raw[:-1] + "+00:00" if raw.endswith("Z") else raw
+    normalized = re.sub(r"(\.\d{6})\d+", r"\1", normalized)
+    try:
+        parsed = datetime.fromisoformat(normalized)
+    except ValueError:
+        return None
+    if parsed.tzinfo is None:
+        return parsed.replace(tzinfo=timezone.utc)
+    return parsed.astimezone(timezone.utc)
 
 
 GRAB_CATEGORY_MAPPING = {
@@ -984,4 +1015,213 @@ class GrabMartChannelAdapter(BaseChannelAdapter):
             items=grab_payload_items,
             only_recalculate=only_recalculate,
         )
+
+    # ==========================================================================
+    # 5. Stale Order State Reconciliation (GrabMart Partner API Catch-Up)
+    # ==========================================================================
+
+    async def reconcile_stale_orders(
+        self,
+        db: AsyncSession,
+        min_age_minutes: int = 15,
+        limit: int = 100,
+        store_id: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """
+        Query GrabMart Partner API for non-terminal GrabMart orders older than `min_age_minutes`
+        and reconcile their local status when webhooks were missed or delayed.
+        Preserves GrabMart's historical `completeTime` on `completed_at`.
+        """
+        channel_res = await db.execute(
+            select(Channel).where(Channel.code.in_(get_channel_family_codes(self.channel_code)))
+        )
+        channel_ids = [ch.id for ch in channel_res.scalars().all() if getattr(ch, "id", None)]
+        if not channel_ids:
+            return {"checked": 0, "updated": 0, "unchanged": 0, "errors": [], "details": []}
+
+        now_utc = datetime.now(timezone.utc)
+        cutoff = now_utc - timedelta(minutes=max(0, int(min_age_minutes)))
+        safe_limit = max(1, int(limit))
+
+        order_stmt = (
+            select(UnifiedOrder)
+            .options(selectinload(UnifiedOrder.store), selectinload(UnifiedOrder.channel))
+            .where(
+                UnifiedOrder.channel_id.in_(channel_ids),
+                UnifiedOrder.status.not_in([UnifiedOrderStatus.DELIVERED, UnifiedOrderStatus.CANCELLED]),
+                UnifiedOrder.created_at <= cutoff,
+            )
+        )
+        if store_id:
+            order_stmt = order_stmt.where(UnifiedOrder.store_id == store_id)
+        order_stmt = order_stmt.order_by(UnifiedOrder.created_at.asc()).limit(safe_limit)
+        orders = list((await db.execute(order_stmt)).scalars().all())
+        if not orders:
+            return {"checked": 0, "updated": 0, "unchanged": 0, "errors": [], "details": []}
+
+        mapping_res = await db.execute(
+            select(StoreChannelMapping).where(
+                StoreChannelMapping.channel_id.in_(channel_ids),
+                StoreChannelMapping.is_active == True,
+            )
+        )
+        mapping_by_store_id: Dict[str, str] = {}
+        for mapping in mapping_res.scalars().all():
+            if mapping.store_id and mapping.partner_store_id and mapping.store_id not in mapping_by_store_id:
+                mapping_by_store_id[mapping.store_id] = str(mapping.partner_store_id).strip()
+
+        orders_by_merchant: Dict[str, List[UnifiedOrder]] = {}
+        errors: List[Dict[str, Any]] = []
+        details: List[Dict[str, Any]] = []
+        checked = 0
+        updated = 0
+        unchanged = 0
+
+        for order in orders:
+            ch_order_id = str(getattr(order, "channel_order_id", "") or "").strip()
+            if not ch_order_id:
+                errors.append({
+                    "order_id": order.id,
+                    "order_code": order.order_code,
+                    "error": "missing_channel_order_id",
+                })
+                continue
+
+            merchant_id = ""
+            raw_payload = getattr(order, "raw_payload", None)
+            if isinstance(raw_payload, dict):
+                raw_mid = str(raw_payload.get("merchantID") or "").strip()
+                if raw_mid:
+                    merchant_id = resolve_grab_outlet_ids(raw_mid)[0]
+
+            if not merchant_id and order.store_id in mapping_by_store_id:
+                merchant_id = resolve_grab_outlet_ids(mapping_by_store_id[order.store_id])[0]
+
+            if not merchant_id and order.store is not None:
+                store_code = str(getattr(order.store, "code", "") or "").strip()
+                if store_code in GRAB_MERCHANT_BY_STORE_CODE:
+                    merchant_id = GRAB_MERCHANT_BY_STORE_CODE[store_code]
+
+            if not merchant_id:
+                errors.append({
+                    "order_id": order.id,
+                    "order_code": order.order_code,
+                    "channel_order_id": ch_order_id,
+                    "error": "unresolved_grab_merchant_id",
+                })
+                continue
+
+            orders_by_merchant.setdefault(merchant_id, []).append(order)
+
+        for merchant_id, orders_group in orders_by_merchant.items():
+            order_snapshots = [
+                (
+                    o.id,
+                    o.order_code,
+                    str(o.channel_order_id).strip(),
+                    o.status,
+                    o.created_at,
+                )
+                for o in orders_group
+            ]
+            try:
+                grab_orders = await grabmart_client.get_orders_by_ids(
+                    merchant_id=merchant_id,
+                    order_ids=[snap[2] for snap in order_snapshots],
+                )
+            except Exception as ex:
+                logger.warning(f"GrabMart batch lookup failed for merchant {merchant_id}: {ex}")
+                errors.append({
+                    "merchant_id": merchant_id,
+                    "order_ids": [snap[2] for snap in order_snapshots],
+                    "error": str(ex),
+                })
+                continue
+
+            grab_by_id: Dict[str, Dict[str, Any]] = {}
+            for item in grab_orders:
+                if isinstance(item, dict):
+                    gid = str(item.get("orderID") or "").strip()
+                    if gid:
+                        grab_by_id[gid] = item
+
+            for oid, ocode, ch_oid, current_status, created_at in order_snapshots:
+                checked += 1
+                grab_order = grab_by_id.get(ch_oid)
+                if not grab_order:
+                    unchanged += 1
+                    continue
+
+                grab_state = str(grab_order.get("orderState") or grab_order.get("state") or "").strip().upper()
+                target_status = GRAB_ORDER_STATE_MAP.get(grab_state)
+                if (
+                    target_status is None
+                    or target_status == current_status
+                    or not OrderService.is_valid_transition(current_status, target_status)
+                ):
+                    unchanged += 1
+                    continue
+
+                completed_at_override: Optional[datetime] = None
+                if target_status == UnifiedOrderStatus.DELIVERED:
+                    completed_at_override = _parse_grab_iso_datetime(grab_order.get("completeTime"))
+                    created_dt = _parse_grab_iso_datetime(created_at)
+                    if (
+                        completed_at_override is None
+                        and created_dt is not None
+                        and created_dt < (now_utc - timedelta(hours=12))
+                    ):
+                        completed_at_override = created_dt
+
+                reason_note = f"Đối soát tự động GrabMart API (orderState={grab_state})"
+                cancel_reason = (
+                    f"GrabMart đối soát: {grab_state}"
+                    if target_status == UnifiedOrderStatus.CANCELLED
+                    else None
+                )
+                try:
+                    await OrderService.update_order_status(
+                        order_id=oid,
+                        payload=OrderStatusUpdateSchema(
+                            new_status=target_status,
+                            note=reason_note,
+                            changed_by="GRABMART_RECONCILER",
+                            cancellation_reason=cancel_reason,
+                        ),
+                        db=db,
+                        sync_to_channel=False,
+                        completed_at_override=completed_at_override,
+                    )
+                    updated += 1
+                    details.append({
+                        "order_id": oid,
+                        "order_code": ocode,
+                        "channel_order_id": ch_oid,
+                        "merchant_id": merchant_id,
+                        "from_status": current_status.value,
+                        "to_status": target_status.value,
+                        "grab_state": grab_state,
+                        "complete_time": completed_at_override.isoformat() if completed_at_override else None,
+                    })
+                except Exception as ex:
+                    try:
+                        await db.rollback()
+                    except Exception:
+                        pass
+                    logger.warning(f"GrabMart reconcile update failed for {ocode} ({ch_oid}): {ex}")
+                    errors.append({
+                        "order_id": oid,
+                        "order_code": ocode,
+                        "channel_order_id": ch_oid,
+                        "merchant_id": merchant_id,
+                        "error": str(ex),
+                    })
+
+        return {
+            "checked": checked,
+            "updated": updated,
+            "unchanged": unchanged,
+            "errors": errors,
+            "details": details,
+        }
 

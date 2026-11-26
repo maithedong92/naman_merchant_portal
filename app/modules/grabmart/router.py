@@ -11,7 +11,13 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
-from app.api.deps import check_store_access, get_current_active_user, reject_non_channel_mutator
+from app.api.deps import (
+    check_store_access,
+    get_current_active_user,
+    is_head_office_manager_or_admin,
+    reject_non_channel_mutator,
+    require_order_dispatcher,
+)
 from app.core.config import get_settings
 from app.core.database import get_db, get_optional_db
 from app.core.exceptions import AppException, ForbiddenError
@@ -522,6 +528,37 @@ async def trigger_stock_sync(
     return APIResponse.ok(
         data=sync_result.model_dump(),
         message=sync_result.message,
+    )
+
+
+@router.post(
+    "/orders/reconcile",
+    response_model=APIResponse[Dict[str, Any]],
+    summary="Reconcile Stale GrabMart Orders Against GrabMart Partner API",
+)
+async def reconcile_grabmart_orders(
+    min_age_minutes: int = Query(15, ge=0, le=43200),
+    limit: int = Query(100, ge=1, le=500),
+    store_id: Optional[str] = Query(None),
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(require_order_dispatcher),
+):
+    effective_store_id: Optional[str] = None
+    if store_id:
+        check_store_access(current_user, store_id)
+        effective_store_id = store_id
+    elif not is_head_office_manager_or_admin(current_user) and current_user.role != UserRole.CS.value:
+        effective_store_id = current_user.store_id
+
+    result = await adapter.reconcile_stale_orders(
+        db=db,
+        min_age_minutes=min_age_minutes,
+        limit=limit,
+        store_id=effective_store_id,
+    )
+    return APIResponse.ok(
+        data=result,
+        message=f"Đã đối soát {result['checked']} đơn GrabMart (cập nhật {result['updated']} đơn).",
     )
 
 
