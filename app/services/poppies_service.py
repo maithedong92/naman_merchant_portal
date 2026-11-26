@@ -9,6 +9,7 @@ from typing import Any, Dict, List, Optional, Tuple
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import defer
+from sqlalchemy.orm.attributes import flag_modified
 
 from app.models.channel import Channel
 from app.models.inventory import StoreInventory
@@ -505,7 +506,17 @@ class PoppiesMasterDataSyncService(PoppiesMatchingMixin, PoppiesPricingGovernanc
                             product.image_url = image_url
                         product.category_id = category.id
                         product.is_active = is_active
-                        product.metadata_json = metadata
+                        existing_meta = (
+                            dict(product.metadata_json)
+                            if isinstance(product.metadata_json, dict)
+                            else {}
+                        )
+                        existing_meta.update(metadata)
+                        product.metadata_json = existing_meta
+                        try:
+                            flag_modified(product, "metadata_json")
+                        except Exception:
+                            pass
                         products_updated += 1
 
                     for ch_k, ch_vals in _extract_item_channel_names(item).items():

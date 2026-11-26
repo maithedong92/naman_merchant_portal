@@ -21,7 +21,12 @@ from app.schemas.sync import SyncResult
 from app.services.channel_service import channel_service
 from app.services.error_service import error_service
 from app.services.order_service import OrderService
-from app.services.poppies_channel_push import apply_channel_governance_to_stock_items
+from app.services.poppies_channel_push import (
+    apply_channel_governance_to_stock_items,
+    compute_channel_sale_price,
+    load_channel_governance_for_products,
+    resolve_channel_product_names,
+)
 from app.modules.shopeemart.service import shopeemart_client
 
 logger = logging.getLogger("naman_portal.modules.shopeemart.adapter")
@@ -69,13 +74,310 @@ class ShopeeMartChannelAdapter(BaseChannelAdapter):
     # 1. Menu & Catalog Synchronization
     # ==========================================================================
 
+    @staticmethod
+    def _extract_item_models(raw_models: Any) -> List[Dict[str, Any]]:
+        """Parse Shopee get_model_list entries into normalized dicts."""
+        parsed: List[Dict[str, Any]] = []
+        if not isinstance(raw_models, list):
+            return parsed
+        for m in raw_models:
+            if not isinstance(m, dict):
+                continue
+            raw_mid = m.get("model_id")
+            if not raw_mid:
+                continue
+            orig_p: Optional[float] = None
+            pi = m.get("price_info") or []
+            if isinstance(pi, list) and pi and isinstance(pi[0], dict) and pi[0].get("original_price") is not None:
+                try:
+                    orig_p = float(pi[0]["original_price"])
+                except (TypeError, ValueError):
+                    orig_p = None
+            parsed.append({
+                "model_id": int(raw_mid),
+                "model_sku": str(m.get("model_sku") or "").strip(),
+                "original_price": orig_p,
+            })
+        return parsed
+
+    @staticmethod
+    def _resolve_shop_model_ids(
+        meta: Optional[Dict[str, Any]],
+        effective_shop_id: Optional[str],
+        sku: Optional[str] = None,
+    ) -> List[int]:
+        """Resolve cached positive Shopee model_id(s) for a `(shop_id, sku)` pair."""
+        if not isinstance(meta, dict):
+            return []
+        sid_str = str(effective_shop_id).strip() if effective_shop_id else ""
+        by_shop = meta.get("shopee_models_by_shop")
+        if not sid_str or not isinstance(by_shop, dict):
+            return []
+        entries = by_shop.get(sid_str)
+        if not isinstance(entries, list):
+            return []
+
+        parsed: List[tuple] = []
+        for entry in entries:
+            if isinstance(entry, dict):
+                raw_mid = entry.get("model_id")
+                msku = str(entry.get("model_sku") or "").strip()
+            elif isinstance(entry, int):
+                raw_mid = entry
+                msku = ""
+            else:
+                continue
+            if raw_mid and int(raw_mid) > 0:
+                parsed.append((int(raw_mid), msku))
+
+        if not parsed:
+            return []
+
+        clean_sku = str(sku or "").strip()
+        if clean_sku:
+            matched = [mid for mid, msku in parsed if msku == clean_sku]
+            if matched:
+                return list(dict.fromkeys(matched))
+        return list(dict.fromkeys(mid for mid, _ in parsed))
+
+    @staticmethod
+    def _is_model_required_error(err_msg: str) -> bool:
+        low = str(err_msg or "").lower()
+        return (
+            "model_id" in low
+            or "has_model" in low
+            or "model is required" in low
+            or "error_model" in low
+            or ("error_param" in low and "model" in low)
+        )
+
+    @staticmethod
+    def _is_same_price_error(err_msg: str) -> bool:
+        low = str(err_msg or "").lower()
+        return (
+            "same price" in low
+            or "error_same_price" in low
+            or "price not changed" in low
+            or "no change" in low
+        )
+
+    @staticmethod
+    def _build_target_price_list(
+        entry_models: List[Dict[str, Any]],
+        target_price: float,
+        sku: str,
+        only_changed: bool = True,
+    ) -> List[Dict[str, Any]]:
+        """Build `price_list` with matching `model_id`(s) when item has variations."""
+        clean_sku = str(sku or "").strip()
+        matching = [m for m in entry_models if clean_sku and str(m.get("model_sku") or "").strip() == clean_sku]
+        targets = matching if matching else entry_models
+        target_rounded = float(round(target_price))
+        price_list: List[Dict[str, Any]] = []
+        for m in targets:
+            mid = int(m["model_id"])
+            if mid <= 0:
+                continue
+            cur_p = m.get("original_price")
+            if only_changed and cur_p is not None and abs(target_rounded - round(float(cur_p))) < 1:
+                continue
+            price_list.append({"model_id": mid, "original_price": target_rounded})
+        return price_list
+
+    async def _fetch_and_cache_shop_models(
+        self,
+        shop_id: str,
+        item_id: int,
+        prod_obj: Optional[Product],
+    ) -> List[Dict[str, Any]]:
+        """Fetch model list from Shopee for a `has_model=True` item and cache into `Product.metadata_json`."""
+        resp = await shopeemart_client.get_model_list(item_id=int(item_id), shop_id=str(shop_id))
+        parsed = self._extract_item_models((resp.get("response") or {}).get("model") or [])
+        if prod_obj is not None and parsed and shop_id:
+            meta = dict(getattr(prod_obj, "metadata_json", None) or {})
+            models_by_shop = dict(meta.get("shopee_models_by_shop") or {})
+            models_by_shop[str(shop_id)] = [
+                {"model_id": m["model_id"], "model_sku": m["model_sku"]}
+                for m in parsed
+            ]
+            meta["shopee_models_by_shop"] = models_by_shop
+            prod_obj.metadata_json = meta
+            try:
+                flag_modified(prod_obj, "metadata_json")
+            except Exception:
+                pass
+        return parsed
+
+    async def _scan_shop_catalog(
+        self,
+        shop_id: str,
+        db: AsyncSession,
+        is_mart_shop: bool = False,
+        base_prod_by_sku: Optional[Dict[str, Product]] = None,
+    ) -> Dict[str, Any]:
+        """Scan `NORMAL` (+ `UNLIST` in live mode) items from Shopee and map to local Products."""
+        sid_str = str(shop_id).strip()
+        statuses = ("NORMAL", "UNLIST") if shopeemart_client.is_configured else ("NORMAL",)
+        max_pages = 20 if shopeemart_client.is_configured else 1
+
+        all_item_ids: List[int] = []
+        seen_item_ids = set()
+        item_status_map: Dict[int, str] = {}
+        last_resp: Dict[str, Any] = {}
+
+        for item_status in statuses:
+            offset = 0
+            for _ in range(max_pages):
+                resp = await shopeemart_client.call_api(
+                    method="GET",
+                    path="/api/v2/product/get_item_list",
+                    shop_id=sid_str,
+                    params={"page_size": 50, "item_status": item_status, "offset": offset},
+                )
+                last_resp = resp
+                resp_body = resp.get("response") if isinstance(resp, dict) else None
+                if not isinstance(resp_body, dict):
+                    break
+                shopee_items = resp_body.get("item", []) or []
+                for it in shopee_items:
+                    if isinstance(it, dict) and it.get("item_id"):
+                        iid = int(it["item_id"])
+                        if iid not in seen_item_ids:
+                            seen_item_ids.add(iid)
+                            all_item_ids.append(iid)
+                            item_status_map[iid] = str(it.get("item_status") or item_status)
+                if not resp_body.get("has_next_page"):
+                    break
+                next_offset = resp_body.get("next_offset")
+                if next_offset is None or int(next_offset) <= offset:
+                    break
+                offset = int(next_offset)
+
+        mapped_count = 0
+        mapped_items: List[Dict[str, Any]] = []
+        seen_mapped_ids = set()
+
+        for idx in range(0, len(all_item_ids), 50):
+            chunk_ids = all_item_ids[idx:idx + 50]
+            try:
+                base_info_resp = await shopeemart_client.get_item_base_info(
+                    item_id_list=chunk_ids,
+                    shop_id=sid_str,
+                )
+                base_list = (base_info_resp.get("response") or {}).get("item_list") or []
+
+                models_by_item: Dict[int, List[Dict[str, Any]]] = {}
+                candidate_skus: List[str] = []
+                for b_item in base_list:
+                    if not isinstance(b_item, dict):
+                        continue
+                    s_iid = b_item.get("item_id")
+                    if not s_iid:
+                        continue
+                    s_iid_int = int(s_iid)
+                    s_sku = str(b_item.get("item_sku") or "").strip()
+                    if s_sku:
+                        candidate_skus.append(s_sku)
+                    if bool(b_item.get("has_model")) and shopeemart_client.is_configured:
+                        try:
+                            models = await self._fetch_and_cache_shop_models(
+                                shop_id=sid_str, item_id=s_iid_int, prod_obj=None
+                            )
+                            models_by_item[s_iid_int] = models
+                            for m in models:
+                                if m.get("model_sku"):
+                                    candidate_skus.append(m["model_sku"])
+                        except Exception as mod_ex:
+                            logger.warning(f"Could not fetch Shopee model list for item {s_iid_int} (shop={sid_str}): {mod_ex}")
+
+                chunk_prod_by_sku = dict(base_prod_by_sku or {})
+                unique_skus = list(dict.fromkeys(candidate_skus))
+                if unique_skus:
+                    all_match_res = await db.execute(select(Product).where(Product.sku.in_(unique_skus)))
+                    for p_any in all_match_res.scalars().all():
+                        chunk_prod_by_sku[p_any.sku] = p_any
+
+                for b_item in base_list:
+                    if not isinstance(b_item, dict):
+                        continue
+                    raw_iid = b_item.get("item_id")
+                    if not raw_iid:
+                        continue
+                    s_item_id = int(raw_iid)
+                    s_sku = str(b_item.get("item_sku") or "").strip()
+                    item_models = models_by_item.get(s_item_id, [])
+
+                    p_obj = chunk_prod_by_sku.get(s_sku) if s_sku else None
+                    if p_obj is None and item_models:
+                        for m in item_models:
+                            msku = str(m.get("model_sku") or "").strip()
+                            if msku and msku in chunk_prod_by_sku:
+                                p_obj = chunk_prod_by_sku[msku]
+                                break
+
+                    if p_obj is None:
+                        continue
+
+                    meta = dict(getattr(p_obj, "metadata_json", None) or {})
+                    by_shop = dict(meta.get("shopee_items_by_shop") or {})
+                    by_shop[sid_str] = s_item_id
+                    meta["shopee_items_by_shop"] = by_shop
+                    if item_models:
+                        models_by_shop = dict(meta.get("shopee_models_by_shop") or {})
+                        models_by_shop[sid_str] = [
+                            {"model_id": m["model_id"], "model_sku": m["model_sku"]}
+                            for m in item_models
+                        ]
+                        meta["shopee_models_by_shop"] = models_by_shop
+                    if is_mart_shop:
+                        meta["shopee_mart_item_id"] = s_item_id
+                    else:
+                        meta["shopee_item_id"] = s_item_id
+                        meta["shopee_shop_id"] = sid_str
+                    p_obj.metadata_json = meta
+                    try:
+                        flag_modified(p_obj, "metadata_json")
+                    except Exception:
+                        pass
+                    mapped_count += 1
+
+                    if s_item_id not in seen_mapped_ids:
+                        seen_mapped_ids.add(s_item_id)
+                        cur_price: Optional[float] = None
+                        pi = b_item.get("price_info") or []
+                        if isinstance(pi, list) and pi and isinstance(pi[0], dict) and pi[0].get("original_price") is not None:
+                            try:
+                                cur_price = float(pi[0]["original_price"])
+                            except (TypeError, ValueError):
+                                cur_price = None
+                        mapped_items.append({
+                            "product": p_obj,
+                            "item_id": s_item_id,
+                            "item_status": str(b_item.get("item_status") or item_status_map.get(s_item_id, "NORMAL")),
+                            "item_name": str(b_item.get("item_name") or ""),
+                            "has_model": bool(b_item.get("has_model", False)),
+                            "current_price": cur_price,
+                            "models": item_models,
+                        })
+            except Exception as map_ex:
+                logger.warning(f"Could not map Shopee item base info chunk (shop={sid_str}): {map_ex}")
+
+        return {
+            "scanned_count": len(all_item_ids),
+            "mapped_count": mapped_count,
+            "mapped_items": mapped_items,
+            "last_resp": last_resp,
+        }
+
     async def sync_menu(
         self,
         store_id: str,
         partner_store_id: str,
-        db: AsyncSession
+        db: AsyncSession,
+        push_prices: bool = True,
+        sync_mart_catalog: bool = True,
     ) -> SyncResult:
-        """Synchronize product listings and prices to ShopeeMart shop."""
+        """Synchronize catalog mappings (`NORMAL` + `UNLIST` + `model_id`s) and push retail prices/titles to ShopeeMart."""
         enabled = await channel_service.is_feature_enabled(self.channel_code, "menu_sync_enabled", db)
         if not enabled:
             logger.info(f"Đồng bộ danh mục {self.channel_code} bị bỏ qua do tính năng đang TẮT.")
@@ -88,115 +390,186 @@ class ShopeeMartChannelAdapter(BaseChannelAdapter):
             )
 
         try:
-            from app.models.product import ChannelProductMapping
-            # Query active products excluding those explicitly disabled on SHOPEEMART
-            disabled_shopee_subq = select(ChannelProductMapping.product_id).join(
-                Channel, Channel.id == ChannelProductMapping.channel_id
-            ).where(
-                Channel.code.in_(["SHOPEEMART", "SHOPEE_MART"]),
-                ChannelProductMapping.is_enabled == False
-            )
-
-            query = select(Product).where(
-                Product.is_active == True,
-                ~Product.id.in_(disabled_shopee_subq)
-            )
-            res = await db.execute(query)
-            products = res.scalars().all()
-            prod_by_sku = {p.sku: p for p in products}
-
             await shopeemart_client.hydrate_from_db(db)
             effective_shop_id = shopeemart_client._pick_best_shop_id(partner_store_id)
+            mart_shop_id = shopeemart_client.get_mart_shop_id()
 
-            all_item_ids: List[int] = []
-            offset = 0
-            last_resp: Dict[str, Any] = {}
-            max_pages = 20 if shopeemart_client.is_configured else 1
+            if not shopeemart_client.is_configured:
+                from app.models.product import ChannelProductMapping
 
-            for _ in range(max_pages):
-                resp = await shopeemart_client.call_api(
-                    method="GET",
-                    path="/api/v2/product/get_item_list",
-                    shop_id=effective_shop_id,
-                    params={"page_size": 50, "item_status": "NORMAL", "offset": offset}
+                disabled_shopee_subq = select(ChannelProductMapping.product_id).join(
+                    Channel, Channel.id == ChannelProductMapping.channel_id
+                ).where(
+                    Channel.code.in_(["SHOPEEMART", "SHOPEE_MART"]),
+                    ChannelProductMapping.is_enabled == False,
                 )
-                last_resp = resp
-                resp_body = resp.get("response") if isinstance(resp, dict) else None
-                if not isinstance(resp_body, dict):
-                    break
-                shopee_items = resp_body.get("item", []) or []
-                for it in shopee_items:
-                    if isinstance(it, dict) and it.get("item_id"):
-                        all_item_ids.append(int(it["item_id"]))
-                if not resp_body.get("has_next_page"):
-                    break
-                next_offset = resp_body.get("next_offset")
-                if next_offset is None or int(next_offset) <= offset:
-                    break
-                offset = int(next_offset)
-
-            # Map Shopee item_id -> Product.metadata_json["shopee_item_id"] if returned by Shopee
-            mapped_count = 0
-            if all_item_ids:
-                for idx in range(0, len(all_item_ids), 50):
-                    chunk_ids = all_item_ids[idx:idx + 50]
-                    try:
-                        base_info_resp = await shopeemart_client.get_item_base_info(
-                            item_id_list=chunk_ids,
-                            shop_id=effective_shop_id
-                        )
-                        base_list = (base_info_resp.get("response") or {}).get("item_list") or []
-                        chunk_skus = [
-                            str(b_item.get("item_sku") or "").strip()
-                            for b_item in base_list
-                            if str(b_item.get("item_sku") or "").strip()
-                        ]
-                        chunk_prod_by_sku = dict(prod_by_sku)
-                        if chunk_skus:
-                            all_match_res = await db.execute(select(Product).where(Product.sku.in_(chunk_skus)))
-                            for p_any in all_match_res.scalars().all():
-                                chunk_prod_by_sku[p_any.sku] = p_any
-
-                        for b_item in base_list:
-                            s_sku = str(b_item.get("item_sku") or "").strip()
-                            s_item_id = b_item.get("item_id")
-                            if s_sku and s_item_id and s_sku in chunk_prod_by_sku:
-                                p_obj = chunk_prod_by_sku[s_sku]
-                                meta = dict(p_obj.metadata_json or {})
-                                by_shop = dict(meta.get("shopee_items_by_shop") or {})
-                                by_shop[str(effective_shop_id)] = int(s_item_id)
-                                meta["shopee_items_by_shop"] = by_shop
-                                meta["shopee_item_id"] = int(s_item_id)
-                                meta["shopee_shop_id"] = str(effective_shop_id)
-                                p_obj.metadata_json = meta
-                                try:
-                                    flag_modified(p_obj, "metadata_json")
-                                except Exception:
-                                    pass
-                                mapped_count += 1
-                    except Exception as map_ex:
-                        logger.warning(f"Could not map Shopee item base info chunk: {map_ex}")
-                if mapped_count > 0:
+                query = select(Product).where(
+                    Product.is_active == True,
+                    ~Product.id.in_(disabled_shopee_subq),
+                )
+                products = (await db.execute(query)).scalars().all()
+                prod_by_sku = {p.sku: p for p in products}
+                sandbox_scan = await self._scan_shop_catalog(
+                    shop_id=effective_shop_id,
+                    db=db,
+                    is_mart_shop=False,
+                    base_prod_by_sku=prod_by_sku,
+                )
+                if sandbox_scan["mapped_count"] > 0:
                     await db.commit()
+                return SyncResult(
+                    channel_code=self.channel_code,
+                    store_id=store_id,
+                    sync_type="MENU",
+                    success=True,
+                    total_synced=len(products),
+                    message=f"Đã kích hoạt đồng bộ danh mục {len(products)} sản phẩm lên ShopeeMart shop {effective_shop_id}",
+                    details={
+                        "response": sandbox_scan["last_resp"],
+                        "shopee_shop_id": effective_shop_id,
+                        "shopee_items_scanned": sandbox_scan["scanned_count"],
+                        "mapped_shopee_items": sandbox_scan["mapped_count"],
+                    },
+                )
+
+            is_mart_target = bool(mart_shop_id and str(effective_shop_id) == str(mart_shop_id))
+            mart_mapped_count = 0
+            if sync_mart_catalog and mart_shop_id and not is_mart_target:
+                try:
+                    mart_scan = await self._scan_shop_catalog(
+                        shop_id=mart_shop_id,
+                        db=db,
+                        is_mart_shop=True,
+                    )
+                    mart_mapped_count = int(mart_scan["mapped_count"])
+                except Exception as mart_ex:
+                    logger.warning(f"Best-effort Mart catalog scan ({mart_shop_id}) failed: {mart_ex}")
+
+            scan = await self._scan_shop_catalog(
+                shop_id=effective_shop_id,
+                db=db,
+                is_mart_shop=is_mart_target,
+            )
+            if scan["mapped_count"] > 0 or mart_mapped_count > 0:
+                await db.commit()
+
+            prices_updated = 0
+            prices_unchanged = 0
+            skipped_disabled = 0
+            titles_updated = 0
+            price_errors: List[str] = []
+            title_errors: List[str] = []
+
+            mapped_entries: List[Dict[str, Any]] = scan["mapped_items"]
+            if push_prices and not is_mart_target and mapped_entries:
+                is_ch_active, has_partner_pricing, map_by_pid = await load_channel_governance_for_products(
+                    db=db,
+                    raw_channel_code="SHOPEEMART",
+                    product_ids=[str(m["product"].id) for m in mapped_entries],
+                )
+                for entry in mapped_entries:
+                    prod: Product = entry["product"]
+                    mapping = map_by_pid.get(str(prod.id))
+                    is_enabled = bool(
+                        prod.is_active
+                        and is_ch_active
+                        and (mapping.is_enabled if mapping is not None else True)
+                    )
+                    if not is_enabled:
+                        skipped_disabled += 1
+                        continue
+
+                    has_custom = bool(
+                        has_partner_pricing
+                        and mapping
+                        and mapping.custom_price is not None
+                        and float(mapping.custom_price) > 0
+                    )
+                    raw_p = float(mapping.custom_price) if has_custom else float(prod.base_price or 0.0)
+                    target_price = compute_channel_sale_price(raw_p, getattr(prod, "conversion_rate", 1.0))
+
+                    if target_price >= 1000.0:
+                        try:
+                            if entry["has_model"] and entry["models"]:
+                                diff_price_list = self._build_target_price_list(
+                                    entry["models"], target_price, prod.sku, only_changed=True
+                                )
+                                if diff_price_list:
+                                    await shopeemart_client.update_price(
+                                        shop_id=effective_shop_id,
+                                        item_id=entry["item_id"],
+                                        price_list=diff_price_list,
+                                    )
+                                    prices_updated += 1
+                                else:
+                                    prices_unchanged += 1
+                            else:
+                                cur_p = entry.get("current_price")
+                                if cur_p is None or abs(round(target_price) - round(float(cur_p))) >= 1:
+                                    await shopeemart_client.update_price(
+                                        shop_id=effective_shop_id,
+                                        item_id=entry["item_id"],
+                                        original_price=float(round(target_price)),
+                                    )
+                                    prices_updated += 1
+                                else:
+                                    prices_unchanged += 1
+                        except Exception as p_ex:
+                            err_s = str(p_ex)
+                            if self._is_same_price_error(err_s):
+                                prices_unchanged += 1
+                            else:
+                                price_errors.append(f"{prod.sku}: {err_s}")
+                                if "oauth" in err_s.lower() or "error_auth" in err_s.lower():
+                                    break
+
+                    if mapping is not None and getattr(mapping, "custom_name_vi", None):
+                        eff_vi, _ = resolve_channel_product_names(prod, mapping)
+                        clean_name = eff_vi.strip()
+                        if len(clean_name) < 10:
+                            clean_name = f"{clean_name} - Nam An Market"
+                        clean_name = clean_name[:120]
+                        if clean_name != str(entry.get("item_name") or "").strip():
+                            try:
+                                await shopeemart_client.update_item(
+                                    shop_id=effective_shop_id,
+                                    item_id=entry["item_id"],
+                                    update_data={"item_name": clean_name},
+                                )
+                                titles_updated += 1
+                            except Exception as t_ex:
+                                title_errors.append(f"{prod.sku}: {t_ex}")
+
+            msg = (
+                f"Đã đồng bộ danh mục ShopeeMart (Shop #{effective_shop_id}): "
+                f"quét {scan['scanned_count']} mặt hàng (NORMAL+UNLIST), khớp {scan['mapped_count']} SKU nội bộ"
+            )
+            if push_prices and not is_mart_target:
+                msg += f", cập nhật giá {prices_updated} SKU"
+            if titles_updated > 0:
+                msg += f", cập nhật tên {titles_updated} SKU"
 
             return SyncResult(
                 channel_code=self.channel_code,
                 store_id=store_id,
                 sync_type="MENU",
-                success=True,
-                total_synced=len(all_item_ids) if shopeemart_client.is_configured else len(products),
-                message=(
-                    f"Đã đồng bộ danh mục ShopeeMart (Shop #{effective_shop_id}): "
-                    f"quét {len(all_item_ids)} mặt hàng trên sàn, khớp {mapped_count} SKU nội bộ."
-                    if shopeemart_client.is_configured
-                    else f"Đã kích hoạt đồng bộ danh mục {len(products)} sản phẩm lên ShopeeMart shop {effective_shop_id}"
-                ),
+                success=len(price_errors) == 0,
+                total_synced=scan["scanned_count"],
+                message=msg if not price_errors else f"{msg} · {len(price_errors)} lỗi giá: {price_errors[0]}",
                 details={
-                    "response": last_resp,
+                    "response": scan["last_resp"],
                     "shopee_shop_id": effective_shop_id,
-                    "shopee_items_scanned": len(all_item_ids),
-                    "mapped_shopee_items": mapped_count,
-                }
+                    "mart_shop_id": mart_shop_id or None,
+                    "mart_items_mapped": mart_mapped_count,
+                    "shopee_items_scanned": scan["scanned_count"],
+                    "mapped_shopee_items": scan["mapped_count"],
+                    "prices_updated": prices_updated,
+                    "prices_unchanged": prices_unchanged,
+                    "skipped_disabled": skipped_disabled,
+                    "titles_updated": titles_updated,
+                    "price_errors": price_errors[:10],
+                    "title_errors": title_errors[:10],
+                },
             )
         except Exception as ex:
             logger.error(f"Lỗi khi đồng bộ sản phẩm lên ShopeeMart: {str(ex)}")
@@ -239,7 +612,7 @@ class ShopeeMartChannelAdapter(BaseChannelAdapter):
     def _prune_stale_shopee_item_mapping(
         prod_obj: Optional[Product], effective_shop_id: Optional[str], stale_item_id: int
     ) -> bool:
-        """Remove a deleted/wrong-shop Shopee item_id from Product.metadata_json."""
+        """Remove a deleted/wrong-shop Shopee item_id and model mappings from Product.metadata_json."""
         if prod_obj is None or not isinstance(getattr(prod_obj, "metadata_json", None), dict):
             return False
         meta = dict(prod_obj.metadata_json)
@@ -249,6 +622,10 @@ class ShopeeMartChannelAdapter(BaseChannelAdapter):
         if sid_str and sid_str in by_shop and int(by_shop[sid_str] or 0) == int(stale_item_id):
             by_shop.pop(sid_str, None)
             meta["shopee_items_by_shop"] = by_shop
+            models_by_shop = dict(meta.get("shopee_models_by_shop") or {})
+            if sid_str in models_by_shop:
+                models_by_shop.pop(sid_str, None)
+                meta["shopee_models_by_shop"] = models_by_shop
             changed = True
         if meta.get("shopee_item_id") and int(meta.get("shopee_item_id") or 0) == int(stale_item_id):
             legacy_sid = meta.get("shopee_shop_id")
@@ -276,7 +653,7 @@ class ShopeeMartChannelAdapter(BaseChannelAdapter):
         stock_items: List[Dict[str, Any]],
         db: AsyncSession
     ) -> SyncResult:
-        """Push batch stock updates to ShopeeMart (v2.product.update_stock)."""
+        """Push batch stock updates (and optional retail price updates) to ShopeeMart."""
         enabled = await channel_service.is_feature_enabled(self.channel_code, "stock_sync_enabled", db)
         if not enabled:
             logger.info(f"Đồng bộ tồn kho {self.channel_code} bị bỏ qua do tính năng đang TẮT.")
@@ -289,15 +666,18 @@ class ShopeeMartChannelAdapter(BaseChannelAdapter):
             )
 
         try:
+            has_price_updates = any(it.get("price") is not None for it in stock_items)
             governed_items = await apply_channel_governance_to_stock_items(
                 db=db, raw_channel_code="SHOPEEMART", stock_items=stock_items
             )
             await shopeemart_client.hydrate_from_db(db)
             effective_shop_id = shopeemart_client._pick_best_shop_id(partner_store_id)
+            mart_shop_id = shopeemart_client.get_mart_shop_id()
 
             skus = [str(it.get("sku", "")) for it in governed_items if it.get("sku")]
             prod_by_sku: Dict[str, Product] = {}
             sku_to_item_id: Dict[str, int] = {}
+            sku_to_model_ids: Dict[str, List[int]] = {}
             if skus:
                 try:
                     prod_stmt = select(Product).where(Product.sku.in_(skus[:500]))
@@ -309,11 +689,24 @@ class ShopeeMartChannelAdapter(BaseChannelAdapter):
                             prods = await prods
                         for p in prods:
                             prod_by_sku[p.sku] = p
-                            matched_id = self._resolve_shop_item_id(getattr(p, "metadata_json", None), effective_shop_id)
+                            meta_p = getattr(p, "metadata_json", None)
+                            matched_id = self._resolve_shop_item_id(meta_p, effective_shop_id)
                             if matched_id:
                                 sku_to_item_id[p.sku] = matched_id
+                            matched_models = self._resolve_shop_model_ids(meta_p, effective_shop_id, sku=p.sku)
+                            if matched_models:
+                                sku_to_model_ids[p.sku] = matched_models
                 except Exception as load_ex:
                     logger.warning(f"Could not load shopee_item_id from products: {load_ex}")
+
+            is_ch_active = True
+            map_by_pid: Dict[str, Any] = {}
+            if has_price_updates and prod_by_sku and shopeemart_client.is_configured:
+                is_ch_active, _, map_by_pid = await load_channel_governance_for_products(
+                    db=db,
+                    raw_channel_code="SHOPEEMART",
+                    product_ids=[str(p.id) for p in prod_by_sku.values()],
+                )
 
             stock_list = []
             for item in governed_items:
@@ -321,13 +714,17 @@ class ShopeeMartChannelAdapter(BaseChannelAdapter):
                 is_oos = bool(item.get("is_out_of_stock", False))
                 qty = 0 if is_oos else max(0, int(float(item.get("available_stock", 0))))
                 resolved_item_id = item.get("item_id") or sku_to_item_id.get(sku_str)
-                model_id = int(item.get("model_id", 0))
+                explicit_mid = int(item.get("model_id", 0) or 0)
+                cached_mids = sku_to_model_ids.get(sku_str)
+                resolved_mids = cached_mids or ([explicit_mid] if explicit_mid > 0 else [0])
 
                 stock_entry: Dict[str, Any] = {
                     "seller_sku": sku_str,
                     "normal_stock": qty,
-                    "model_id": model_id,
-                    "seller_stock": [{"stock": qty}]
+                    "model_id": resolved_mids[0],
+                    "model_ids": resolved_mids,
+                    "seller_stock": [{"stock": qty}],
+                    "price": item.get("price"),
                 }
                 if resolved_item_id:
                     stock_entry["item_id"] = int(resolved_item_id)
@@ -336,7 +733,7 @@ class ShopeeMartChannelAdapter(BaseChannelAdapter):
             if not shopeemart_client.is_configured:
                 resp = await shopeemart_client.update_stock(
                     shop_id=effective_shop_id,
-                    stock_list=stock_list
+                    stock_list=stock_list,
                 )
                 return SyncResult(
                     channel_code=self.channel_code,
@@ -345,7 +742,7 @@ class ShopeeMartChannelAdapter(BaseChannelAdapter):
                     success=True,
                     total_synced=len(stock_list),
                     message=f"Đã cập nhật tồn kho {len(stock_list)} SKU trên ShopeeMart shop {effective_shop_id}",
-                    details={"response": resp}
+                    details={"response": resp},
                 )
 
             mapped_entries = [e for e in stock_list if e.get("item_id")]
@@ -357,48 +754,140 @@ class ShopeeMartChannelAdapter(BaseChannelAdapter):
                     success=True,
                     total_synced=0,
                     message=f"Các SKU này chưa được ánh xạ item_id trên ShopeeMart (Shop #{effective_shop_id}) nên bỏ qua cập nhật tồn kho.",
-                    details={"skipped_unmapped": len(stock_list), "shopee_shop_id": effective_shop_id}
+                    details={"skipped_unmapped": len(stock_list), "shopee_shop_id": effective_shop_id},
                 )
 
             updated_ok = 0
+            prices_updated = 0
             last_resp: Dict[str, Any] = {}
             stale_pruned_skus: List[str] = []
+            metadata_changed = False
             item_errors: List[str] = []
+            is_mart_target = bool(mart_shop_id and str(effective_shop_id) == str(mart_shop_id))
 
             for entry in mapped_entries:
                 entry_sku = str(entry.get("seller_sku") or "")
                 entry_item_id = int(entry["item_id"])
+                prod_obj = prod_by_sku.get(entry_sku)
+                entry_mids: List[int] = list(entry.get("model_ids") or [0])
+
+                stock_pushed = False
                 try:
                     last_resp = await shopeemart_client.update_stock(
                         shop_id=effective_shop_id,
                         item_id=entry_item_id,
-                        stock_list=[{
-                            "model_id": int(entry.get("model_id", 0)),
-                            "seller_stock": entry["seller_stock"],
-                        }],
+                        stock_list=[
+                            {"model_id": int(mid), "seller_stock": entry["seller_stock"]}
+                            for mid in entry_mids
+                        ],
                     )
                     updated_ok += 1
+                    stock_pushed = True
                 except Exception as item_ex:
                     err_str = str(item_ex)
                     if self._is_stale_item_not_found_error(err_str):
-                        self._prune_stale_shopee_item_mapping(
-                            prod_by_sku.get(entry_sku), effective_shop_id, entry_item_id
-                        )
+                        self._prune_stale_shopee_item_mapping(prod_obj, effective_shop_id, entry_item_id)
                         stale_pruned_skus.append(entry_sku)
                         logger.warning(
                             f"Đã tự dọn shopee_item_id cũ ({entry_item_id}) của SKU '{entry_sku}' "
                             f"trên shop #{effective_shop_id} do item không còn tồn tại."
                         )
                         continue
-                    item_errors.append(f"{entry_sku}: {err_str}")
-                    if "oauth" in err_str.lower() or "error_auth" in err_str.lower() or "hết hạn" in err_str.lower():
+                    if self._is_model_required_error(err_str) and entry_mids == [0]:
+                        try:
+                            fetched = await self._fetch_and_cache_shop_models(
+                                shop_id=effective_shop_id, item_id=entry_item_id, prod_obj=prod_obj
+                            )
+                            real_mids = self._build_target_price_list(
+                                fetched, 0.0, entry_sku, only_changed=False
+                            )
+                            if real_mids:
+                                metadata_changed = True
+                                entry_mids = [m["model_id"] for m in real_mids]
+                                last_resp = await shopeemart_client.update_stock(
+                                    shop_id=effective_shop_id,
+                                    item_id=entry_item_id,
+                                    stock_list=[
+                                        {"model_id": int(mid), "seller_stock": entry["seller_stock"]}
+                                        for mid in entry_mids
+                                    ],
+                                )
+                                updated_ok += 1
+                                stock_pushed = True
+                            else:
+                                item_errors.append(f"{entry_sku}: {err_str}")
+                        except Exception as retry_ex:
+                            item_errors.append(f"{entry_sku}: {retry_ex}")
+                    else:
+                        item_errors.append(f"{entry_sku}: {err_str}")
+                    if not stock_pushed and (
+                        "oauth" in err_str.lower() or "error_auth" in err_str.lower() or "hết hạn" in err_str.lower()
+                    ):
                         break
 
-            if stale_pruned_skus:
+                if not stock_pushed or not has_price_updates or is_mart_target:
+                    continue
+
+                raw_price = entry.get("price")
+                mapping_obj = map_by_pid.get(str(prod_obj.id)) if prod_obj else None
+                is_sku_enabled = bool(
+                    is_ch_active
+                    and (prod_obj.is_active if prod_obj else True)
+                    and (mapping_obj.is_enabled if mapping_obj is not None else True)
+                )
+                if not is_sku_enabled or raw_price is None or float(raw_price) < 1000.0:
+                    continue
+
+                target_p = float(round(float(raw_price)))
+                try:
+                    if entry_mids != [0]:
+                        await shopeemart_client.update_price(
+                            shop_id=effective_shop_id,
+                            item_id=entry_item_id,
+                            price_list=[{"model_id": int(mid), "original_price": target_p} for mid in entry_mids],
+                        )
+                    else:
+                        await shopeemart_client.update_price(
+                            shop_id=effective_shop_id,
+                            item_id=entry_item_id,
+                            original_price=target_p,
+                        )
+                    prices_updated += 1
+                except Exception as p_ex:
+                    p_err = str(p_ex)
+                    if self._is_same_price_error(p_err):
+                        continue
+                    if self._is_model_required_error(p_err) and entry_mids == [0]:
+                        try:
+                            fetched = await self._fetch_and_cache_shop_models(
+                                shop_id=effective_shop_id, item_id=entry_item_id, prod_obj=prod_obj
+                            )
+                            retry_plist = self._build_target_price_list(
+                                fetched, target_p, entry_sku, only_changed=False
+                            )
+                            if retry_plist:
+                                metadata_changed = True
+                                entry_mids = [m["model_id"] for m in retry_plist]
+                                await shopeemart_client.update_price(
+                                    shop_id=effective_shop_id,
+                                    item_id=entry_item_id,
+                                    price_list=retry_plist,
+                                )
+                                prices_updated += 1
+                                continue
+                        except Exception as p_retry_ex:
+                            if not self._is_same_price_error(str(p_retry_ex)):
+                                item_errors.append(f"{entry_sku} (price): {p_retry_ex}")
+                            continue
+                    item_errors.append(f"{entry_sku} (price): {p_err}")
+                    if "oauth" in p_err.lower() or "error_auth" in p_err.lower() or "hết hạn" in p_err.lower():
+                        break
+
+            if stale_pruned_skus or metadata_changed:
                 try:
                     await db.commit()
                 except Exception as commit_ex:
-                    logger.warning(f"Failed to commit pruned Shopee item_id metadata: {commit_ex}")
+                    logger.warning(f"Failed to commit Shopee item/model metadata updates: {commit_ex}")
 
             if item_errors:
                 summary_err = item_errors[0]
@@ -413,6 +902,7 @@ class ShopeeMartChannelAdapter(BaseChannelAdapter):
                         "shop_id": effective_shop_id,
                         "item_count": len(stock_items),
                         "updated_ok": updated_ok,
+                        "prices_updated": prices_updated,
                         "failed_count": len(item_errors),
                         "stale_pruned_count": len(stale_pruned_skus),
                     },
@@ -424,7 +914,11 @@ class ShopeeMartChannelAdapter(BaseChannelAdapter):
                     success=False,
                     total_synced=updated_ok,
                     message=summary_err,
-                    details={"stale_pruned_skus": stale_pruned_skus, "errors": item_errors[:5]},
+                    details={
+                        "stale_pruned_skus": stale_pruned_skus,
+                        "prices_updated": prices_updated,
+                        "errors": item_errors[:5],
+                    },
                 )
 
             try:
@@ -434,7 +928,7 @@ class ShopeeMartChannelAdapter(BaseChannelAdapter):
                     error_code="SHOPEEMART_STOCK_SYNC_ERROR",
                     resolution_notes=(
                         f"Đồng bộ tồn kho ShopeeMart shop #{effective_shop_id} thành công "
-                        f"({updated_ok} SKU, dọn {len(stale_pruned_skus)} item_id cũ)."
+                        f"({updated_ok} SKU, {prices_updated} giá, dọn {len(stale_pruned_skus)} item_id cũ)."
                     ),
                 )
             except Exception as rec_ex:
@@ -447,14 +941,17 @@ class ShopeeMartChannelAdapter(BaseChannelAdapter):
                 success=True,
                 total_synced=updated_ok,
                 message=(
-                    f"Đã cập nhật tồn kho {updated_ok} SKU trên ShopeeMart (Shop #{effective_shop_id})"
+                    f"Đã cập nhật tồn kho {updated_ok} SKU"
+                    + (f" và giá {prices_updated} SKU" if prices_updated else "")
+                    + f" trên ShopeeMart (Shop #{effective_shop_id})"
                     + (f" · Đã dọn {len(stale_pruned_skus)} item_id cũ" if stale_pruned_skus else "")
                 ),
                 details={
                     "response": last_resp,
                     "skipped_unmapped": len(stock_list) - len(mapped_entries),
+                    "prices_updated": prices_updated,
                     "stale_pruned_skus": stale_pruned_skus,
-                }
+                },
             )
         except Exception as ex:
             logger.error(f"Lỗi khi cập nhật tồn kho ShopeeMart: {str(ex)}")

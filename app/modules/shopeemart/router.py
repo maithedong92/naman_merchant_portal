@@ -772,7 +772,7 @@ async def sync_store_menu_to_shopee(
         select(StoreChannelMapping)
         .join(Channel)
         .where(
-            Channel.code == "SHOPEEMART",
+            Channel.code.in_(["SHOPEEMART", "SHOPEE_MART"]),
             StoreChannelMapping.store_id == effective_store_id,
         )
     )
@@ -830,7 +830,7 @@ async def sync_store_inventory_to_shopee(
         select(StoreChannelMapping)
         .join(Channel)
         .where(
-            Channel.code == "SHOPEEMART",
+            Channel.code.in_(["SHOPEEMART", "SHOPEE_MART"]),
             StoreChannelMapping.store_id == store_id,
         )
     )
@@ -1036,41 +1036,60 @@ async def push_erp_sku_to_shopee(
             net_weight_val = None
 
     from app.services.poppies_channel_push import (
+        compute_channel_sale_price,
         load_channel_governance_for_products,
         resolve_channel_product_names,
     )
 
-    _, _, sm_map_by_pid = await load_channel_governance_for_products(
+    _, has_partner_pricing, sm_map_by_pid = await load_channel_governance_for_products(
         db=db, raw_channel_code="SHOPEEMART", product_ids=[str(product.id)]
     )
-    eff_sm_name, _ = resolve_channel_product_names(
-        product, sm_map_by_pid.get(str(product.id))
+    sm_mapping = sm_map_by_pid.get(str(product.id))
+    eff_sm_name, _ = resolve_channel_product_names(product, sm_mapping)
+    has_custom = bool(
+        has_partner_pricing and sm_mapping and sm_mapping.custom_price is not None and float(sm_mapping.custom_price) > 0
     )
+    raw_sm_price = float(sm_mapping.custom_price) if has_custom else float(product.base_price or 0)
+    eff_sm_price = compute_channel_sale_price(raw_sm_price, getattr(product, "conversion_rate", 1.0))
+    if eff_sm_price <= 0:
+        eff_sm_price = float(product.base_price or 0)
+
+    await shopeemart_client.hydrate_from_db(db)
+    target_mart_shop = req.shop_id or shopeemart_client.get_mart_shop_id() or None
 
     push_result = await shopeemart_client.push_erp_product_to_shopee(
         sku=product.sku,
         name=eff_sm_name,
-        price=float(product.base_price or 0),
+        price=eff_sm_price,
         stock=stock_qty,
         unit=unit_name,
         barcode=barcode_val,
         description=product.description,
         image_url=product.image_url,
-        shop_id=req.shop_id,
+        shop_id=target_mart_shop,
         category_id=req.category_id,
         net_weight_kg=net_weight_val,
     )
 
     shopee_resp = push_result.get("shopee_response") or {}
     created_item_id = (shopee_resp.get("response") or {}).get("item_id")
+    used_shop_id = str(push_result.get("shop_id") or "").strip()
     if created_item_id:
         meta["shopee_item_id"] = int(created_item_id)
+        if used_shop_id:
+            by_shop = dict(meta.get("shopee_items_by_shop") or {})
+            by_shop[used_shop_id] = int(created_item_id)
+            meta["shopee_items_by_shop"] = by_shop
+            meta["shopee_shop_id"] = used_shop_id
+            if used_shop_id == shopeemart_client.get_mart_shop_id():
+                meta["shopee_mart_item_id"] = int(created_item_id)
         product.metadata_json = meta
+        flag_modified(product, "metadata_json")
         await db.commit()
 
         if req.outlet_shop_id_list:
             outlet_resp = await shopeemart_client.publish_item_to_outlet_shop(
-                shop_id=str(push_result.get("shop_id") or ""),
+                shop_id=used_shop_id,
                 item_id=int(created_item_id),
                 outlet_shop_id_list=req.outlet_shop_id_list,
             )
@@ -1096,7 +1115,7 @@ async def add_shopee_product(
     shop_id: Optional[str] = Query(None, description="Mart Shop ID"),
     current_user: User = Depends(require_store_manager),
 ):
-    target_shop = shop_id or shopeemart_client.default_shop_id
+    target_shop = shop_id or shopeemart_client.get_mart_shop_id()
     if not target_shop:
         raise HTTPException(
             status_code=400,
@@ -1123,7 +1142,7 @@ async def publish_item_to_outlets(
     shop_id: Optional[str] = Query(None, description="Mart Shop ID"),
     current_user: User = Depends(require_store_manager),
 ):
-    target_shop = shop_id or shopeemart_client.default_shop_id
+    target_shop = shop_id or shopeemart_client.get_mart_shop_id()
     if not target_shop:
         raise HTTPException(
             status_code=400,

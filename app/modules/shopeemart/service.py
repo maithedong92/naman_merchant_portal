@@ -68,11 +68,16 @@ class ShopeeMartClient:
         self.partner_id = settings.SHOPEEMART_PARTNER_ID
         self.partner_key = settings.SHOPEEMART_PARTNER_KEY
         self.default_shop_id = self._sanitize_shop_id(settings.SHOPEEMART_SHOP_ID)
+        self.mart_shop_id: str = ""
         # Token cache format: {shop_id: {"access_token": str, "refresh_token": str, "expires_at": float}}
         self._token_cache: Dict[str, Dict[str, Any]] = {}
         self._http_client: Optional[httpx.AsyncClient] = None
         self._load_credentials()
         self._load_token_cache()
+
+    def get_mart_shop_id(self) -> str:
+        """Return configured Shopee Mart shop ID, falling back to default_shop_id."""
+        return self.mart_shop_id or self.default_shop_id
 
     def _get_http_client(self) -> httpx.AsyncClient:
         if self._http_client is None or self._http_client.is_closed:
@@ -577,6 +582,9 @@ class ShopeeMartClient:
                     self.default_shop_id = db_def_shop
                 elif db_def_shop and cfg.get("shop_tokens", {}).get(db_def_shop):
                     self.default_shop_id = db_def_shop
+                db_mart_shop = self._sanitize_shop_id(cfg.get("mart_shop_id"))
+                if db_mart_shop:
+                    self.mart_shop_id = db_mart_shop
 
                 shop_tokens = cfg.get("shop_tokens")
                 if isinstance(shop_tokens, dict):
@@ -633,6 +641,9 @@ class ShopeeMartClient:
                     clean_def = self._sanitize_shop_id(default_shop_id or self.default_shop_id)
                     if clean_def:
                         cfg["default_shop_id"] = clean_def
+                    clean_mart = self._sanitize_shop_id(self.mart_shop_id)
+                    if clean_mart:
+                        cfg["mart_shop_id"] = clean_mart
                     ch.config = cfg
                     flag_modified(ch, "config")
                     await session.commit()
@@ -987,6 +998,36 @@ class ShopeeMartClient:
             params={"item_id_list": joined_ids}
         )
 
+    async def get_shop_info(
+        self,
+        shop_id: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """
+        Fetch Shopee shop profile including `is_mart_shop`.
+        Endpoint: GET /api/v2/shop/get_shop_info
+        """
+        return await self.call_api(
+            method="GET",
+            path="/api/v2/shop/get_shop_info",
+            shop_id=shop_id,
+        )
+
+    async def get_model_list(
+        self,
+        item_id: int,
+        shop_id: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """
+        Fetch variation/model list and per-model prices/SKUs for a Shopee item (`has_model=True`).
+        Endpoint: GET /api/v2/product/get_model_list
+        """
+        return await self.call_api(
+            method="GET",
+            path="/api/v2/product/get_model_list",
+            shop_id=shop_id,
+            params={"item_id": int(item_id)},
+        )
+
     async def update_stock(
         self,
         shop_id: str,
@@ -1012,17 +1053,19 @@ class ShopeeMartClient:
     async def batch_update_outlet_price(
         self,
         shop_id: str,
-        price_list: List[Dict[str, Any]]
+        price_list: Optional[List[Dict[str, Any]]] = None,
+        item_list: Optional[List[Dict[str, Any]]] = None,
     ) -> Dict[str, Any]:
         """
-        Batch update retail outlet prices as per Shopee Mart Working Sheet.
-        Endpoint: POST /api/v2/product/batch_update_outlet_price (or update_price fallback)
+        Batch update retail outlet prices on Shopee Instant Mart.
+        Endpoint: POST /api/v2/product/batch_update_outlet_price
         """
+        entries = item_list if item_list is not None else (price_list or [])
         return await self.call_api(
             method="POST",
             path="/api/v2/product/batch_update_outlet_price",
             shop_id=shop_id,
-            body={"price_list": price_list}
+            body={"item_list": entries},
         )
 
     # ==========================================================================
@@ -1264,7 +1307,7 @@ class ShopeeMartClient:
         3. Queries enabled 3PL channels (v2.logistics.get_channel_list)
         4. Calls v2.product.add_item with complete Shopee Live schema
         """
-        target_shop = str(shop_id or self.default_shop_id or "")
+        target_shop = str(shop_id or self.mart_shop_id or self.default_shop_id or "")
         if not target_shop and self._token_cache:
             target_shop = next(iter(self._token_cache.keys()))
 
@@ -1445,15 +1488,40 @@ class ShopeeMartClient:
         self,
         shop_id: str,
         item_id: int,
-        original_price: float,
+        original_price: Optional[float] = None,
+        model_id: Optional[int] = None,
+        price_list: Optional[List[Dict[str, Any]]] = None,
     ) -> Dict[str, Any]:
         """
-        Update item original retail price for primary Mart shop.
+        Update item (and optional model/variation) original retail price on Shopee Open Platform v2.
         Endpoint: POST /api/v2/product/update_price
         """
+        if price_list:
+            normalized_prices: List[Dict[str, Any]] = []
+            for p_entry in price_list:
+                if not isinstance(p_entry, dict) or p_entry.get("original_price") is None:
+                    continue
+                item_price: Dict[str, Any] = {
+                    "original_price": float(round(float(p_entry["original_price"]), 2))
+                }
+                if p_entry.get("model_id") is not None and int(p_entry["model_id"]) > 0:
+                    item_price["model_id"] = int(p_entry["model_id"])
+                normalized_prices.append(item_price)
+            if not normalized_prices:
+                raise ValueError("price_list must contain at least one entry with original_price")
+        else:
+            if original_price is None:
+                raise ValueError("original_price or price_list is required")
+            single_entry: Dict[str, Any] = {
+                "original_price": float(round(float(original_price), 2))
+            }
+            if model_id is not None and int(model_id) > 0:
+                single_entry["model_id"] = int(model_id)
+            normalized_prices = [single_entry]
+
         payload = {
             "item_id": int(item_id),
-            "price_list": [{"original_price": float(round(original_price, 2))}]
+            "price_list": normalized_prices,
         }
         return await self.call_api(
             method="POST",

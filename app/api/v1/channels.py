@@ -3,9 +3,15 @@ from fastapi import APIRouter, Depends, Query
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.api.deps import check_store_access, get_current_user, require_store_manager, require_super_admin
+from app.api.deps import (
+    check_store_access,
+    get_current_user,
+    is_head_office_manager_or_admin,
+    require_store_manager,
+    require_super_admin,
+)
 from app.core.database import get_db
-from app.core.exceptions import ConflictError, NotFoundError
+from app.core.exceptions import ConflictError, ForbiddenError, NotFoundError
 from app.core.responses import APIResponse
 from app.models.channel import Channel
 from app.models.store import Store, StoreChannelMapping
@@ -17,6 +23,7 @@ from app.schemas.channel import (
     ChannelResponse,
     sanitize_channel_config,
 )
+from app.schemas.sync import SyncResult
 from app.services.channel_registry import channel_registry
 from app.services.channel_service import channel_service
 from app.services.poppies_channels import get_channel_family_codes, normalize_channel_code
@@ -193,15 +200,83 @@ async def create_channel(
 @router.post("/{channel_code}/sync-menu")
 async def sync_channel_menu(
     channel_code: str,
-    store_id: Optional[str] = Query(None, description="ID hoặc mã chi nhánh (mặc định 10001)"),
+    store_id: Optional[str] = Query(None, description="ID hoặc mã chi nhánh (mặc định 10001, hoặc ALL cho toàn chuỗi)"),
     current_user: User = Depends(require_store_manager),
     db: AsyncSession = Depends(get_db),
 ):
-    """Trigger menu/catalog synchronization for a specific channel and store."""
+    """Trigger menu/catalog synchronization for a specific channel and store (or ALL mapped stores)."""
     code_upper = channel_code.upper()
     adapter = channel_registry.get(code_upper)
     if not adapter:
         raise NotFoundError("ChannelAdapter", code_upper)
+
+    if store_id and store_id.strip().upper() == "ALL":
+        if not is_head_office_manager_or_admin(current_user):
+            raise ForbiddenError("Chỉ quản trị viên hoặc quản lý tổng bộ mới có thể đồng bộ toàn chuỗi.")
+
+        family_codes = get_channel_family_codes(code_upper)
+        scm_stmt = (
+            select(StoreChannelMapping)
+            .join(Channel, Channel.id == StoreChannelMapping.channel_id)
+            .join(Store, Store.id == StoreChannelMapping.store_id)
+            .where(
+                StoreChannelMapping.is_active == True,
+                Store.is_active == True,
+                Channel.code.in_(family_codes),
+            )
+            .order_by(Store.code.asc())
+        )
+        scm_rows = (await db.execute(scm_stmt)).scalars().all()
+        seen_targets = set()
+        targets = []
+        for scm in scm_rows:
+            pair = (str(scm.store_id), str(scm.partner_store_id))
+            if pair not in seen_targets and scm.partner_store_id:
+                seen_targets.add(pair)
+                targets.append(pair)
+
+        store_results = []
+        total_synced = 0
+        stores_succeeded = 0
+        stores_failed = 0
+        first_sync_type = "MENU"
+        for target_sid, target_psid in targets:
+            res = await adapter.sync_menu(
+                store_id=target_sid,
+                partner_store_id=target_psid,
+                db=db,
+            )
+            first_sync_type = res.sync_type
+            total_synced += int(res.total_synced or 0)
+            if res.success:
+                stores_succeeded += 1
+            else:
+                stores_failed += 1
+            store_results.append(res.model_dump())
+
+        combined = SyncResult(
+            channel_code=adapter.channel_code,
+            store_id="ALL",
+            sync_type=first_sync_type,
+            success=(stores_failed == 0 and len(store_results) > 0),
+            total_synced=total_synced,
+            message=(
+                f"Đã đồng bộ danh mục {adapter.channel_code} cho {stores_succeeded}/{len(targets)} cửa hàng "
+                f"(tổng {total_synced} lượt mặt hàng)."
+                if targets
+                else f"Chưa có cửa hàng nào được ánh xạ cho kênh {adapter.channel_code}."
+            ),
+            details={
+                "stores_total": len(targets),
+                "stores_succeeded": stores_succeeded,
+                "stores_failed": stores_failed,
+                "store_results": store_results,
+            },
+        )
+        return APIResponse.ok(
+            data=combined.model_dump(),
+            message=combined.message,
+        )
 
     target_store_key = store_id or current_user.store_id or "10001"
     store_stmt = select(Store).where((Store.id == target_store_key) | (Store.code == target_store_key))

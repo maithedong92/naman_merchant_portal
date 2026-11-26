@@ -714,7 +714,7 @@
 
     // Manual sync trigger
     async function triggerSync(channelCode) {
-        const branchCode = (window.currentUser && window.currentUser.store_code) || '10001';
+        const branchCode = (window.currentUser && window.currentUser.store_code) || 'ALL';
         showToast(`Đang gửi yêu cầu đồng bộ danh mục tới ${channelCode}...`, 'info');
         try {
             const url = `/api/v1/channels/${encodeURIComponent(channelCode)}/sync-menu?store_id=${encodeURIComponent(branchCode)}`;
