@@ -1572,6 +1572,7 @@ class ShopeeMartClient:
         original_price: Optional[float] = None,
         outlet_stock_map: Optional[Dict[int, int]] = None,
         item_status: str = "NORMAL",
+        mart_model_ids: Optional[List[int]] = None,
     ) -> Dict[str, Any]:
         """
         Publish created Mart item to one or more Outlet Shops.
@@ -1593,32 +1594,52 @@ class ShopeeMartClient:
                 body=payload,
             )
 
+        target_mids = [int(m) for m in mart_model_ids if int(m) >= 0] if mart_model_ids else [0]
+        discovered_mid: Optional[int] = None
+
+        def _build_publish_body(outlet_sid: int, mids: List[int]) -> Dict[str, Any]:
+            models_payload: List[Dict[str, Any]] = []
+            for mid in mids:
+                m_entry: Dict[str, Any] = {"relate_mart_model_id": int(mid)}
+                if original_price is not None and float(original_price) >= 1000:
+                    m_entry["original_price"] = float(round(float(original_price)))
+                if outlet_stock_map and outlet_sid in outlet_stock_map:
+                    m_entry["seller_stock"] = [{"stock": max(0, int(outlet_stock_map[outlet_sid]))}]
+                models_payload.append(m_entry)
+            pub_item: Dict[str, Any] = {"model": models_payload}
+            if item_status:
+                pub_item["item_status"] = item_status
+            return {
+                "mart_item_id": int(item_id),
+                "outlet_shop_id": outlet_sid,
+                "publish_item": pub_item,
+            }
+
         published_outlets: Dict[str, Dict[str, Any]] = {}
         failed_outlets: List[Dict[str, Any]] = []
         for raw_outlet_sid in outlet_shop_id_list:
             outlet_sid = int(raw_outlet_sid)
-            publish_item: Dict[str, Any] = {}
-            if original_price is not None and float(original_price) >= 1000:
-                publish_item["original_price"] = float(round(float(original_price)))
-            if outlet_stock_map and outlet_sid in outlet_stock_map:
-                publish_item["seller_stock"] = [{"stock": max(0, int(outlet_stock_map[outlet_sid]))}]
-            if item_status:
-                publish_item["item_status"] = item_status
-
-            body: Dict[str, Any] = {
-                "mart_item_id": int(item_id),
-                "outlet_shop_id": outlet_sid,
-            }
-            if publish_item:
-                body["publish_item"] = publish_item
-
+            attempt_mids = [discovered_mid] if (discovered_mid and target_mids == [0]) else target_mids
             try:
-                resp = await self.call_api(
-                    method="POST",
-                    path="/api/v2/product/publish_item_to_outlet_shop",
-                    shop_id=str(shop_id),
-                    body=body,
-                )
+                try:
+                    resp = await self.call_api(
+                        method="POST",
+                        path="/api/v2/product/publish_item_to_outlet_shop",
+                        shop_id=str(shop_id),
+                        body=_build_publish_body(outlet_sid, attempt_mids),
+                    )
+                except Exception as first_ex:
+                    m_rel = re.search(r"relate_model_id\s*:\s*(\d+)", str(first_ex)) if attempt_mids == [0] else None
+                    if not m_rel or int(m_rel.group(1)) <= 0:
+                        raise
+                    discovered_mid = int(m_rel.group(1))
+                    resp = await self.call_api(
+                        method="POST",
+                        path="/api/v2/product/publish_item_to_outlet_shop",
+                        shop_id=str(shop_id),
+                        body=_build_publish_body(outlet_sid, [discovered_mid]),
+                    )
+
                 resp_body = resp.get("response") or {}
                 outlet_item_id = (
                     resp_body.get("item_id")

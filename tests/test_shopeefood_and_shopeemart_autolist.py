@@ -196,14 +196,54 @@ async def test_shopeemart_publish_item_to_outlet_shop_live_uses_singular_outlet_
         "mart_item_id": 777888,
         "outlet_shop_id": 1925850293,
         "publish_item": {
-            "original_price": 49900.0,
-            "seller_stock": [{"stock": 5}],
+            "model": [
+                {
+                    "relate_mart_model_id": 0,
+                    "original_price": 49900.0,
+                    "seller_stock": [{"stock": 5}],
+                }
+            ],
             "item_status": "NORMAL",
         },
     }
     assert res["success_count"] == 2
     assert res["published_outlets"]["1925850293"]["item_id"] == 900000 + 1925850293
     assert res["published_outlets"]["1925852159"]["item_id"] == 900000 + 1925852159
+
+
+@pytest.mark.asyncio
+async def test_shopeemart_publish_item_to_outlet_shop_retries_with_default_mart_model_id():
+    sm = ShopeeMartClient()
+    sm.partner_id = "20123"
+    sm.partner_key = "secret"
+    sm._token_cache = {"1925848521": {"access_token": "tok", "expires_at": 9999999999}}
+
+    calls = []
+
+    async def fake_call_api(**kwargs):
+        calls.append(kwargs["body"])
+        rel_id = kwargs["body"]["publish_item"]["model"][0]["relate_mart_model_id"]
+        if rel_id == 0:
+            raise RuntimeError(
+                "ShopeeMart Error [product.error_busi]: external system business error : lack model setting info for relate_model_id:316779516298"
+            )
+        return {"response": {"item_id": 910000 + int(kwargs["body"]["outlet_shop_id"])}}
+
+    with patch.object(sm, "call_api", side_effect=fake_call_api):
+        res = await sm.publish_item_to_outlet_shop(
+            shop_id="1925848521",
+            item_id=46622283418,
+            outlet_shop_id_list=[1925850293, 1925852159],
+            original_price=49900.0,
+            outlet_stock_map={1925850293: 7, 1925852159: 8},
+        )
+
+    assert len(calls) == 3
+    assert calls[0]["publish_item"]["model"][0]["relate_mart_model_id"] == 0
+    assert calls[1]["publish_item"]["model"][0]["relate_mart_model_id"] == 316779516298
+    assert calls[2]["publish_item"]["model"][0]["relate_mart_model_id"] == 316779516298
+    assert res["success_count"] == 2
+    assert res["error_count"] == 0
 
 
 @pytest.mark.asyncio
