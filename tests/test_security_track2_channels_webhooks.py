@@ -538,13 +538,14 @@ def test_shopeefood_hmac_rejects_bare_body_and_menu_cache_ttl():
 
 
 # ==============================================================================
-# 4. GrabMart OAuth Client Validation, 503 Order State, 404 Menu, Schema ge=1
+# 4. GrabMart OAuth Client Validation, 503 Order State, 404 Menu, Schema ge=0
 # ==============================================================================
 
 
 def test_grabmart_security_oauth_state_menu_and_schema(client):
+    assert GrabOrderItem(id="SKU-1", quantity=0, price=1000).quantity == 0
     with pytest.raises(PydanticValidationError):
-        GrabOrderItem(id="SKU-1", quantity=0, price=1000)
+        GrabOrderItem(id="SKU-1", quantity=-1, price=1000)
 
     from app.modules.grabmart.router import settings as gm_settings
     with (

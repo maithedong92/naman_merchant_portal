@@ -2,7 +2,7 @@ import hashlib
 import logging
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional, Tuple
-from sqlalchemy import desc, func, select
+from sqlalchemy import desc, func, or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
@@ -19,6 +19,7 @@ from app.schemas.order import OrderEditRequest, OrderFilterParams, OrderStatusUp
 from app.services.channel_registry import channel_registry
 from app.services.error_service import error_service
 from app.services.inventory_service import InventoryService
+from app.services.poppies_channel_push import normalize_conversion_rate
 from app.services.poppies_channels import (
     get_channel_family_codes,
     resolve_channel_from_db_result,
@@ -87,6 +88,67 @@ class OrderService:
             .with_for_update()
         )
         return {inv.sku: inv for inv in inv_res.scalars().all()}
+
+    @staticmethod
+    async def _load_product_lookup_for_items(
+        items: List[Any], db: AsyncSession
+    ) -> Tuple[Dict[str, str], Dict[str, float]]:
+        """Map `product_id -> Product.sku` and `Product.sku -> conversion_rate` for order line items."""
+        if not items or not isinstance(db, AsyncSession):
+            return {}, {}
+        sku_set: set[str] = set()
+        pid_set: set[str] = set()
+        for it in items:
+            s = str(it.get("sku") if isinstance(it, dict) else getattr(it, "sku", "") or "").strip()
+            pid = it.get("product_id") if isinstance(it, dict) else getattr(it, "product_id", None)
+            if s and s != "UNKNOWN":
+                sku_set.add(s)
+            if pid:
+                pid_set.add(str(pid))
+        if not sku_set and not pid_set:
+            return {}, {}
+        try:
+            conds = []
+            if sku_set:
+                conds.append(Product.sku.in_(list(sku_set)))
+            if pid_set:
+                conds.append(Product.id.in_(list(pid_set)))
+            rows = (
+                await db.execute(
+                    select(Product.id, Product.sku, Product.conversion_rate).where(or_(*conds))
+                )
+            ).all()
+            pid_to_sku: Dict[str, str] = {}
+            conv_by_sku: Dict[str, float] = {}
+            for pid, psku, crate in rows:
+                if psku:
+                    sku_str = str(psku)
+                    conv_by_sku[sku_str] = normalize_conversion_rate(crate)
+                    if pid:
+                        pid_to_sku[str(pid)] = sku_str
+            return pid_to_sku, conv_by_sku
+        except Exception:
+            return {}, {}
+
+    @staticmethod
+    async def _aggregate_order_qty_map(
+        items: List[Any], db: AsyncSession, default_qty: int = 1
+    ) -> Dict[str, float]:
+        """Aggregate effective virtual-stock quantities (`qty * conversion_rate`) keyed by canonical ERP SKU."""
+        if not items:
+            return {}
+        pid_to_sku, conv_by_sku = await OrderService._load_product_lookup_for_items(items, db)
+        qty_map: Dict[str, float] = {}
+        for it in items:
+            raw_sku = str(it.get("sku") if isinstance(it, dict) else getattr(it, "sku", "") or "").strip()
+            pid = it.get("product_id") if isinstance(it, dict) else getattr(it, "product_id", None)
+            q_field = it.get("quantity") if isinstance(it, dict) else getattr(it, "quantity", None)
+            raw_q = default_qty if q_field is None else int(q_field)
+            reserve_sku = pid_to_sku.get(str(pid), raw_sku) if pid else raw_sku
+            if reserve_sku and reserve_sku != "UNKNOWN" and raw_q > 0:
+                eff_q = float(raw_q) * conv_by_sku.get(reserve_sku, 1.0)
+                qty_map[reserve_sku] = round(qty_map.get(reserve_sku, 0.0) + eff_q, 4)
+        return qty_map
 
     @staticmethod
     async def create_or_get_inbound_order(
@@ -256,12 +318,14 @@ class OrderService:
             await db.flush()
 
             # 6. Add Items & Aggregate SKUs for Virtual Stock Reservation
-            sku_qty_map: Dict[str, int] = {}
+            sku_qty_map: Dict[str, float] = {}
+            matched_erp_skus: set[str] = set()
             for item in items_data:
                 sku_val = str(item.get("sku") or "UNKNOWN").strip()
                 qty_val = int(item.get("quantity", 1))
                 prod_id_val = item.get("product_id")
                 reserve_sku = sku_val
+                conv_rate = 1.0
 
                 if sku_val and sku_val != "UNKNOWN":
                     p_obj = None
@@ -285,11 +349,28 @@ class OrderService:
                                 .limit(1)
                             )
                             p_obj = m_res.scalars().first()
+                        if p_obj is None and isinstance(db, AsyncSession):
+                            clean_item_name = str(item.get("item_name") or "").strip()
+                            if clean_item_name:
+                                name_matches = (
+                                    await db.execute(
+                                        select(Product)
+                                        .where(
+                                            Product.is_active == True,
+                                            func.lower(Product.name) == clean_item_name.lower(),
+                                        )
+                                        .limit(2)
+                                    )
+                                ).scalars().all()
+                                if len(name_matches) == 1:
+                                    p_obj = name_matches[0]
                     if p_obj is not None:
                         if not prod_id_val:
                             prod_id_val = p_obj.id
                         if isinstance(p_obj, Product) and isinstance(getattr(p_obj, "sku", None), str) and p_obj.sku:
                             reserve_sku = p_obj.sku
+                        matched_erp_skus.add(reserve_sku)
+                        conv_rate = normalize_conversion_rate(getattr(p_obj, "conversion_rate", 1.0))
 
                 order_item = OrderItem(
                     order_id=order.id,
@@ -305,7 +386,10 @@ class OrderService:
                 db.add(order_item)
 
                 if reserve_sku and reserve_sku != "UNKNOWN" and qty_val > 0:
-                    sku_qty_map[reserve_sku] = sku_qty_map.get(reserve_sku, 0) + qty_val
+                    sku_qty_map[reserve_sku] = round(
+                        sku_qty_map.get(reserve_sku, 0.0) + (float(qty_val) * conv_rate),
+                        4,
+                    )
 
             # Reserve virtual inventory for active non-cancelled orders (idempotent via stock_reservation_status)
             if order.status != UnifiedOrderStatus.CANCELLED and (order.stock_reservation_status or "NONE") == "NONE":
@@ -334,18 +418,24 @@ class OrderService:
                                         "order_code": order.order_code,
                                     },
                                 )
-                            stock_warnings.append({
-                                "error_code": "MISSING_STORE_INVENTORY",
-                                "message": msg,
-                                "payload": {
-                                    "sku": sku_val,
-                                    "store_id": store_id,
-                                    "required_qty": qty_needed,
-                                    "order_code": order.order_code,
-                                    "channel_code": channel_code,
-                                    "channel_order_id": str(channel_order_id),
-                                },
-                            })
+                            if sku_val in matched_erp_skus:
+                                stock_warnings.append({
+                                    "error_code": "MISSING_STORE_INVENTORY",
+                                    "message": msg,
+                                    "payload": {
+                                        "sku": sku_val,
+                                        "store_id": store_id,
+                                        "required_qty": qty_needed,
+                                        "order_code": order.order_code,
+                                        "channel_code": channel_code,
+                                        "channel_order_id": str(channel_order_id),
+                                    },
+                                })
+                            else:
+                                logger.info(
+                                    f"Bỏ qua giữ tồn ảo cho mã món kênh chưa ánh xạ ERP SKU '{sku_val}' "
+                                    f"(đơn {order.order_code})."
+                                )
                             continue
 
                         avail_before = float(inv_obj.available_stock or 0.0)
@@ -380,7 +470,7 @@ class OrderService:
                                 },
                             })
 
-                        inv_obj.reserved_stock = float(inv_obj.reserved_stock or 0.0) + qty_needed
+                        inv_obj.reserved_stock = round(float(inv_obj.reserved_stock or 0.0) + qty_needed, 4)
                         inv_obj.available_stock = InventoryService.compute_available_stock(
                             float(inv_obj.total_stock or 0.0),
                             float(inv_obj.reserved_stock),
@@ -740,12 +830,7 @@ class OrderService:
 
         restocked_items: List[Dict[str, Any]] = []
 
-        sku_qty_map: Dict[str, int] = {}
-        for itm in (order.items or []):
-            if itm.sku and itm.sku != "UNKNOWN":
-                q = int(itm.quantity or 1)
-                if q > 0:
-                    sku_qty_map[itm.sku] = sku_qty_map.get(itm.sku, 0) + q
+        sku_qty_map = await OrderService._aggregate_order_qty_map(list(order.items or []), db, default_qty=1)
         sorted_skus = sorted(sku_qty_map.keys())
 
         # Release virtual reservation on PICKED_UP / DELIVERED (NEVER touch total_stock; Poppies CTTK is sole physical source)
@@ -762,7 +847,7 @@ class OrderService:
                         if inv_obj:
                             qty_val = float(sku_qty_map[sku_val])
                             reserved_before = float(inv_obj.reserved_stock or 0.0)
-                            inv_obj.reserved_stock = max(0.0, reserved_before - qty_val)
+                            inv_obj.reserved_stock = max(0.0, round(reserved_before - qty_val, 4))
                             inv_obj.available_stock = InventoryService.compute_available_stock(
                                 float(inv_obj.total_stock or 0.0),
                                 float(inv_obj.reserved_stock),
@@ -795,7 +880,7 @@ class OrderService:
                             qty_val = float(sku_qty_map[sku_val])
                             qty_before = float(inv_obj.available_stock or 0.0)
                             was_oos = bool(inv_obj.is_out_of_stock)
-                            inv_obj.reserved_stock = max(0.0, float(inv_obj.reserved_stock or 0.0) - qty_val)
+                            inv_obj.reserved_stock = max(0.0, round(float(inv_obj.reserved_stock or 0.0) - qty_val, 4))
                             inv_obj.available_stock = InventoryService.compute_available_stock(
                                 float(inv_obj.total_stock or 0.0),
                                 float(inv_obj.reserved_stock),
@@ -918,32 +1003,19 @@ class OrderService:
             logger.info(f"Bỏ qua đồng bộ sửa món cho đơn đã hủy {order.order_code}.")
             return order
 
-        old_sku_qty: Dict[str, int] = {}
-        for old_itm in (order.items or []):
-            sku_key = str(old_itm.sku or "").strip()
-            if sku_key and sku_key != "UNKNOWN":
-                q = int(old_itm.quantity or 0)
-                if q > 0:
-                    old_sku_qty[sku_key] = old_sku_qty.get(sku_key, 0) + q
-
-        new_sku_qty: Dict[str, int] = {}
-        for new_itm in (items_data or []):
-            sku_key = str(new_itm.get("sku") or "").strip()
-            if sku_key and sku_key != "UNKNOWN":
-                q = int(new_itm.get("quantity") or 0)
-                if q > 0:
-                    new_sku_qty[sku_key] = new_sku_qty.get(sku_key, 0) + q
+        old_sku_qty = await OrderService._aggregate_order_qty_map(list(order.items or []), db, default_qty=0)
+        new_sku_qty = await OrderService._aggregate_order_qty_map(list(items_data or []), db, default_qty=0)
 
         stock_sync_items: List[Dict[str, Any]] = []
         all_skus = sorted(set(old_sku_qty) | set(new_sku_qty))
 
         if order.stock_reservation_status == "RESERVED" and all_skus:
-            delta_skus = [s for s in all_skus if (new_sku_qty.get(s, 0) - old_sku_qty.get(s, 0)) != 0]
+            delta_skus = [s for s in all_skus if round(new_sku_qty.get(s, 0.0) - old_sku_qty.get(s, 0.0), 4) != 0.0]
             if delta_skus:
                 inv_by_sku = await OrderService._lock_inventories_sorted(order.store_id, sorted(delta_skus), db)
                 settings = get_settings()
                 for sku_val in sorted(delta_skus):
-                    delta = float(new_sku_qty.get(sku_val, 0) - old_sku_qty.get(sku_val, 0))
+                    delta = round(float(new_sku_qty.get(sku_val, 0.0) - old_sku_qty.get(sku_val, 0.0)), 4)
                     inv_obj = inv_by_sku.get(sku_val)
                     if inv_obj is None:
                         continue
@@ -955,7 +1027,7 @@ class OrderService:
                             f"cần thêm {delta}, còn {avail_before}."
                         )
                     reserved_before = float(inv_obj.reserved_stock or 0.0)
-                    inv_obj.reserved_stock = max(0.0, reserved_before + delta)
+                    inv_obj.reserved_stock = max(0.0, round(reserved_before + delta, 4))
                     inv_obj.available_stock = InventoryService.compute_available_stock(
                         float(inv_obj.total_stock or 0.0),
                         float(inv_obj.reserved_stock),
@@ -971,7 +1043,7 @@ class OrderService:
                             quantity_delta=-delta,
                             quantity_after=float(inv_obj.available_stock),
                             reference_id=order.order_code,
-                            note=f"Điều chỉnh giữ tồn ảo do sửa đơn {order.order_code} (delta={int(delta):+d})",
+                            note=f"Điều chỉnh giữ tồn ảo do sửa đơn {order.order_code} (delta={delta:+g})",
                         )
                     )
                     if (not was_oos and inv_obj.is_out_of_stock) or (was_oos and not inv_obj.is_out_of_stock):

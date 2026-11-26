@@ -701,13 +701,16 @@ class GrabMartChannelAdapter(BaseChannelAdapter):
 
         items_data = []
         for itm in (webhook.items or []):
+            raw_qty = 0 if itm.quantity is None else int(itm.quantity)
+            if raw_qty <= 0:
+                continue
             mods = list(itm.modifiers or [])
             mod_price = sum(
                 float(getattr(m, "price", 0) or 0) * int(getattr(m, "quantity", 1) or 1)
                 for m in mods
             )
             unit_price = (float(itm.price or 0) + mod_price) / divisor
-            qty = itm.quantity or 1
+            qty = raw_qty
             serialized_mods = [
                 m.model_dump(exclude_none=True) if hasattr(m, "model_dump") else dict(m)
                 for m in mods

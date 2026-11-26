@@ -110,6 +110,17 @@ class ShopeeMartSyncWorker:
                         status_synced += int(res.get("status_synced", 0) or 0)
 
                 await db.commit()
+                poll_has_errors = any(bool(r.get("has_errors")) for r in poll_results)
+                if valid_shops and not poll_has_errors:
+                    from app.services.error_service import error_service
+
+                    await error_service.auto_resolve_by_code(
+                        db=db,
+                        module="SHOPEEMART",
+                        error_code="SHOPEEMART_ORDER_POLL_ERROR",
+                        resolution_notes="ShopeeMart order polling đã khôi phục và hoạt động bình thường trên tất cả gian hàng.",
+                    )
+
                 self.last_sync_time = datetime.now(timezone.utc)
                 self.last_error = None
                 if self.consecutive_failures > 0 and not refresh_errors:

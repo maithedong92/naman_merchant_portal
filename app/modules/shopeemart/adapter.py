@@ -1487,7 +1487,9 @@ class ShopeeMartChannelAdapter(BaseChannelAdapter):
                         shop_id=s_id,
                         time_range_field="update_time",
                     )
-                except Exception:
+                except Exception as first_ex:
+                    if "HTTP Exception" in str(first_ex):
+                        raise
                     list_resp = await shopeemart_client.get_order_list(
                         time_from=time_from,
                         time_to=now_ts,

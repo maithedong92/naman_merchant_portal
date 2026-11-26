@@ -543,8 +543,12 @@ class PoppiesMasterDataSyncService(PoppiesMatchingMixin, PoppiesPricingGovernanc
                         store_inv = inv_cache.get(inv_key)
 
                         if not store_inv:
+                            default_safety = round(
+                                2.0 * normalize_conversion_rate(getattr(product, "conversion_rate", 1.0)),
+                                4,
+                            )
                             avail_qty = (
-                                InventoryService.compute_available_stock(qty, 0.0, 2.0)
+                                InventoryService.compute_available_stock(qty, 0.0, default_safety)
                                 if (not is_branch_locked and is_active)
                                 else 0.0
                             )
@@ -556,7 +560,7 @@ class PoppiesMasterDataSyncService(PoppiesMatchingMixin, PoppiesPricingGovernanc
                                 total_stock=max(0.0, qty),
                                 reserved_stock=0.0,
                                 available_stock=avail_qty,
-                                safety_stock=2.0,
+                                safety_stock=default_safety,
                                 is_out_of_stock=is_oos,
                                 last_synced_at=datetime.now(timezone.utc),
                             )
@@ -751,7 +755,7 @@ class PoppiesMasterDataSyncService(PoppiesMatchingMixin, PoppiesPricingGovernanc
             elif create_missing_inventories and sku in prod_by_sku:
                 p_obj = prod_by_sku[sku]
                 new_total = max(0.0, total_sl)
-                safety = 2.0
+                safety = round(2.0 * normalize_conversion_rate(getattr(p_obj, "conversion_rate", 1.0)), 4)
                 avail = InventoryService.compute_available_stock(new_total, 0.0, safety)
                 new_inv = StoreInventory(
                     store_id=store_obj.id,

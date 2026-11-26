@@ -870,6 +870,14 @@ class ShopeeMartClient:
                 return err_json
             except Exception as ex:
                 safe_ex = _redact_url_secrets(str(ex))
+                if (
+                    attempt == 0
+                    and method.upper() == "GET"
+                    and isinstance(ex, (httpx.ConnectError, httpx.TimeoutException, httpx.NetworkError))
+                ):
+                    logger.warning(f"ShopeeMart transient network error at {path}: {safe_ex}; retrying once...")
+                    await asyncio.sleep(0.5)
+                    continue
                 logger.error(f"ShopeeMart HTTP Exception at {path}: {safe_ex}")
                 if isinstance(ex, httpx.HTTPError):
                     raise RuntimeError(f"ShopeeMart HTTP Exception [{path}]: {safe_ex}") from None
