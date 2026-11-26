@@ -57,6 +57,84 @@
         border-color: #059669 !important;
         background-color: #FFFFFF !important;
     }
+    .order-sound-group {
+        position: relative;
+        display: inline-flex;
+        align-items: stretch;
+    }
+    .order-sound-toggle {
+        border-top-left-radius: 0.75rem;
+        border-bottom-left-radius: 0.75rem;
+    }
+    .order-sound-toggle.is-enabled {
+        background-color: #ecfdf5;
+        border-color: #a7f3d0;
+        color: #065f46;
+    }
+    .order-sound-toggle.is-enabled:hover {
+        background-color: #d1fae5;
+    }
+    .order-sound-settings-btn {
+        border-top-right-radius: 0.75rem;
+        border-bottom-right-radius: 0.75rem;
+        border-left-width: 0;
+    }
+    .order-sound-settings-btn.is-enabled {
+        background-color: #ecfdf5;
+        border-color: #a7f3d0;
+        color: #065f46;
+    }
+    .order-sound-settings-btn.is-enabled:hover {
+        background-color: #d1fae5;
+    }
+    .order-sound-unlock-dot {
+        width: 0.45rem;
+        height: 0.45rem;
+        border-radius: 9999px;
+        background-color: #10b981;
+        display: inline-block;
+        flex-shrink: 0;
+    }
+    .order-sound-unlock-dot.is-locked {
+        background-color: #f59e0b;
+        box-shadow: 0 0 0 3px rgba(245, 158, 11, 0.25);
+    }
+    .order-sound-unlock-dot.is-muted {
+        background-color: #94a3b8;
+    }
+    .order-sound-popover {
+        position: absolute;
+        right: 0;
+        top: calc(100% + 0.5rem);
+        width: 21rem;
+        max-width: calc(100vw - 2rem);
+        z-index: 60;
+        background-color: #ffffff;
+        border: 1px solid #e2e8f0;
+        border-radius: 1rem;
+        box-shadow: 0 20px 35px -8px rgba(15, 23, 42, 0.16), 0 8px 14px -4px rgba(15, 23, 42, 0.08);
+    }
+    .order-sound-preset-btn {
+        border: 1px solid #e2e8f0;
+        background-color: #f8fafc;
+        border-radius: 0.75rem;
+        transition: all 0.15s ease;
+        text-align: left;
+    }
+    .order-sound-preset-btn:hover {
+        background-color: #f1f5f9;
+        border-color: #cbd5e1;
+    }
+    .order-sound-preset-btn.is-selected {
+        background-color: #ecfdf5;
+        border-color: #059669;
+        color: #065f46;
+        box-shadow: 0 0 0 1px #059669;
+    }
+    .order-sound-slider {
+        accent-color: #059669;
+        cursor: pointer;
+    }
     @media print {
         body {
             background: #ffffff !important;
@@ -167,10 +245,71 @@
                 <span>Đồng bộ Haravan</span>
             </button>
 
-            <button id="btn-toggle-sound" onclick="toggleAudioChime()" class="px-3.5 py-2 rounded-xl bg-white border border-slate-200/80 hover:bg-slate-50 text-slate-700 apple-shadow transition-all font-semibold flex items-center space-x-1.5">
-                <span id="sound-icon">🔔</span>
-                <span id="sound-text">Chuông: BẬT</span>
-            </button>
+            <div id="order-sound-group" class="order-sound-group apple-shadow rounded-xl">
+                <button id="btn-toggle-sound" type="button" onclick="toggleAudioChime()" class="order-sound-toggle is-enabled px-3.5 py-2 bg-white border border-slate-200/80 hover:bg-slate-50 text-slate-700 transition-all font-semibold flex items-center space-x-1.5" title="Bật/tắt chuông báo đơn mới">
+                    <span id="sound-icon">🔔</span>
+                    <span id="sound-text">Chuông: BẬT</span>
+                    <span id="sound-unlock-dot" class="order-sound-unlock-dot is-locked" title="Trạng thái âm thanh trình duyệt"></span>
+                </button>
+                <button id="btn-sound-settings" type="button" onclick="toggleSoundSettingsPopover(event)" aria-expanded="false" aria-controls="sound-settings-popover" aria-label="Cài đặt chuông báo đơn" class="order-sound-settings-btn is-enabled px-2.5 py-2 bg-white border border-slate-200/80 hover:bg-slate-50 text-slate-700 transition-all flex items-center justify-center" title="Tùy chỉnh kiểu chuông & âm lượng">
+                    <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+                        <path stroke-linecap="round" stroke-linejoin="round" d="M12 6V4m0 2a2 2 0 100 4m0-4a2 2 0 110 4m-6 8a2 2 0 100-4m0 4a2 2 0 110-4m0 4v2m0-6V4m6 6v10m6-2a2 2 0 100-4m0 4a2 2 0 110-4m0 4v2m0-6V4" />
+                    </svg>
+                </button>
+                <div id="sound-settings-popover" class="order-sound-popover hidden p-4 text-left" onclick="event.stopPropagation()">
+                    <div class="flex items-center justify-between gap-2 pb-3 border-b border-slate-100">
+                        <div>
+                            <div class="text-sm font-bold text-slate-900">Cài đặt chuông báo đơn</div>
+                            <div class="text-[11px] text-slate-500">Tối ưu loa quầy, lưu theo trình duyệt</div>
+                        </div>
+                        <button id="btn-test-sound" type="button" onclick="testOrderChime()" class="px-2.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold transition-colors flex items-center space-x-1 shrink-0">
+                            <span>🔊</span>
+                            <span>Nghe thử</span>
+                        </button>
+                    </div>
+
+                    <div id="sound-unlock-hint" class="mt-3 px-2.5 py-2 rounded-lg bg-amber-50 border border-amber-200 text-amber-800 text-[11px] leading-snug">
+                        Trình duyệt đang khóa phát âm tự động. Nhấn <strong>Nghe thử</strong> hoặc chạm bất kỳ đâu trên trang để kích hoạt loa.
+                    </div>
+
+                    <div class="mt-3">
+                        <div class="text-xs font-semibold text-slate-700 mb-2">Kiểu chuông</div>
+                        <div class="grid grid-cols-2 gap-2">
+                            <button type="button" data-preset="merchant_bell" onclick="selectOrderSoundPreset('merchant_bell')" class="order-sound-preset-btn is-selected p-2.5">
+                                <div class="text-xs font-bold leading-tight">🛎️ Chuông quầy</div>
+                                <div class="text-[11px] text-slate-500 mt-0.5 leading-tight">Giai điệu nổi rõ</div>
+                            </button>
+                            <button type="button" data-preset="cash_register" onclick="selectOrderSoundPreset('cash_register')" class="order-sound-preset-btn p-2.5">
+                                <div class="text-xs font-bold leading-tight">💵 Ka-ching</div>
+                                <div class="text-[11px] text-slate-500 mt-0.5 leading-tight">Thu ngân sắc nét</div>
+                            </button>
+                            <button type="button" data-preset="urgent_ring" onclick="selectOrderSoundPreset('urgent_ring')" class="order-sound-preset-btn p-2.5">
+                                <div class="text-xs font-bold leading-tight">🚨 Chuông gấp</div>
+                                <div class="text-[11px] text-slate-500 mt-0.5 leading-tight">Kéo hồi xuyên ồn</div>
+                            </button>
+                            <button type="button" data-preset="gentle_chime" onclick="selectOrderSoundPreset('gentle_chime')" class="order-sound-preset-btn p-2.5">
+                                <div class="text-xs font-bold leading-tight">✨ Êm dịu</div>
+                                <div class="text-[11px] text-slate-500 mt-0.5 leading-tight">Hòa âm nhẹ nhàng</div>
+                            </button>
+                        </div>
+                    </div>
+
+                    <div class="mt-3 pt-3 border-t border-slate-100">
+                        <div class="flex items-center justify-between text-xs mb-1.5">
+                            <label for="sound-volume-slider" class="font-semibold text-slate-700">Âm lượng</label>
+                            <span id="sound-volume-value" class="font-bold text-emerald-700">90%</span>
+                        </div>
+                        <input id="sound-volume-slider" type="range" min="30" max="100" step="5" value="90" oninput="setOrderSoundVolume(this.value)" class="order-sound-slider w-full h-2 bg-slate-200 rounded-lg">
+                    </div>
+
+                    <label class="mt-3 pt-3 border-t border-slate-100 flex items-start space-x-2 cursor-pointer select-none">
+                        <input id="sound-repeat-toggle" type="checkbox" checked onchange="setOrderSoundRepeat(this.checked)" class="mt-0.5 h-4 w-4 rounded border-slate-300 text-emerald-600 focus:ring-emerald-500">
+                        <span class="text-xs text-slate-700 leading-snug">
+                            Nhắc lại mỗi <strong>30 giây</strong> khi vẫn còn đơn chờ xác nhận
+                        </span>
+                    </label>
+                </div>
+            </div>
 
             <div class="flex items-center space-x-2 px-3.5 py-2 rounded-xl bg-white border border-slate-200/80 apple-shadow text-xs text-slate-600 font-medium">
                 <span>Tự động (8s)</span>
@@ -986,10 +1125,123 @@
         page_size: 15
     };
     let autoRefreshTimer = null;
+    const ORDER_SOUND_STORAGE_KEYS = {
+        enabled: 'ump_order_sound_enabled',
+        preset: 'ump_order_sound_preset',
+        volume: 'ump_order_sound_volume',
+        repeat: 'ump_order_sound_repeat'
+    };
+    const ORDER_SOUND_PRESETS = {
+        merchant_bell: {
+            label: 'Chuông quầy',
+            notes: [
+                { freq: 783.99, delay: 0.00, duration: 0.22, gain: 0.72 },
+                { freq: 987.77, delay: 0.11, duration: 0.24, gain: 0.78 },
+                { freq: 1174.66, delay: 0.22, duration: 0.26, gain: 0.85 },
+                { freq: 1567.98, delay: 0.34, duration: 0.85, gain: 0.95 }
+            ],
+            partials: [
+                { mult: 1.0, weight: 1.0, type: 'triangle' },
+                { mult: 2.0, weight: 0.45, type: 'sine' },
+                { mult: 3.0, weight: 0.22, type: 'sine' },
+                { mult: 4.02, weight: 0.10, type: 'sine' }
+            ]
+        },
+        cash_register: {
+            label: 'Ka-ching',
+            notes: [
+                { freq: 987.77, delay: 0.00, duration: 0.12, gain: 0.78 },
+                { freq: 1318.51, delay: 0.09, duration: 0.90, gain: 0.96 },
+                { freq: 1975.53, delay: 0.10, duration: 0.80, gain: 0.55 }
+            ],
+            partials: [
+                { mult: 1.0, weight: 1.0, type: 'triangle' },
+                { mult: 2.01, weight: 0.50, type: 'sine' },
+                { mult: 3.03, weight: 0.28, type: 'sine' }
+            ]
+        },
+        urgent_ring: {
+            label: 'Chuông gấp',
+            notes: [
+                { freq: 1046.50, delay: 0.00, duration: 0.14, gain: 0.90 },
+                { freq: 1318.51, delay: 0.10, duration: 0.14, gain: 0.92 },
+                { freq: 1046.50, delay: 0.20, duration: 0.14, gain: 0.90 },
+                { freq: 1318.51, delay: 0.38, duration: 0.14, gain: 0.94 },
+                { freq: 1567.98, delay: 0.48, duration: 0.55, gain: 1.00 }
+            ],
+            partials: [
+                { mult: 1.0, weight: 1.0, type: 'sawtooth' },
+                { mult: 2.0, weight: 0.42, type: 'triangle' },
+                { mult: 3.0, weight: 0.18, type: 'sine' }
+            ]
+        },
+        gentle_chime: {
+            label: 'Êm dịu',
+            notes: [
+                { freq: 659.25, delay: 0.00, duration: 0.35, gain: 0.65 },
+                { freq: 830.61, delay: 0.14, duration: 0.40, gain: 0.70 },
+                { freq: 987.77, delay: 0.28, duration: 0.45, gain: 0.72 },
+                { freq: 1318.51, delay: 0.42, duration: 0.85, gain: 0.78 }
+            ],
+            partials: [
+                { mult: 1.0, weight: 1.0, type: 'sine' },
+                { mult: 2.0, weight: 0.28, type: 'sine' },
+                { mult: 3.0, weight: 0.10, type: 'triangle' }
+            ]
+        }
+    };
     let audioChimeEnabled = true;
+    let audioChimePreset = 'merchant_bell';
+    let audioChimeVolume = 90;
+    let audioRepeatEnabled = true;
+    let pendingReminderTimer = null;
+    let pendingReminderCount = 0;
+    let lastChimeAtMs = 0;
+    let _audioUnlockBound = false;
     let knownPendingIds = new Set();
+    let knownPlatformAlertIds = new Set();
+    let _platformInitialLoadDone = false;
     let knownHaravanIds = new Set();
     let _haravanInitialLoadDone = false;
+
+    function loadOrderSoundPreferences() {
+        try {
+            const storage = window.localStorage;
+            if (!storage) return;
+            const rawEnabled = storage.getItem(ORDER_SOUND_STORAGE_KEYS.enabled);
+            if (rawEnabled === '0' || rawEnabled === 'false') audioChimeEnabled = false;
+            else if (rawEnabled === '1' || rawEnabled === 'true') audioChimeEnabled = true;
+
+            const rawPreset = storage.getItem(ORDER_SOUND_STORAGE_KEYS.preset);
+            if (rawPreset && Object.prototype.hasOwnProperty.call(ORDER_SOUND_PRESETS, rawPreset)) {
+                audioChimePreset = rawPreset;
+            }
+
+            const rawVolume = Number(storage.getItem(ORDER_SOUND_STORAGE_KEYS.volume));
+            if (Number.isFinite(rawVolume) && rawVolume >= 30 && rawVolume <= 100) {
+                audioChimeVolume = Math.round(rawVolume);
+            }
+
+            const rawRepeat = storage.getItem(ORDER_SOUND_STORAGE_KEYS.repeat);
+            if (rawRepeat === '0' || rawRepeat === 'false') audioRepeatEnabled = false;
+            else if (rawRepeat === '1' || rawRepeat === 'true') audioRepeatEnabled = true;
+        } catch (e) {
+            // Ignore restricted storage access
+        }
+    }
+
+    function saveOrderSoundPreferences() {
+        try {
+            const storage = window.localStorage;
+            if (!storage) return;
+            storage.setItem(ORDER_SOUND_STORAGE_KEYS.enabled, audioChimeEnabled ? '1' : '0');
+            storage.setItem(ORDER_SOUND_STORAGE_KEYS.preset, audioChimePreset);
+            storage.setItem(ORDER_SOUND_STORAGE_KEYS.volume, String(audioChimeVolume));
+            storage.setItem(ORDER_SOUND_STORAGE_KEYS.repeat, audioRepeatEnabled ? '1' : '0');
+        } catch (e) {
+            // Ignore restricted storage access
+        }
+    }
     let _isLoadingFeed = false;
     let _feedRequestSeq = 0;
     let _feedAbortController = null;
@@ -1026,55 +1278,260 @@
         }, 350);
     }
 
-    // Synthesizer Audio Ding-Dong Chime (HTML5 Web Audio API - Singleton AudioContext)
-    function playOrderChime() {
-        if (!audioChimeEnabled) return;
-        try {
-            const AudioCtx = window.AudioContext || window.webkitAudioContext;
-            if (!AudioCtx) return;
-            if (!window._orderAudioCtx || window._orderAudioCtx.state === 'closed') {
-                window._orderAudioCtx = new AudioCtx();
-            }
-            const ctx = window._orderAudioCtx;
-            if (ctx.state === 'suspended') {
-                ctx.resume().catch(() => {});
-            }
-            const now = ctx.currentTime;
-
-            // First chime tone (high ding)
-            const osc1 = ctx.createOscillator();
-            const gain1 = ctx.createGain();
-            osc1.type = 'sine';
-            osc1.frequency.setValueAtTime(880, now); // A5
-            gain1.gain.setValueAtTime(0.3, now);
-            gain1.gain.exponentialRampToValueAtTime(0.001, now + 0.6);
-            osc1.connect(gain1);
-            gain1.connect(ctx.destination);
-            osc1.start(now);
-            osc1.stop(now + 0.6);
-
-            // Second chime tone (warm dong)
-            const osc2 = ctx.createOscillator();
-            const gain2 = ctx.createGain();
-            osc2.type = 'sine';
-            osc2.frequency.setValueAtTime(587.33, now + 0.15); // D5
-            gain2.gain.setValueAtTime(0.35, now + 0.15);
-            gain2.gain.exponentialRampToValueAtTime(0.001, now + 0.9);
-            osc2.connect(gain2);
-            gain2.connect(ctx.destination);
-            osc2.start(now + 0.15);
-            osc2.stop(now + 0.9);
-        } catch(e) {
-            console.warn("Audio Context không khả dụng:", e);
+    // Multi-harmonic Web Audio Order Chime Engine (Singleton AudioContext + DynamicsCompressor)
+    function _getOrderAudioOutputNode(ctx, masterGain) {
+        if (typeof ctx.createDynamicsCompressor === 'function') {
+            const comp = ctx.createDynamicsCompressor();
+            comp.threshold.setValueAtTime(-14, ctx.currentTime);
+            comp.knee.setValueAtTime(12, ctx.currentTime);
+            comp.ratio.setValueAtTime(6, ctx.currentTime);
+            comp.attack.setValueAtTime(0.003, ctx.currentTime);
+            comp.release.setValueAtTime(0.15, ctx.currentTime);
+            masterGain.connect(comp);
+            comp.connect(ctx.destination);
+            return comp;
         }
+        masterGain.connect(ctx.destination);
+        return masterGain;
+    }
+
+    function _playBellNote(ctx, destination, freq, startTime, duration, peakGain, partials) {
+        const noteGain = ctx.createGain();
+        const peak = Math.max(0.02, peakGain);
+        noteGain.gain.setValueAtTime(0.0001, startTime);
+        noteGain.gain.linearRampToValueAtTime(peak, startTime + 0.008);
+        noteGain.gain.exponentialRampToValueAtTime(0.0008, startTime + duration);
+        noteGain.connect(destination);
+
+        (partials || []).forEach(p => {
+            const osc = ctx.createOscillator();
+            const partialGain = ctx.createGain();
+            osc.type = p.type || 'sine';
+            osc.frequency.setValueAtTime(freq * (p.mult || 1), startTime);
+            partialGain.gain.setValueAtTime(p.weight || 1, startTime);
+            osc.connect(partialGain);
+            partialGain.connect(noteGain);
+            osc.start(startTime);
+            osc.stop(startTime + duration + 0.02);
+        });
+    }
+
+    function _scheduleOrderChimePreset(ctx, presetId, volumeScale) {
+        const preset = ORDER_SOUND_PRESETS[presetId] || ORDER_SOUND_PRESETS.merchant_bell;
+        const now = ctx.currentTime + 0.01;
+        const masterGain = ctx.createGain();
+        masterGain.gain.setValueAtTime(0.45 * volumeScale, now);
+        _getOrderAudioOutputNode(ctx, masterGain);
+
+        preset.notes.forEach(note => {
+            _playBellNote(
+                ctx,
+                masterGain,
+                note.freq,
+                now + (note.delay || 0),
+                note.duration || 0.35,
+                note.gain || 0.8,
+                preset.partials
+            );
+        });
+    }
+
+    async function ensureOrderAudioContext(unlockIfSuspended = true) {
+        const AudioCtx = window.AudioContext || window.webkitAudioContext;
+        if (!AudioCtx) return null;
+        if (!window._orderAudioCtx || window._orderAudioCtx.state === 'closed') {
+            window._orderAudioCtx = new AudioCtx();
+        }
+        const ctx = window._orderAudioCtx;
+        if (!ctx._umpStateHooked && typeof ctx.addEventListener === 'function') {
+            ctx._umpStateHooked = true;
+            ctx.addEventListener('statechange', () => updateOrderSoundUI());
+        }
+        if (unlockIfSuspended && ctx.state === 'suspended' && typeof ctx.resume === 'function') {
+            try {
+                await ctx.resume();
+            } catch (e) {
+                // Still suspended until direct user gesture
+            }
+        }
+        return ctx;
+    }
+
+    function bindOrderAudioUnlock() {
+        if (_audioUnlockBound || typeof document === 'undefined' || typeof document.addEventListener !== 'function') {
+            return;
+        }
+        _audioUnlockBound = true;
+        const unlockEvents = ['pointerdown', 'keydown', 'touchstart'];
+        const handleUnlockGesture = async () => {
+            const ctx = await ensureOrderAudioContext(true);
+            updateOrderSoundUI();
+            if (ctx && ctx.state === 'running') {
+                unlockEvents.forEach(ev => document.removeEventListener(ev, handleUnlockGesture, true));
+            }
+        };
+        unlockEvents.forEach(ev => document.addEventListener(ev, handleUnlockGesture, { capture: true, passive: true }));
+    }
+
+    async function playOrderChime(options = {}) {
+        const opts = (options && typeof options === 'object') ? options : {};
+        const force = Boolean(opts.force);
+        if (!audioChimeEnabled && !force) return false;
+        const nowMs = Date.now();
+        if (!force && nowMs - lastChimeAtMs < 900) return false;
+        try {
+            const ctx = await ensureOrderAudioContext(true);
+            if (!ctx || ctx.state !== 'running') {
+                updateOrderSoundUI();
+                return false;
+            }
+            const volumeScale = Math.max(0.3, Math.min(1.0, (Number(audioChimeVolume) || 90) / 100));
+            const presetId = (opts.preset && ORDER_SOUND_PRESETS[opts.preset]) ? opts.preset : audioChimePreset;
+            _scheduleOrderChimePreset(ctx, presetId, volumeScale);
+            lastChimeAtMs = nowMs;
+            updateOrderSoundUI();
+            return true;
+        } catch (e) {
+            console.warn("Audio Context không khả dụng:", e);
+            return false;
+        }
+    }
+
+    function updateOrderSoundUI() {
+        if (typeof document === 'undefined') return;
+        const iconEl = document.getElementById('sound-icon');
+        const textEl = document.getElementById('sound-text');
+        const toggleBtn = document.getElementById('btn-toggle-sound');
+        const settingsBtn = document.getElementById('btn-sound-settings');
+        const dotEl = document.getElementById('sound-unlock-dot');
+        const hintEl = document.getElementById('sound-unlock-hint');
+        const sliderEl = document.getElementById('sound-volume-slider');
+        const volValueEl = document.getElementById('sound-volume-value');
+        const repeatEl = document.getElementById('sound-repeat-toggle');
+
+        if (iconEl) iconEl.textContent = audioChimeEnabled ? '🔔' : '🔕';
+        if (textEl) textEl.textContent = audioChimeEnabled ? 'Chuông: BẬT' : 'Chuông: TẮT';
+        if (toggleBtn) toggleBtn.classList.toggle('is-enabled', audioChimeEnabled);
+        if (settingsBtn) settingsBtn.classList.toggle('is-enabled', audioChimeEnabled);
+
+        const ctxRunning = Boolean(window._orderAudioCtx && window._orderAudioCtx.state === 'running');
+        if (dotEl) {
+            dotEl.classList.toggle('is-muted', !audioChimeEnabled);
+            dotEl.classList.toggle('is-locked', audioChimeEnabled && !ctxRunning);
+            dotEl.title = !audioChimeEnabled
+                ? 'Chuông đang tắt'
+                : (ctxRunning ? 'Loa sẵn sàng phát âm' : 'Chạm trang hoặc nhấn Nghe thử để mở khóa loa');
+        }
+        if (hintEl) {
+            hintEl.classList.toggle('hidden', !audioChimeEnabled || ctxRunning);
+        }
+        if (sliderEl) sliderEl.value = String(audioChimeVolume);
+        if (volValueEl) volValueEl.textContent = `${audioChimeVolume}%`;
+        if (repeatEl) repeatEl.checked = audioRepeatEnabled;
+
+        document.querySelectorAll('.order-sound-preset-btn[data-preset]').forEach(btn => {
+            btn.classList.toggle('is-selected', btn.getAttribute('data-preset') === audioChimePreset);
+        });
     }
 
     function toggleAudioChime() {
         audioChimeEnabled = !audioChimeEnabled;
-        document.getElementById('sound-icon').textContent = audioChimeEnabled ? '🔔' : '🔕';
-        document.getElementById('sound-text').textContent = audioChimeEnabled ? 'Chuông: BẬT' : 'Chuông: TẮT';
-        showToast(audioChimeEnabled ? 'Đã bật âm báo đơn mới.' : 'Đã tắt âm báo.', 'info');
-        if (audioChimeEnabled) playOrderChime();
+        saveOrderSoundPreferences();
+        updateOrderSoundUI();
+        syncPendingReminderTimer(pendingReminderCount);
+        const presetLabel = (ORDER_SOUND_PRESETS[audioChimePreset] && ORDER_SOUND_PRESETS[audioChimePreset].label) || 'Chuông quầy';
+        showToast(audioChimeEnabled ? `Đã bật âm báo (${presetLabel}).` : 'Đã tắt âm báo đơn mới.', 'info');
+        if (audioChimeEnabled) playOrderChime({ force: true, reason: 'toggle_on' });
+    }
+
+    function toggleSoundSettingsPopover(event) {
+        if (event && typeof event.stopPropagation === 'function') event.stopPropagation();
+        const popover = document.getElementById('sound-settings-popover');
+        const btn = document.getElementById('btn-sound-settings');
+        if (!popover) return;
+        const willOpen = popover.classList.contains('hidden');
+        popover.classList.toggle('hidden', !willOpen);
+        if (btn) btn.setAttribute('aria-expanded', willOpen ? 'true' : 'false');
+        if (willOpen) updateOrderSoundUI();
+    }
+
+    function closeSoundSettingsPopover() {
+        const popover = document.getElementById('sound-settings-popover');
+        const btn = document.getElementById('btn-sound-settings');
+        if (popover && !popover.classList.contains('hidden')) {
+            popover.classList.add('hidden');
+        }
+        if (btn) btn.setAttribute('aria-expanded', 'false');
+    }
+
+    function selectOrderSoundPreset(presetId) {
+        if (!Object.prototype.hasOwnProperty.call(ORDER_SOUND_PRESETS, presetId)) return;
+        audioChimePreset = presetId;
+        if (!audioChimeEnabled) {
+            audioChimeEnabled = true;
+            syncPendingReminderTimer(pendingReminderCount);
+        }
+        saveOrderSoundPreferences();
+        updateOrderSoundUI();
+        playOrderChime({ force: true, preset: presetId, reason: 'preview' });
+    }
+
+    function setOrderSoundVolume(val) {
+        const num = Number(val);
+        if (!Number.isFinite(num)) return;
+        audioChimeVolume = Math.max(30, Math.min(100, Math.round(num)));
+        saveOrderSoundPreferences();
+        updateOrderSoundUI();
+    }
+
+    function setOrderSoundRepeat(checked) {
+        audioRepeatEnabled = Boolean(checked);
+        saveOrderSoundPreferences();
+        updateOrderSoundUI();
+        syncPendingReminderTimer(pendingReminderCount);
+    }
+
+    async function testOrderChime() {
+        const played = await playOrderChime({ force: true, reason: 'manual_test' });
+        if (!played) {
+            showToast('Trình duyệt chưa mở khóa âm thanh. Vui lòng kiểm tra quyền loa.', 'warning');
+        }
+    }
+
+    function syncPendingReminderTimer(pendingCount) {
+        pendingReminderCount = Math.max(0, Number(pendingCount) || 0);
+        if (!audioChimeEnabled || !audioRepeatEnabled || pendingReminderCount <= 0) {
+            if (pendingReminderTimer) {
+                clearInterval(pendingReminderTimer);
+                pendingReminderTimer = null;
+            }
+            return;
+        }
+        if (!pendingReminderTimer) {
+            pendingReminderTimer = setInterval(() => {
+                if (audioChimeEnabled && audioRepeatEnabled && pendingReminderCount > 0) {
+                    playOrderChime({ reason: 'pending_reminder' });
+                }
+            }, 30000);
+        }
+    }
+
+    function initOrderSoundControls() {
+        loadOrderSoundPreferences();
+        updateOrderSoundUI();
+        bindOrderAudioUnlock();
+        if (typeof document !== 'undefined' && !document._umpSoundPopoverBound) {
+            document._umpSoundPopoverBound = true;
+            document.addEventListener('click', (e) => {
+                const group = document.getElementById('order-sound-group');
+                if (group && !group.contains(e.target)) {
+                    closeSoundSettingsPopover();
+                }
+            });
+            document.addEventListener('keydown', (e) => {
+                if (e && e.key === 'Escape') closeSoundSettingsPopover();
+            });
+        }
     }
 
     // Format currency VND
@@ -1370,16 +1827,23 @@
         });
     }
 
-    // Always-on background check for urgent PENDING Quick-Commerce orders (GrabMart, ShopeeFood, ShopeeMart)
+    // Always-on background check for urgent PENDING and newly ACCEPTED Quick-Commerce orders (GrabMart, ShopeeFood, ShopeeMart)
     async function checkUrgentPlatformOrders() {
         try {
             const storeParam = currentFilter.store_code ? `&store_code=${encodeURIComponent(currentFilter.store_code)}` : '';
-            const res = await authFetch(`/api/v1/orders?status=PENDING&page=1&page_size=20${storeParam}`);
-            if (res.ok) {
-                const json = await res.json();
+            const [pendingSettled, acceptedSettled] = await Promise.allSettled([
+                authFetch(`/api/v1/orders?status=PENDING&page=1&page_size=20${storeParam}`),
+                authFetch(`/api/v1/orders?status=ACCEPTED&page=1&page_size=20${storeParam}`)
+            ]);
+
+            let pendingItems = [];
+            let acceptedItems = [];
+
+            if (pendingSettled.status === 'fulfilled' && pendingSettled.value && pendingSettled.value.ok) {
+                const json = await pendingSettled.value.json();
                 if (json.success && json.data) {
-                    const items = json.data.items || [];
-                    const total = (json.data.meta && json.data.meta.total_items !== undefined) ? json.data.meta.total_items : items.length;
+                    pendingItems = json.data.items || [];
+                    const total = (json.data.meta && json.data.meta.total_items !== undefined) ? json.data.meta.total_items : pendingItems.length;
                     const urgentBadge = document.getElementById('platform-urgent-badge');
                     if (urgentBadge) {
                         urgentBadge.textContent = total;
@@ -1389,8 +1853,19 @@
                             urgentBadge.classList.add('hidden');
                         }
                     }
-                    checkNewPendingOrders(items);
+                    syncPendingReminderTimer(total);
                 }
+            }
+
+            if (acceptedSettled.status === 'fulfilled' && acceptedSettled.value && acceptedSettled.value.ok) {
+                const json = await acceptedSettled.value.json();
+                if (json.success && json.data) {
+                    acceptedItems = json.data.items || [];
+                }
+            }
+
+            if (pendingItems.length > 0 || acceptedItems.length > 0 || !_platformInitialLoadDone) {
+                checkNewPendingOrders([...pendingItems, ...acceptedItems]);
             }
         } catch (e) {
             // Silently ignore background check error
@@ -1576,14 +2051,16 @@
             }
         }
         const urgentBadge = document.getElementById('platform-urgent-badge');
+        const pendingTotal = Number(s.pending_count || 0);
         if (urgentBadge) {
-            urgentBadge.textContent = s.pending_count || 0;
-            if ((s.pending_count || 0) > 0) {
+            urgentBadge.textContent = pendingTotal;
+            if (pendingTotal > 0) {
                 urgentBadge.classList.remove('hidden');
             } else {
                 urgentBadge.classList.add('hidden');
             }
         }
+        syncPendingReminderTimer(pendingTotal);
     }
 
     // Render Haravan KPI Metrics (full backend aggregation across all matching orders)
@@ -1597,23 +2074,37 @@
         document.getElementById('kpi-revenue-today').textContent = formatVND(s.revenue_today || 0);
     }
 
-    // Play chime & toast alert when new pending quick-commerce orders appear
+    function _isRecentOrderTimestamp(orderObj, maxAgeMs = 15 * 60 * 1000) {
+        const rawTs = (orderObj && (orderObj.created_at || orderObj.order_created_at || orderObj.created_at_utc)) || '';
+        if (!rawTs) return true;
+        const parsedMs = Date.parse(rawTs);
+        if (!Number.isFinite(parsedMs)) return true;
+        return (Date.now() - parsedMs) <= maxAgeMs;
+    }
+
+    // Play chime & toast alert when new pending or freshly auto-accepted quick-commerce orders appear
     function checkNewPendingOrders(items) {
         let hasNew = false;
         let latestNewOrder = null;
-        items.forEach(o => {
-            if (o.status === 'PENDING') {
-                if (!knownPendingIds.has(o.id)) {
+        (items || []).forEach(o => {
+            if (!o || (o.status !== 'PENDING' && o.status !== 'ACCEPTED')) return;
+            const oid = String(o.id);
+            knownPendingIds.add(oid);
+            if (!knownPlatformAlertIds.has(oid)) {
+                knownPlatformAlertIds.add(oid);
+                const eligible = (o.status === 'PENDING') || _isRecentOrderTimestamp(o);
+                if (_platformInitialLoadDone && eligible) {
                     hasNew = true;
                     latestNewOrder = o;
-                    knownPendingIds.add(o.id);
                 }
             }
         });
+        _platformInitialLoadDone = true;
         if (hasNew) {
-            playOrderChime();
-            if (latestNewOrder && currentFilter.is_haravan) {
-                showToast(`🔔 Đơn mới cần duyệt trên ${latestNewOrder.channel_code || 'Sàn'}: ${latestNewOrder.order_code || latestNewOrder.id}`, 'warning');
+            playOrderChime({ reason: 'new_order' });
+            if (latestNewOrder) {
+                const actionHint = latestNewOrder.status === 'PENDING' ? 'cần duyệt' : 'vừa nhận';
+                showToast(`🔔 Đơn mới ${actionHint} trên ${latestNewOrder.channel_code || 'Sàn'}: ${latestNewOrder.order_code || latestNewOrder.id}`, 'warning');
             }
         }
     }
@@ -6485,6 +6976,7 @@
 
     // Initialize Page
     document.addEventListener('DOMContentLoaded', async () => {
+        initOrderSoundControls();
         updateViewModeButtons();
         updatePipelineTabsUI('');
         updateStatusDropdown(currentFilter.is_haravan);
