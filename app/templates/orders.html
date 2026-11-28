@@ -299,7 +299,7 @@
                             <label for="sound-volume-slider" class="font-semibold text-slate-700">Âm lượng</label>
                             <span id="sound-volume-value" class="font-bold text-emerald-700">90%</span>
                         </div>
-                        <input id="sound-volume-slider" type="range" min="30" max="100" step="5" value="90" oninput="setOrderSoundVolume(this.value)" class="order-sound-slider w-full h-2 bg-slate-200 rounded-lg">
+                        <input id="sound-volume-slider" type="range" min="30" max="100" step="5" value="90" oninput="setOrderSoundVolume(this.value)" onchange="testOrderChime()" class="order-sound-slider w-full h-2 bg-slate-200 rounded-lg">
                     </div>
 
                     <label class="mt-3 pt-3 border-t border-slate-100 flex items-start space-x-2 cursor-pointer select-none">
@@ -1198,7 +1198,7 @@
     let pendingReminderCount = 0;
     let lastChimeAtMs = 0;
     let _audioUnlockBound = false;
-    let knownPendingIds = new Set();
+    let _pendingAudioUnlockReplay = false;
     let knownPlatformAlertIds = new Set();
     let _platformInitialLoadDone = false;
     let knownHaravanIds = new Set();
@@ -1368,6 +1368,10 @@
             updateOrderSoundUI();
             if (ctx && ctx.state === 'running') {
                 unlockEvents.forEach(ev => document.removeEventListener(ev, handleUnlockGesture, true));
+                if (_pendingAudioUnlockReplay && audioChimeEnabled) {
+                    _pendingAudioUnlockReplay = false;
+                    await playOrderChime({ force: true, reason: 'unlock_replay' });
+                }
             }
         };
         unlockEvents.forEach(ev => document.addEventListener(ev, handleUnlockGesture, { capture: true, passive: true }));
@@ -1382,12 +1386,16 @@
         try {
             const ctx = await ensureOrderAudioContext(true);
             if (!ctx || ctx.state !== 'running') {
+                if (!force && audioChimeEnabled && (opts.reason === 'new_order' || opts.reason === 'pending_reminder')) {
+                    _pendingAudioUnlockReplay = true;
+                }
                 updateOrderSoundUI();
                 return false;
             }
             const volumeScale = Math.max(0.3, Math.min(1.0, (Number(audioChimeVolume) || 90) / 100));
             const presetId = (opts.preset && ORDER_SOUND_PRESETS[opts.preset]) ? opts.preset : audioChimePreset;
             _scheduleOrderChimePreset(ctx, presetId, volumeScale);
+            _pendingAudioUnlockReplay = false;
             lastChimeAtMs = nowMs;
             updateOrderSoundUI();
             return true;
@@ -1436,6 +1444,7 @@
 
     function toggleAudioChime() {
         audioChimeEnabled = !audioChimeEnabled;
+        if (!audioChimeEnabled) _pendingAudioUnlockReplay = false;
         saveOrderSoundPreferences();
         updateOrderSoundUI();
         syncPendingReminderTimer(pendingReminderCount);
@@ -1452,7 +1461,20 @@
         const willOpen = popover.classList.contains('hidden');
         popover.classList.toggle('hidden', !willOpen);
         if (btn) btn.setAttribute('aria-expanded', willOpen ? 'true' : 'false');
-        if (willOpen) updateOrderSoundUI();
+        if (willOpen) {
+            if (popover.style) {
+                popover.style.left = '';
+                popover.style.right = '';
+            }
+            if (typeof popover.getBoundingClientRect === 'function') {
+                const rect = popover.getBoundingClientRect();
+                if (rect && Number.isFinite(rect.left) && rect.left < 8 && popover.style) {
+                    popover.style.right = 'auto';
+                    popover.style.left = '0';
+                }
+            }
+            updateOrderSoundUI();
+        }
     }
 
     function closeSoundSettingsPopover() {
@@ -1466,13 +1488,18 @@
 
     function selectOrderSoundPreset(presetId) {
         if (!Object.prototype.hasOwnProperty.call(ORDER_SOUND_PRESETS, presetId)) return;
+        const wasMuted = !audioChimeEnabled;
         audioChimePreset = presetId;
-        if (!audioChimeEnabled) {
+        if (wasMuted) {
             audioChimeEnabled = true;
             syncPendingReminderTimer(pendingReminderCount);
         }
         saveOrderSoundPreferences();
         updateOrderSoundUI();
+        if (wasMuted && typeof showToast === 'function') {
+            const presetLabel = (ORDER_SOUND_PRESETS[presetId] && ORDER_SOUND_PRESETS[presetId].label) || 'Chuông quầy';
+            showToast(`Đã bật lại chuông (${presetLabel}).`, 'info');
+        }
         playOrderChime({ force: true, preset: presetId, reason: 'preview' });
     }
 
@@ -1968,6 +1995,16 @@
                     }
                 }
             } else {
+                // Keep monitoring incoming PENDING / GrabMart ACCEPTED orders even when filtering, searching, or paginating
+                if (
+                    currentFilter.status
+                    || currentFilter.search
+                    || currentFilter.channel_code
+                    || Number(currentFilter.page || 1) > 1
+                ) {
+                    checkUrgentPlatformOrders();
+                }
+
                 // Fetch Platform Orders from Unified Orders API (ShopeeFood, GrabMart, ShopeeMart)
                 const params = new URLSearchParams();
                 params.append('page', currentFilter.page);
@@ -2089,7 +2126,6 @@
         (items || []).forEach(o => {
             if (!o || (o.status !== 'PENDING' && o.status !== 'ACCEPTED')) return;
             const oid = String(o.id);
-            knownPendingIds.add(oid);
             if (!knownPlatformAlertIds.has(oid)) {
                 knownPlatformAlertIds.add(oid);
                 const eligible = (o.status === 'PENDING') || _isRecentOrderTimestamp(o);

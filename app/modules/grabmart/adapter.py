@@ -25,9 +25,13 @@ from app.services.channel_service import channel_service
 from app.services.error_service import error_service
 from app.services.order_service import OrderService
 from app.services.poppies_channel_push import (
+    MIN_SAFE_CHANNEL_PRICE_VND,
     apply_channel_governance_to_stock_items,
     compute_channel_sale_price,
+    compute_channel_sellable_stock,
+    is_anomalous_channel_price,
     load_channel_governance_for_products,
+    log_price_anomalies_blocked,
     resolve_channel_product_names,
 )
 from app.services.poppies_channels import (
@@ -242,6 +246,7 @@ class GrabMartChannelAdapter(BaseChannelAdapter):
         category_map: Dict[str, Dict[str, Any]] = {}
         seq = 1
 
+        blocked_anomalies: List[Dict[str, Any]] = []
         if rows:
             # Sort enabled & real-photo online items first so curated online products always appear within GrabMart's 1,400/subCategory cap
             sorted_rows = sorted(
@@ -249,7 +254,7 @@ class GrabMartChannelAdapter(BaseChannelAdapter):
                 key=lambda r: (
                     0 if (not ((not is_ch_active) or (map_by_pid.get(str(r[0].id)) is not None and not map_by_pid[str(r[0].id)].is_enabled))) else 1,
                     0 if (r[0].image_url or "").strip() else 1,
-                    0 if (r[1] and not r[1].is_out_of_stock and float(r[1].available_stock or 0) >= 1) else 1,
+                    0 if (r[1] and not r[1].is_out_of_stock and compute_channel_sellable_stock(r[1].available_stock, getattr(r[0], "conversion_rate", 1.0)) >= 1) else 1,
                     str(r[0].sku),
                 ),
             )
@@ -265,11 +270,24 @@ class GrabMartChannelAdapter(BaseChannelAdapter):
                     )
                     else float(product.base_price or 0)
                 )
-                eff_price = compute_channel_sale_price(
-                    erp_price, getattr(product, "conversion_rate", 1.0)
-                )
+                conv_rate = getattr(product, "conversion_rate", 1.0)
+                eff_price = compute_channel_sale_price(erp_price, conv_rate)
                 price_int = int(round(eff_price))
                 if price_int <= 0:
+                    continue
+                is_disabled_on_grab = (not is_ch_active) or (ch_map is not None and not ch_map.is_enabled)
+                anomalous, anomaly_reason = is_anomalous_channel_price(
+                    price_int, erp_price, conv_rate
+                )
+                if anomalous:
+                    if not is_disabled_on_grab:
+                        blocked_anomalies.append({
+                            "sku": str(product.sku),
+                            "blocked_price": price_int,
+                            "raw_erp_price": erp_price,
+                            "conversion_rate": float(conv_rate or 1.0),
+                            "reason": anomaly_reason,
+                        })
                     continue
 
                 raw_code = product.category.code if product.category else "DEFAULT"
@@ -301,9 +319,8 @@ class GrabMartChannelAdapter(BaseChannelAdapter):
                 if len(category_map[cat_id]["subCategories"][sub_id]["items"]) >= 1400:
                     continue
 
-                is_disabled_on_grab = (not is_ch_active) or (ch_map is not None and not ch_map.is_enabled)
                 raw_stock = (
-                    int(math.floor(float(inv.available_stock)))
+                    compute_channel_sellable_stock(inv.available_stock, conv_rate)
                     if (inv and inv.available_stock is not None)
                     else 0
                 )
@@ -399,6 +416,16 @@ class GrabMartChannelAdapter(BaseChannelAdapter):
         )
 
         menu_dict = payload.model_dump(exclude_none=True)
+        if blocked_anomalies and db is not None:
+            await log_price_anomalies_blocked(
+                db=db,
+                module="GRABMART",
+                endpoint="/partner/v1/merchant/menu",
+                http_method="GET",
+                anomalies=blocked_anomalies,
+                store_id=store_id,
+                log_fn=error_service.log_error,
+            )
         if rows:
             _store_menu_cache[partner_store_id] = menu_dict
             _store_menu_cache_ts[partner_store_id] = time.time()
@@ -549,13 +576,30 @@ class GrabMartChannelAdapter(BaseChannelAdapter):
             governed_items = await apply_channel_governance_to_stock_items(
                 db=db, raw_channel_code="GRAB", stock_items=stock_items
             )
+            blocked_anomalies: List[Dict[str, Any]] = []
             items_payload = []
             for itm in governed_items:
+                anom = itm.pop("_price_anomaly", None)
+                if isinstance(anom, dict):
+                    blocked_anomalies.append(anom)
+                sku_id = str(itm.get("sku") or itm.get("product_id"))
                 is_out = itm.get("is_out_of_stock", False)
-                stock_qty = int(itm.get("available_stock", 10))
+                stock_qty = max(0, int(itm.get("available_stock", 10)))
+                raw_price = itm.get("price")
+                price_val: Optional[int] = None
+                if raw_price is not None:
+                    rounded_p = int(round(float(raw_price)))
+                    if rounded_p >= int(MIN_SAFE_CHANNEL_PRICE_VND):
+                        price_val = rounded_p
+                    elif rounded_p > 0:
+                        blocked_anomalies.append({
+                            "sku": sku_id,
+                            "blocked_price": rounded_p,
+                            "reason": "below_min_channel_price",
+                        })
                 items_payload.append({
-                    "id": str(itm.get("sku") or itm.get("product_id")),
-                    "price": int(round(float(itm["price"]))) if itm.get("price") else None,
+                    "id": sku_id,
+                    "price": price_val,
                     "availableStatus": "UNAVAILABLE" if is_out or stock_qty <= 0 else "AVAILABLE",
                     "maxStock": 0 if is_out or stock_qty <= 0 else stock_qty,
                 })
@@ -567,6 +611,17 @@ class GrabMartChannelAdapter(BaseChannelAdapter):
                 merchant_id=grab_merchant_id,
                 items=items_payload,
             )
+
+            if blocked_anomalies and db is not None:
+                await log_price_anomalies_blocked(
+                    db=db,
+                    module="GRABMART",
+                    endpoint="/partner/v1/menu",
+                    http_method="PUT",
+                    anomalies=blocked_anomalies,
+                    store_id=store_id,
+                    log_fn=error_service.log_error,
+                )
 
             return SyncResult(
                 channel_code=self.channel_code,

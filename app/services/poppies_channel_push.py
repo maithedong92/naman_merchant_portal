@@ -23,6 +23,8 @@ from app.services.poppies_channels import (
 
 logger = logging.getLogger("naman_portal.poppies_channel_push")
 
+MIN_SAFE_CHANNEL_PRICE_VND: float = 1000.0
+
 
 def normalize_conversion_rate(val: Any) -> float:
     """
@@ -85,6 +87,102 @@ def compute_channel_sale_price(erp_price: Any, conversion_rate: Any) -> float:
     if not math.isfinite(base) or base <= 0.0:
         return 0.0
     return round(base * normalize_conversion_rate(conversion_rate), 2)
+
+
+def compute_channel_sellable_stock(available_stock: Any, conversion_rate: Any) -> int:
+    """
+    Convert physical store stock (in ERP base unit, e.g. KG) into sellable channel
+    packs (`floor(available_stock / conversion_rate)`). Returns 0 for invalid or <= 0 inputs.
+    """
+    if available_stock is None or isinstance(available_stock, bool):
+        return 0
+    try:
+        avail = float(available_stock)
+    except (TypeError, ValueError):
+        return 0
+    if not math.isfinite(avail) or avail <= 0.0:
+        return 0
+    rate = normalize_conversion_rate(conversion_rate)
+    # Epsilon avoids float representation underflow such as 0.3 / 0.1 == 2.9999999999999996
+    return max(0, int(math.floor((avail / rate) + 1e-9)))
+
+
+def is_anomalous_channel_price(
+    eff_price: Any,
+    raw_erp_price: Any = None,
+    conversion_rate: Any = 1.0,
+) -> Tuple[bool, Optional[str]]:
+    """
+    Detect dangerously low outbound channel prices (< MIN_SAFE_CHANNEL_PRICE_VND).
+    Returns `(True, reason)` when positive effective price falls below floor.
+    """
+    if eff_price is None or isinstance(eff_price, bool):
+        return False, None
+    try:
+        eff = float(eff_price)
+    except (TypeError, ValueError):
+        return False, None
+    if not math.isfinite(eff) or eff <= 0.0:
+        return False, None
+    if eff >= MIN_SAFE_CHANNEL_PRICE_VND:
+        return False, None
+
+    raw_p = 0.0
+    if raw_erp_price is not None and not isinstance(raw_erp_price, bool):
+        try:
+            parsed_raw = float(raw_erp_price)
+            if math.isfinite(parsed_raw):
+                raw_p = parsed_raw
+        except (TypeError, ValueError):
+            raw_p = 0.0
+
+    if raw_p >= 5000.0 and normalize_conversion_rate(conversion_rate) < 1.0:
+        return True, "conversion_rate_price_floor"
+    return True, "below_min_channel_price"
+
+
+async def log_price_anomalies_blocked(
+    db: Any,
+    module: str,
+    endpoint: str,
+    http_method: str,
+    anomalies: List[Dict[str, Any]],
+    store_id: Optional[str] = None,
+    log_fn: Any = None,
+) -> None:
+    """Record a non-blocking PRICE_ANOMALY_BLOCKED incident in operational logs for admin visibility."""
+    if not anomalies or db is None:
+        return
+    try:
+        from app.models.operational_error import ErrorSeverity
+
+        target_log_fn = log_fn
+        if target_log_fn is None:
+            from app.services.error_service import error_service
+
+            target_log_fn = error_service.log_error
+
+        sample = anomalies[:5]
+        skus_preview = ", ".join(str(a.get("sku") or "") for a in sample)
+        store_hint = f" (Store {store_id})" if store_id else ""
+        msg = (
+            f"Chặn đẩy {len(anomalies)} SKU có giá bất thường (< {int(MIN_SAFE_CHANNEL_PRICE_VND):,}đ) "
+            f"lên {module}{store_hint}: {skus_preview}"
+        )
+        res = target_log_fn(
+            db=db,
+            error_code="PRICE_ANOMALY_BLOCKED",
+            message=msg,
+            severity=ErrorSeverity.WARNING,
+            module=module,
+            endpoint=endpoint,
+            http_method=http_method,
+            request_payload={"count": len(anomalies), "samples": sample},
+        )
+        if inspect.isawaitable(res):
+            await res
+    except Exception as log_ex:
+        logger.warning(f"Không thể ghi log PRICE_ANOMALY_BLOCKED ({module}): {log_ex}")
 
 
 async def _safe_execute(db: Any, stmt: Any) -> Any:
@@ -228,10 +326,15 @@ async def apply_channel_governance_to_stock_items(
     adjusted: List[Dict[str, Any]] = []
     for raw_item in stock_items:
         item = dict(raw_item)
+        already_converted = bool(item.pop("_price_conversion_applied", False))
+        already_stock_converted = bool(item.pop("_stock_conversion_applied", False))
+        existing_anomaly = item.pop("_price_anomaly", None)
+
         sku_str = str(item.get("sku") or "").strip()
         prod = prod_by_sku.get(sku_str)
         if not prod:
-            item.pop("_price_conversion_applied", None)
+            if isinstance(existing_anomaly, dict):
+                item["_price_anomaly"] = existing_anomaly
             adjusted.append(item)
             continue
 
@@ -242,9 +345,17 @@ async def apply_channel_governance_to_stock_items(
             and (mapping.is_enabled if mapping is not None else True)
         )
 
+        conv_rate = normalize_conversion_rate(getattr(prod, "conversion_rate", 1.0))
+
         if not is_sku_published:
             item["is_out_of_stock"] = True
             item["available_stock"] = 0
+        elif item.get("available_stock") is not None and not already_stock_converted:
+            sellable_qty = compute_channel_sellable_stock(item["available_stock"], conv_rate)
+            item["available_stock"] = sellable_qty
+            if sellable_qty <= 0:
+                item["is_out_of_stock"] = True
+                item["available_stock"] = 0
 
         has_custom_override = bool(
             has_partner_pricing and mapping and mapping.custom_price is not None and float(mapping.custom_price) > 0
@@ -254,8 +365,6 @@ async def apply_channel_governance_to_stock_items(
             if has_custom_override
             else float(prod.base_price or 0.0)
         )
-        already_converted = bool(item.pop("_price_conversion_applied", False))
-        conv_rate = normalize_conversion_rate(getattr(prod, "conversion_rate", 1.0))
         eff_price = compute_channel_sale_price(raw_erp_price, conv_rate)
         if has_custom_override and eff_price > 0:
             item["price"] = eff_price
@@ -263,6 +372,29 @@ async def apply_channel_governance_to_stock_items(
             item["price"] = eff_price
         elif item.get("price") is not None and conv_rate != 1.0 and not already_converted:
             item["price"] = compute_channel_sale_price(item["price"], conv_rate)
+
+        anomalous, anomaly_reason = is_anomalous_channel_price(
+            item.get("price"), raw_erp_price, conv_rate
+        )
+        if anomalous:
+            blocked_price = float(item["price"])
+            item["_price_anomaly"] = {
+                "sku": sku_str,
+                "blocked_price": blocked_price,
+                "raw_erp_price": raw_erp_price,
+                "conversion_rate": conv_rate,
+                "reason": anomaly_reason,
+            }
+            item["price"] = None
+            logger.warning(
+                f"Price Floor Guard ({raw_channel_code}): chặn đẩy giá bất thường {blocked_price}đ "
+                f"cho SKU '{sku_str}' (erp={raw_erp_price}, conv={conv_rate}, reason={anomaly_reason})."
+            )
+            if anomaly_reason == "below_min_channel_price":
+                item["is_out_of_stock"] = True
+                item["available_stock"] = 0
+        elif isinstance(existing_anomaly, dict):
+            item["_price_anomaly"] = existing_anomaly
 
         adjusted.append(item)
 
@@ -380,7 +512,7 @@ async def propagate_skus_to_external_channel(
                 else ps["base_price"]
             )
             eff_price = compute_channel_sale_price(raw_erp_price, ps["conversion_rate"])
-            if not is_allowed or eff_price < 1000.0:
+            if not is_allowed or eff_price < MIN_SAFE_CHANNEL_PRICE_VND:
                 continue
 
             prod_obj = prod_by_id.get(pid)
@@ -400,7 +532,7 @@ async def propagate_skus_to_external_channel(
             for st_id, _ in outlets:
                 inv = inv_by_store_prod.get((st_id, pid))
                 stock_by_store_id[st_id] = (
-                    max(0, int(inv["available_stock"]))
+                    compute_channel_sellable_stock(inv["available_stock"], ps["conversion_rate"])
                     if (inv and not inv["is_out_of_stock"] and inv["available_stock"] > 0)
                     else 0
                 )
@@ -435,24 +567,39 @@ async def propagate_skus_to_external_channel(
                 if (inv and not inv["is_out_of_stock"] and inv["available_stock"] > 0)
                 else 0.0
             )
-            eff_avail = phys_avail if is_allowed else 0.0
-            eff_oos = (not is_allowed) or (eff_avail <= 0.0)
+            sellable_stock = (
+                compute_channel_sellable_stock(phys_avail, ps["conversion_rate"])
+                if is_allowed
+                else 0
+            )
+            eff_oos = (not is_allowed) or (sellable_stock <= 0)
             raw_erp_price = (
                 float(mapping["custom_price"])
                 if (has_partner_pricing and mapping and mapping["custom_price"] is not None)
                 else ps["base_price"]
             )
             eff_price = compute_channel_sale_price(raw_erp_price, ps["conversion_rate"])
-
-            stock_items.append(
-                {
-                    "sku": ps["sku"],
-                    "available_stock": eff_avail,
-                    "is_out_of_stock": eff_oos,
-                    "price": eff_price if eff_price > 0 else None,
-                    "_price_conversion_applied": True,
-                }
+            anomalous, anomaly_reason = is_anomalous_channel_price(
+                eff_price, raw_erp_price, ps["conversion_rate"]
             )
+
+            stock_entry: Dict[str, Any] = {
+                "sku": ps["sku"],
+                "available_stock": 0 if (anomalous and anomaly_reason == "below_min_channel_price") else sellable_stock,
+                "is_out_of_stock": True if (anomalous and anomaly_reason == "below_min_channel_price") else eff_oos,
+                "price": None if (anomalous or eff_price <= 0) else eff_price,
+                "_price_conversion_applied": True,
+                "_stock_conversion_applied": True,
+            }
+            if anomalous:
+                stock_entry["_price_anomaly"] = {
+                    "sku": ps["sku"],
+                    "blocked_price": eff_price,
+                    "raw_erp_price": raw_erp_price,
+                    "conversion_rate": ps["conversion_rate"],
+                    "reason": anomaly_reason,
+                }
+            stock_items.append(stock_entry)
 
         try:
             res = await adapter.sync_inventory(

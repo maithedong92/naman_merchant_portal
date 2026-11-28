@@ -23,9 +23,13 @@ from app.services.channel_service import channel_service
 from app.services.error_service import error_service
 from app.services.order_service import OrderService
 from app.services.poppies_channel_push import (
+    MIN_SAFE_CHANNEL_PRICE_VND,
     apply_channel_governance_to_stock_items,
     compute_channel_sale_price,
+    compute_channel_sellable_stock,
+    is_anomalous_channel_price,
     load_channel_governance_for_products,
+    log_price_anomalies_blocked,
     resolve_channel_product_names,
 )
 from app.modules.shopeefood.service import shopeefood_client
@@ -140,13 +144,14 @@ class ShopeeFoodChannelAdapter(BaseChannelAdapter):
             key=lambda r: (
                 0 if (is_ch_active and (map_by_pid.get(str(r[0].id)).is_enabled if map_by_pid.get(str(r[0].id)) is not None else True)) else 1,
                 0 if (r[0].image_url or "").strip() else 1,
-                0 if (r[1] and not r[1].is_out_of_stock and float(r[1].available_stock or 0) >= 1) else 1,
+                0 if (r[1] and not r[1].is_out_of_stock and compute_channel_sellable_stock(r[1].available_stock, getattr(r[0], "conversion_rate", 1.0)) >= 1) else 1,
                 str(r[0].sku),
             ),
         )
 
         # Group items into categories
         category_map: Dict[str, Dict[str, Any]] = {}
+        blocked_anomalies: List[Dict[str, Any]] = []
         total_added = 0
         for product, inv in sorted_rows:
             if total_added >= MAX_SHOPEEFOOD_MENU_ITEMS:
@@ -163,10 +168,26 @@ class ShopeeFoodChannelAdapter(BaseChannelAdapter):
                 )
                 else float(product.base_price or 0)
             )
-            item_price = compute_channel_sale_price(
-                erp_price, getattr(product, "conversion_rate", 1.0)
-            )
+            conv_rate = getattr(product, "conversion_rate", 1.0)
+            item_price = compute_channel_sale_price(erp_price, conv_rate)
             if item_price <= 0:
+                continue
+
+            is_enabled_on_channel = bool(
+                is_ch_active and (ch_map.is_enabled if ch_map is not None else True)
+            )
+            anomalous, anomaly_reason = is_anomalous_channel_price(
+                item_price, erp_price, conv_rate
+            )
+            if anomalous:
+                if is_enabled_on_channel:
+                    blocked_anomalies.append({
+                        "sku": str(product.sku),
+                        "blocked_price": item_price,
+                        "raw_erp_price": erp_price,
+                        "conversion_rate": float(conv_rate or 1.0),
+                        "reason": anomaly_reason,
+                    })
                 continue
 
             cate_name = product.category.name if product.category else "Bách Hóa Tổng Hợp"
@@ -182,8 +203,10 @@ class ShopeeFoodChannelAdapter(BaseChannelAdapter):
                     "items": [],
                 }
 
-            is_enabled_on_channel = bool(
-                is_ch_active and (ch_map.is_enabled if ch_map is not None else True)
+            sellable_qty = (
+                compute_channel_sellable_stock(inv.available_stock, conv_rate)
+                if (inv and inv.available_stock is not None)
+                else 0
             )
             is_available = (
                 "AVAILABLE"
@@ -191,7 +214,7 @@ class ShopeeFoodChannelAdapter(BaseChannelAdapter):
                     is_enabled_on_channel
                     and inv
                     and not inv.is_out_of_stock
-                    and inv.available_stock > 0
+                    and sellable_qty > 0
                 )
                 else "UNAVAILABLE"
             )
@@ -231,6 +254,17 @@ class ShopeeFoodChannelAdapter(BaseChannelAdapter):
                 "categories": categories_list,
             }]
         }
+
+        if blocked_anomalies and db is not None:
+            await log_price_anomalies_blocked(
+                db=db,
+                module="SHOPEEFOOD",
+                endpoint="/s2s/menu/sync",
+                http_method="GET",
+                anomalies=blocked_anomalies,
+                store_id=store_id,
+                log_fn=error_service.log_error,
+            )
 
         cache_key = _normalize_menu_cache_key(partner_store_id) or str(partner_store_id)
         _shopeefood_menu_cache[cache_key] = menu_payload
@@ -378,20 +412,44 @@ class ShopeeFoodChannelAdapter(BaseChannelAdapter):
             governed_items = await apply_channel_governance_to_stock_items(
                 db=db, raw_channel_code="SHOPEEFOOD", stock_items=stock_items
             )
+            blocked_anomalies: List[Dict[str, Any]] = []
             dishes = []
             price_dishes = []
             for item in governed_items:
+                anom = item.pop("_price_anomaly", None)
+                if isinstance(anom, dict):
+                    blocked_anomalies.append(anom)
                 partner_dish_id = str(item.get("sku") or item.get("product_id"))
                 is_out = item.get("is_out_of_stock", False)
                 dishes.append({
                     "partner_dish_id": partner_dish_id,
                     "status": 2 if is_out else 1,  # 1: AVAILABLE, 2: OUT_OF_STOCK
                 })
-                if has_price_updates and item.get("price") is not None and float(item["price"]) > 0:
-                    price_dishes.append({
-                        "partner_dish_id": partner_dish_id,
-                        "price": int(round(float(item["price"]))),
-                    })
+                raw_p = item.get("price")
+                if has_price_updates and raw_p is not None and float(raw_p) > 0:
+                    rounded_p = int(round(float(raw_p)))
+                    if rounded_p >= int(MIN_SAFE_CHANNEL_PRICE_VND):
+                        price_dishes.append({
+                            "partner_dish_id": partner_dish_id,
+                            "price": rounded_p,
+                        })
+                    else:
+                        blocked_anomalies.append({
+                            "sku": partner_dish_id,
+                            "blocked_price": rounded_p,
+                            "reason": "below_min_channel_price",
+                        })
+
+            if blocked_anomalies and db is not None:
+                await log_price_anomalies_blocked(
+                    db=db,
+                    module="SHOPEEFOOD",
+                    endpoint="/s2s/dish/bulk_update",
+                    http_method="POST",
+                    anomalies=blocked_anomalies,
+                    store_id=store_id,
+                    log_fn=error_service.log_error,
+                )
 
             response = await shopeefood_client.update_dish_status(
                 partner_restaurant_id=partner_store_id,

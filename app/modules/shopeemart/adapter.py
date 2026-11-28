@@ -22,9 +22,12 @@ from app.services.channel_service import channel_service
 from app.services.error_service import error_service
 from app.services.order_service import OrderService
 from app.services.poppies_channel_push import (
+    MIN_SAFE_CHANNEL_PRICE_VND,
     apply_channel_governance_to_stock_items,
     compute_channel_sale_price,
+    is_anomalous_channel_price,
     load_channel_governance_for_products,
+    log_price_anomalies_blocked,
     resolve_channel_product_names,
 )
 from app.modules.shopeemart.service import shopeemart_client
@@ -459,6 +462,7 @@ class ShopeeMartChannelAdapter(BaseChannelAdapter):
             titles_updated = 0
             price_errors: List[str] = []
             title_errors: List[str] = []
+            blocked_anomalies: List[Dict[str, Any]] = []
 
             mapped_entries: List[Dict[str, Any]] = scan["mapped_items"]
             if push_prices and not is_mart_target and mapped_entries:
@@ -486,9 +490,18 @@ class ShopeeMartChannelAdapter(BaseChannelAdapter):
                         and float(mapping.custom_price) > 0
                     )
                     raw_p = float(mapping.custom_price) if has_custom else float(prod.base_price or 0.0)
-                    target_price = compute_channel_sale_price(raw_p, getattr(prod, "conversion_rate", 1.0))
-
-                    if target_price >= 1000.0:
+                    conv_rate = getattr(prod, "conversion_rate", 1.0)
+                    target_price = compute_channel_sale_price(raw_p, conv_rate)
+                    anomalous, anomaly_reason = is_anomalous_channel_price(target_price, raw_p, conv_rate)
+                    if anomalous:
+                        blocked_anomalies.append({
+                            "sku": str(prod.sku),
+                            "blocked_price": target_price,
+                            "raw_erp_price": raw_p,
+                            "conversion_rate": float(conv_rate or 1.0),
+                            "reason": anomaly_reason,
+                        })
+                    elif target_price >= MIN_SAFE_CHANNEL_PRICE_VND:
                         try:
                             if entry["has_model"] and entry["models"]:
                                 diff_price_list = self._build_target_price_list(
@@ -539,6 +552,17 @@ class ShopeeMartChannelAdapter(BaseChannelAdapter):
                                 titles_updated += 1
                             except Exception as t_ex:
                                 title_errors.append(f"{prod.sku}: {t_ex}")
+
+            if blocked_anomalies and db is not None:
+                await log_price_anomalies_blocked(
+                    db=db,
+                    module="SHOPEEMART",
+                    endpoint="/api/v2/product/update_price",
+                    http_method="POST",
+                    anomalies=blocked_anomalies,
+                    store_id=store_id,
+                    log_fn=error_service.log_error,
+                )
 
             msg = (
                 f"Đã đồng bộ danh mục ShopeeMart (Shop #{effective_shop_id}): "
@@ -606,12 +630,27 @@ class ShopeeMartChannelAdapter(BaseChannelAdapter):
         if not await channel_service.is_feature_enabled(self.channel_code, "menu_sync_enabled", db):
             return {"skipped": True, "reason": "menu_sync_disabled"}
 
-        if not getattr(product, "is_active", False) or float(effective_price or 0.0) < 1000.0:
+        if not getattr(product, "is_active", False) or float(effective_price or 0.0) < MIN_SAFE_CHANNEL_PRICE_VND:
             return {"skipped": True, "reason": "inactive_or_invalid_price"}
 
         mart_shop_id = shopeemart_client.get_mart_shop_id()
         if not mart_shop_id:
             return {"skipped": True, "reason": "missing_mart_shop_id"}
+
+        if isinstance(db, AsyncSession) and getattr(product, "id", None):
+            try:
+                lock_stmt = (
+                    select(Product)
+                    .where(Product.id == product.id)
+                    .execution_options(populate_existing=True)
+                    .with_for_update()
+                )
+                locked_res = await db.execute(lock_stmt)
+                locked_prod = locked_res.scalar_one_or_none()
+                if locked_prod is not None:
+                    product = locked_prod
+            except Exception as lock_ex:
+                logger.debug(f"Skip Product FOR UPDATE lock in ensure_sku_listed_on_shopee: {lock_ex}")
 
         meta = dict(getattr(product, "metadata_json", None) or {})
         by_shop = dict(meta.get("shopee_items_by_shop") or {})
@@ -847,8 +886,12 @@ class ShopeeMartChannelAdapter(BaseChannelAdapter):
                     product_ids=[str(p.id) for p in prod_by_sku.values()],
                 )
 
+            blocked_anomalies: List[Dict[str, Any]] = []
             stock_list = []
             for item in governed_items:
+                anom = item.pop("_price_anomaly", None)
+                if isinstance(anom, dict):
+                    blocked_anomalies.append(anom)
                 sku_str = str(item.get("sku", ""))
                 is_oos = bool(item.get("is_out_of_stock", False))
                 qty = 0 if is_oos else max(0, int(float(item.get("available_stock", 0))))
@@ -874,6 +917,16 @@ class ShopeeMartChannelAdapter(BaseChannelAdapter):
                     shop_id=effective_shop_id,
                     stock_list=stock_list,
                 )
+                if blocked_anomalies and db is not None:
+                    await log_price_anomalies_blocked(
+                        db=db,
+                        module="SHOPEEMART",
+                        endpoint="/api/v2/product/update_price",
+                        http_method="POST",
+                        anomalies=blocked_anomalies,
+                        store_id=store_id,
+                        log_fn=error_service.log_error,
+                    )
                 return SyncResult(
                     channel_code=self.channel_code,
                     store_id=store_id,
@@ -974,7 +1027,15 @@ class ShopeeMartChannelAdapter(BaseChannelAdapter):
                     and (prod_obj.is_active if prod_obj else True)
                     and (mapping_obj.is_enabled if mapping_obj is not None else True)
                 )
-                if not is_sku_enabled or raw_price is None or float(raw_price) < 1000.0:
+                if not is_sku_enabled or raw_price is None:
+                    continue
+                if float(raw_price) < MIN_SAFE_CHANNEL_PRICE_VND:
+                    if float(raw_price) > 0:
+                        blocked_anomalies.append({
+                            "sku": entry_sku,
+                            "blocked_price": float(raw_price),
+                            "reason": "below_min_channel_price",
+                        })
                     continue
 
                 target_p = float(round(float(raw_price)))
@@ -1027,6 +1088,17 @@ class ShopeeMartChannelAdapter(BaseChannelAdapter):
                     await db.commit()
                 except Exception as commit_ex:
                     logger.warning(f"Failed to commit Shopee item/model metadata updates: {commit_ex}")
+
+            if blocked_anomalies and db is not None:
+                await log_price_anomalies_blocked(
+                    db=db,
+                    module="SHOPEEMART",
+                    endpoint="/api/v2/product/update_price",
+                    http_method="POST",
+                    anomalies=blocked_anomalies,
+                    store_id=store_id,
+                    log_fn=error_service.log_error,
+                )
 
             if item_errors:
                 summary_err = item_errors[0]

@@ -71,6 +71,11 @@ def test_orders_html_sound_controls_and_no_external_audio_cdn():
         "checkUrgentPlatformOrders must monitor both PENDING and ACCEPTED quick-commerce orders"
     )
     assert "initOrderSoundControls();" in html, "DOMContentLoaded must initialize sound controls"
+    assert 'onchange="testOrderChime()"' in html, "Volume slider must preview sound on release"
+    assert "knownPendingIds" not in html, "Unused knownPendingIds variable should be removed"
+    assert html.count("checkUrgentPlatformOrders();") >= 2, (
+        "Both Haravan tab and filtered/paginated Platform feed must invoke checkUrgentPlatformOrders()"
+    )
 
     external_audio = re.findall(r"https?://[^\s'\"<>]+\.(?:mp3|wav|ogg|m4a)", html, re.IGNORECASE)
     assert not external_audio, f"Unexpected external audio URLs in orders.html: {external_audio}"
@@ -291,7 +296,6 @@ def test_check_new_pending_orders_alerts_on_pending_and_recent_accepted():
     )
 
     node_script = f"""
-let knownPendingIds = new Set();
 let knownPlatformAlertIds = new Set();
 let _platformInitialLoadDone = false;
 const playedCalls = [];
@@ -357,3 +361,308 @@ console.log(JSON.stringify({{
     assert "vừa nhận" in res["grabToast"]["msg"]
     assert "SF-NEW-2" in res["sfToast"]["msg"]
     assert "cần duyệt" in res["sfToast"]["msg"]
+
+
+def test_order_sound_engine_unlock_replay_timer_and_popover_in_node():
+    """Verify suspended unlock replay, 30s reminder interval lifecycle, popover bounds & Escape close."""
+    html = ORDERS_HTML_PATH.read_text(encoding="utf-8")
+    state_block = _extract_js_range(
+        html,
+        "    const ORDER_SOUND_STORAGE_KEYS = {",
+        "    let _isLoadingFeed = false;",
+    )
+    engine_block = _extract_js_range(
+        html,
+        "    // Multi-harmonic Web Audio Order Chime Engine",
+        "    // Format currency VND",
+    )
+
+    node_script = f"""
+const storageMap = new Map();
+const mockStorage = {{
+    getItem: (k) => (storageMap.has(k) ? storageMap.get(k) : null),
+    setItem: (k, v) => storageMap.set(k, String(v))
+}};
+const makeParam = (initial = 0) => ({{
+    value: initial,
+    setValueAtTime() {{}},
+    linearRampToValueAtTime() {{}},
+    exponentialRampToValueAtTime() {{}}
+}});
+
+let allowAudioUnlock = false;
+let totalOscillators = 0;
+class MockAudioContext {{
+    constructor() {{
+        this.state = 'suspended';
+        this.currentTime = 5.0;
+        this.destination = {{}};
+        this.listeners = {{}};
+    }}
+    addEventListener(ev, fn) {{
+        this.listeners[ev] = this.listeners[ev] || [];
+        this.listeners[ev].push(fn);
+    }}
+    async resume() {{
+        if (!allowAudioUnlock) {{
+            throw new Error('NotAllowedError');
+        }}
+        this.state = 'running';
+        (this.listeners.statechange || []).forEach(fn => fn());
+    }}
+    createDynamicsCompressor() {{
+        return {{
+            threshold: makeParam(), knee: makeParam(), ratio: makeParam(),
+            attack: makeParam(), release: makeParam(), connect() {{}}
+        }};
+    }}
+    createGain() {{ return {{ gain: makeParam(), connect() {{}} }}; }}
+    createOscillator() {{
+        totalOscillators += 1;
+        return {{ type: 'sine', frequency: makeParam(), connect() {{}}, start() {{}}, stop() {{}} }};
+    }}
+}}
+
+const toasts = [];
+const docListeners = {{}};
+const intervals = new Map();
+let nextIntervalId = 1;
+const mockElements = new Map();
+const classListStub = () => ({{
+    _set: new Set(['hidden']),
+    add(c) {{ this._set.add(c); }},
+    remove(c) {{ this._set.delete(c); }},
+    toggle(c, force) {{
+        if (force === true) this._set.add(c);
+        else if (force === false) this._set.delete(c);
+        else if (this._set.has(c)) this._set.delete(c);
+        else this._set.add(c);
+    }},
+    contains(c) {{ return this._set.has(c); }}
+}});
+const getMockEl = (id) => {{
+    if (!mockElements.has(id)) {{
+        mockElements.set(id, {{
+            id,
+            textContent: '',
+            value: '',
+            checked: false,
+            title: '',
+            style: {{}},
+            attrs: {{}},
+            classList: classListStub(),
+            setAttribute(k, v) {{ this.attrs[k] = String(v); }},
+            getAttribute(k) {{ return this.attrs[k] || null; }},
+            getBoundingClientRect: () => ({{ left: id === 'sound-settings-popover' ? -24 : 100 }}),
+            contains: (target) => target === 'INSIDE_SOUND_GROUP'
+        }});
+    }}
+    return mockElements.get(id);
+}};
+
+global.setInterval = (fn, ms) => {{
+    const id = nextIntervalId++;
+    intervals.set(id, {{ fn, ms }});
+    return id;
+}};
+global.clearInterval = (id) => {{ intervals.delete(id); }};
+global.window = {{ localStorage: mockStorage, AudioContext: MockAudioContext }};
+global.document = {{
+    getElementById: getMockEl,
+    querySelectorAll: () => [],
+    addEventListener(ev, fn) {{
+        docListeners[ev] = docListeners[ev] || [];
+        docListeners[ev].push(fn);
+    }},
+    removeEventListener(ev, fn) {{
+        if (docListeners[ev]) {{
+            docListeners[ev] = docListeners[ev].filter(f => f !== fn);
+        }}
+    }}
+}};
+function showToast(msg, level) {{ toasts.push({{ msg, level }}); }}
+
+{state_block}
+{engine_block}
+
+(async () => {{
+    initOrderSoundControls();
+
+    // 1. Blocked AudioContext during incoming order marks unlock replay pending
+    const playedWhileLocked = await playOrderChime({{ reason: 'new_order' }});
+    const pendingFlagWhenLocked = _pendingAudioUnlockReplay;
+
+    // 2. First user gesture unlocks AudioContext and auto-replays missed chime once
+    allowAudioUnlock = true;
+    const pointerHandlers = [...(docListeners.pointerdown || [])];
+    for (const h of pointerHandlers) {{ await h(); }}
+    const oscAfterUnlockReplay = totalOscillators;
+    const pendingFlagAfterReplay = _pendingAudioUnlockReplay;
+
+    // 3. Reminder timer starts at 30s, plays on tick, clears when pending reaches 0
+    syncPendingReminderTimer(3);
+    const activeTimerCount = intervals.size;
+    const activeTimerMs = Array.from(intervals.values())[0].ms;
+    lastChimeAtMs = 0;
+    await Array.from(intervals.values())[0].fn();
+    const oscAfterReminderTick = totalOscillators;
+    syncPendingReminderTimer(0);
+    const timersAfterCleared = intervals.size;
+
+    // 4. Popover opens with left-edge overflow correction, closes on Escape & outside click
+    toggleSoundSettingsPopover({{ stopPropagation() {{}} }});
+    const pop = getMockEl('sound-settings-popover');
+    const popOpenHidden = pop.classList.contains('hidden');
+    const popExpandedOpen = getMockEl('btn-sound-settings').getAttribute('aria-expanded');
+    const popLeftAdjusted = pop.style.left;
+    const popRightAdjusted = pop.style.right;
+
+    for (const h of (docListeners.keydown || [])) {{ h({{ key: 'Escape' }}); }}
+    const popAfterEscape = pop.classList.contains('hidden');
+
+    toggleSoundSettingsPopover({{ stopPropagation() {{}} }});
+    for (const h of (docListeners.click || [])) {{ h({{ target: 'OUTSIDE' }}); }}
+    const popAfterOutsideClick = pop.classList.contains('hidden');
+
+    // 5. Selecting preset while muted re-enables sound + emits informative toast
+    audioChimeEnabled = false;
+    selectOrderSoundPreset('urgent_ring');
+    const reenabled = audioChimeEnabled;
+    const unmuteToast = toasts[toasts.length - 1] ? toasts[toasts.length - 1].msg : '';
+
+    console.log(JSON.stringify({{
+        playedWhileLocked,
+        pendingFlagWhenLocked,
+        oscAfterUnlockReplay,
+        pendingFlagAfterReplay,
+        activeTimerCount,
+        activeTimerMs,
+        oscAfterReminderTick,
+        timersAfterCleared,
+        popOpenHidden,
+        popExpandedOpen,
+        popLeftAdjusted,
+        popRightAdjusted,
+        popAfterEscape,
+        popAfterOutsideClick,
+        reenabled,
+        unmuteToast
+    }}));
+}})().catch((err) => {{
+    console.error(err);
+    process.exit(1);
+}});
+"""
+    res = _run_node(node_script)
+    assert res["playedWhileLocked"] is False
+    assert res["pendingFlagWhenLocked"] is True
+    assert res["oscAfterUnlockReplay"] >= 9
+    assert res["pendingFlagAfterReplay"] is False
+    assert res["activeTimerCount"] == 1
+    assert res["activeTimerMs"] == 30000
+    assert res["oscAfterReminderTick"] > res["oscAfterUnlockReplay"]
+    assert res["timersAfterCleared"] == 0
+    assert res["popOpenHidden"] is False
+    assert res["popExpandedOpen"] == "true"
+    assert res["popLeftAdjusted"] == "0"
+    assert res["popRightAdjusted"] == "auto"
+    assert res["popAfterEscape"] is True
+    assert res["popAfterOutsideClick"] is True
+    assert res["reenabled"] is True
+    assert "Đã bật lại chuông" in res["unmuteToast"]
+
+
+def test_check_urgent_platform_orders_fetches_pending_and_accepted_in_node():
+    """Verify checkUrgentPlatformOrders polls PENDING+ACCEPTED, updates badge/timer, and survives partial failures."""
+    html = ORDERS_HTML_PATH.read_text(encoding="utf-8")
+    urgent_fn = _extract_js_range(
+        html,
+        "    // Always-on background check for urgent PENDING and newly ACCEPTED Quick-Commerce orders",
+        "    // Load Order Feed (Omnichannel: Platform + Haravan)",
+    )
+
+    node_script = f"""
+let currentFilter = {{ store_code: '10004' }};
+let _platformInitialLoadDone = false;
+const badgeEl = {{
+    textContent: '',
+    hidden: true,
+    classList: {{
+        add(c) {{ if (c === 'hidden') badgeEl.hidden = true; }},
+        remove(c) {{ if (c === 'hidden') badgeEl.hidden = false; }}
+    }}
+}};
+global.document = {{
+    getElementById: (id) => (id === 'platform-urgent-badge' ? badgeEl : null)
+}};
+
+const fetchUrls = [];
+let acceptedShouldFail = false;
+const checkedBatches = [];
+const timerCounts = [];
+
+async function authFetch(url) {{
+    fetchUrls.push(url);
+    if (url.includes('status=PENDING')) {{
+        return {{
+            ok: true,
+            async json() {{
+                return {{
+                    success: true,
+                    data: {{
+                        items: [{{ id: 'p-1', status: 'PENDING' }}],
+                        meta: {{ total_items: 4 }}
+                    }}
+                }};
+            }}
+        }};
+    }}
+    if (acceptedShouldFail) {{
+        throw new Error('network glitch on ACCEPTED');
+    }}
+    return {{
+        ok: true,
+        async json() {{
+            return {{
+                success: true,
+                data: {{
+                    items: [{{ id: 'a-1', status: 'ACCEPTED' }}]
+                }}
+            }};
+        }}
+    }};
+}}
+function syncPendingReminderTimer(count) {{ timerCounts.push(count); }}
+function checkNewPendingOrders(items) {{
+    _platformInitialLoadDone = true;
+    checkedBatches.push(items);
+}}
+
+{urgent_fn}
+
+(async () => {{
+    await checkUrgentPlatformOrders();
+    acceptedShouldFail = true;
+    await checkUrgentPlatformOrders();
+    console.log(JSON.stringify({{
+        fetchUrls,
+        badgeText: badgeEl.textContent,
+        badgeHidden: badgeEl.hidden,
+        timerCounts,
+        batchSizes: checkedBatches.map(b => b.map(x => x.id))
+    }}));
+}})().catch((err) => {{
+    console.error(err);
+    process.exit(1);
+}});
+"""
+    res = _run_node(node_script)
+    assert len(res["fetchUrls"]) == 4
+    assert any("status=PENDING" in u and "store_code=10004" in u for u in res["fetchUrls"])
+    assert any("status=ACCEPTED" in u and "store_code=10004" in u for u in res["fetchUrls"])
+    assert str(res["badgeText"]) == "4"
+    assert res["badgeHidden"] is False
+    assert res["timerCounts"] == [4, 4]
+    assert res["batchSizes"][0] == ["p-1", "a-1"]
+    assert res["batchSizes"][1] == ["p-1"]
+

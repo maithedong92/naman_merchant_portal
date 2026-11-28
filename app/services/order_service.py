@@ -1,11 +1,13 @@
 import hashlib
 import logging
+import math
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional, Tuple
 from sqlalchemy import desc, func, or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
+from sqlalchemy.orm.attributes import flag_modified
 
 from app.core.config import get_settings
 from app.core.exceptions import AppException, ConflictError, NotFoundError, ValidationError
@@ -149,6 +151,54 @@ class OrderService:
                 eff_q = float(raw_q) * conv_by_sku.get(reserve_sku, 1.0)
                 qty_map[reserve_sku] = round(qty_map.get(reserve_sku, 0.0) + eff_q, 4)
         return qty_map
+
+    @staticmethod
+    def _extract_snapshotted_reserved_qty_map(order: UnifiedOrder) -> Optional[Dict[str, float]]:
+        """Read snapshotted `{sku: reserved_qty}` from `order.raw_payload['_ump_reserved_qty_map']`."""
+        raw = getattr(order, "raw_payload", None)
+        if not isinstance(raw, dict):
+            return None
+        snap = raw.get("_ump_reserved_qty_map")
+        if not isinstance(snap, dict):
+            return None
+        parsed: Dict[str, float] = {}
+        for k, v in snap.items():
+            sku_k = str(k or "").strip()
+            if not sku_k or isinstance(v, bool):
+                continue
+            try:
+                val = round(float(v), 4)
+            except (TypeError, ValueError):
+                continue
+            if math.isfinite(val) and val > 0.0:
+                parsed[sku_k] = val
+        return parsed or None
+
+    @staticmethod
+    def _store_reserved_qty_snapshot(order: UnifiedOrder, qty_map: Dict[str, float]) -> None:
+        """Persist reserved virtual stock quantities on `order.raw_payload` for exact release later."""
+        clean_map: Dict[str, float] = {}
+        for k, v in (qty_map or {}).items():
+            sku_k = str(k or "").strip()
+            if not sku_k or isinstance(v, bool):
+                continue
+            try:
+                val = round(float(v), 4)
+            except (TypeError, ValueError):
+                continue
+            if math.isfinite(val) and val > 0.0:
+                clean_map[sku_k] = val
+
+        prev_raw = dict(order.raw_payload) if isinstance(getattr(order, "raw_payload", None), dict) else {}
+        if clean_map:
+            prev_raw["_ump_reserved_qty_map"] = clean_map
+        else:
+            prev_raw.pop("_ump_reserved_qty_map", None)
+        order.raw_payload = prev_raw
+        try:
+            flag_modified(order, "raw_payload")
+        except Exception:
+            pass
 
     @staticmethod
     async def create_or_get_inbound_order(
@@ -393,6 +443,7 @@ class OrderService:
 
             # Reserve virtual inventory for active non-cancelled orders (idempotent via stock_reservation_status)
             if order.status != UnifiedOrderStatus.CANCELLED and (order.stock_reservation_status or "NONE") == "NONE":
+                actually_reserved_map: Dict[str, float] = {}
                 if sku_qty_map:
                     sorted_skus = sorted(sku_qty_map.keys())
                     inv_by_sku = await OrderService._lock_inventories_sorted(store_id, sorted_skus, db)
@@ -471,6 +522,7 @@ class OrderService:
                             })
 
                         inv_obj.reserved_stock = round(float(inv_obj.reserved_stock or 0.0) + qty_needed, 4)
+                        actually_reserved_map[sku_val] = round(float(qty_needed), 4)
                         inv_obj.available_stock = InventoryService.compute_available_stock(
                             float(inv_obj.total_stock or 0.0),
                             float(inv_obj.reserved_stock),
@@ -496,6 +548,8 @@ class OrderService:
                             )
                         )
 
+                if actually_reserved_map:
+                    OrderService._store_reserved_qty_snapshot(order, actually_reserved_map)
                 order.stock_reservation_status = "RESERVED"
 
             # 7. Add Initial History Log
@@ -830,7 +884,12 @@ class OrderService:
 
         restocked_items: List[Dict[str, Any]] = []
 
-        sku_qty_map = await OrderService._aggregate_order_qty_map(list(order.items or []), db, default_qty=1)
+        snap_qty_map = OrderService._extract_snapshotted_reserved_qty_map(order)
+        sku_qty_map = (
+            snap_qty_map
+            if snap_qty_map is not None
+            else await OrderService._aggregate_order_qty_map(list(order.items or []), db, default_qty=1)
+        )
         sorted_skus = sorted(sku_qty_map.keys())
 
         # Release virtual reservation on PICKED_UP / DELIVERED (NEVER touch total_stock; Poppies CTTK is sole physical source)
@@ -902,7 +961,7 @@ class OrderService:
                             if was_oos and not inv_obj.is_out_of_stock:
                                 restocked_items.append({
                                     "sku": sku_val,
-                                    "available_stock": int(inv_obj.available_stock),
+                                    "available_stock": max(0.0, float(inv_obj.available_stock or 0.0)),
                                     "is_out_of_stock": False,
                                 })
                 order.stock_reservation_status = "RELEASED"
@@ -1003,11 +1062,19 @@ class OrderService:
             logger.info(f"Bỏ qua đồng bộ sửa món cho đơn đã hủy {order.order_code}.")
             return order
 
-        old_sku_qty = await OrderService._aggregate_order_qty_map(list(order.items or []), db, default_qty=0)
+        snap_old_map = OrderService._extract_snapshotted_reserved_qty_map(order)
+        old_sku_qty = (
+            snap_old_map
+            if snap_old_map is not None
+            else await OrderService._aggregate_order_qty_map(list(order.items or []), db, default_qty=0)
+        )
         new_sku_qty = await OrderService._aggregate_order_qty_map(list(items_data or []), db, default_qty=0)
 
         stock_sync_items: List[Dict[str, Any]] = []
         all_skus = sorted(set(old_sku_qty) | set(new_sku_qty))
+        updated_reserved_map: Optional[Dict[str, float]] = (
+            dict(old_sku_qty) if order.stock_reservation_status == "RESERVED" else None
+        )
 
         if order.stock_reservation_status == "RESERVED" and all_skus:
             delta_skus = [s for s in all_skus if round(new_sku_qty.get(s, 0.0) - old_sku_qty.get(s, 0.0), 4) != 0.0]
@@ -1034,6 +1101,12 @@ class OrderService:
                         float(inv_obj.safety_stock or 0.0),
                     )
                     inv_obj.is_out_of_stock = inv_obj.available_stock <= 0.0
+                    if updated_reserved_map is not None:
+                        target_sku_qty = round(float(new_sku_qty.get(sku_val, 0.0)), 4)
+                        if target_sku_qty > 0.0:
+                            updated_reserved_map[sku_val] = target_sku_qty
+                        else:
+                            updated_reserved_map.pop(sku_val, None)
                     db.add(
                         InventoryStockLog(
                             store_id=order.store_id,
@@ -1050,7 +1123,7 @@ class OrderService:
                         stock_sync_items.append(
                             {
                                 "sku": sku_val,
-                                "available_stock": max(0, int(inv_obj.available_stock)),
+                                "available_stock": max(0.0, float(inv_obj.available_stock or 0.0)),
                                 "is_out_of_stock": inv_obj.is_out_of_stock,
                             }
                         )
@@ -1094,7 +1167,15 @@ class OrderService:
             prev_raw = order.raw_payload if isinstance(order.raw_payload, dict) else {}
             if prev_raw.get("_ump_edited") and not merged_raw.get("_ump_edited"):
                 merged_raw["_ump_edited"] = True
+            if "_ump_reserved_qty_map" in prev_raw and "_ump_reserved_qty_map" not in merged_raw:
+                merged_raw["_ump_reserved_qty_map"] = prev_raw["_ump_reserved_qty_map"]
             order.raw_payload = merged_raw
+            try:
+                flag_modified(order, "raw_payload")
+            except Exception:
+                pass
+        if updated_reserved_map is not None:
+            OrderService._store_reserved_qty_snapshot(order, updated_reserved_map)
 
         db.add(
             OrderStatusHistory(
