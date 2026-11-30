@@ -1148,6 +1148,8 @@ async def sync_shopeefood_item_ids_from_haravan(
     db: AsyncSession,
     *,
     include_order_fallback: bool = True,
+    page_size: int = 50,
+    max_pages: int = 2000,
 ) -> Dict[str, Any]:
     """
     Populate `ChannelProductMapping.channel_item_id` for `SHOPEEFOOD` using Haravan
@@ -1165,41 +1167,43 @@ async def sync_shopeefood_item_ids_from_haravan(
 
     if token and base_url:
         headers = {"Authorization": f"Bearer {token}", "Accept": "application/json"}
-        since_id = 0
+        # Haravan `/products.json` sorts DESC by ID and caps responses at 50/page, so paginate via `page`.
+        page = 1
+        seen_first_ids: set[str] = set()
         async with httpx.AsyncClient(timeout=25.0) as hc:
-            while True:
+            while page <= max_pages:
                 resp = None
-                for attempt in range(3):
+                for attempt in range(4):
                     resp = await hc.get(
                         f"{base_url}/products.json",
                         params={
-                            "limit": 250,
-                            "since_id": since_id,
+                            "limit": page_size,
+                            "page": page,
                             "fields": "id,published_at,variants",
                         },
                         headers=headers,
                     )
-                    if resp.status_code == 429 and attempt < 2:
-                        await asyncio.sleep(float(attempt + 1))
+                    if (resp.status_code == 429 or resp.status_code >= 500) and attempt < 3:
+                        await asyncio.sleep(float(2 ** attempt))
                         continue
                     break
                 if resp is None or resp.status_code != 200:
                     raise RuntimeError(
-                        f"Haravan products fetch failed (since_id={since_id}, status={getattr(resp, 'status_code', None)})"
+                        f"Haravan products fetch failed (page={page}, status={getattr(resp, 'status_code', None)})"
                     )
                 products = (resp.json() or {}).get("products") or []
                 if not products:
                     break
+                first_id = str(products[0].get("id") or "").strip()
+                if first_id and first_id in seen_first_ids:
+                    break
+                if first_id:
+                    seen_first_ids.add(first_id)
                 haravan_products_scanned += len(products)
-                last_seen_id = since_id
                 for prod in products:
                     hv_pid = str(prod.get("id") or "").strip()
                     if not hv_pid:
                         continue
-                    try:
-                        last_seen_id = max(last_seen_id, int(hv_pid))
-                    except (TypeError, ValueError):
-                        pass
                     is_pub = bool(prod.get("published_at"))
                     for var in prod.get("variants") or []:
                         sku = str(var.get("sku") or "").strip()
@@ -1208,10 +1212,10 @@ async def sync_shopeefood_item_ids_from_haravan(
                         prev = sku_to_hv.get(sku)
                         if prev is None or (is_pub and not prev[1]):
                             sku_to_hv[sku] = (hv_pid, is_pub)
-                if len(products) < 250 or last_seen_id <= since_id:
+                if len(products) < page_size:
                     break
-                since_id = last_seen_id
-                await asyncio.sleep(0.1)
+                page += 1
+                await asyncio.sleep(0.05)
 
     if include_order_fallback:
         dialect_name = ""

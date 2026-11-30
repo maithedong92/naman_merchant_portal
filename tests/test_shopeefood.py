@@ -12,7 +12,11 @@ from app.models.channel import Channel
 from app.models.order import UnifiedOrder, UnifiedOrderStatus
 from app.models.product import Category, ChannelProductMapping, Product
 from app.models.store import Store, StoreChannelMapping
-from app.modules.shopeefood.adapter import ShopeeFoodChannelAdapter, _shopeefood_menu_cache
+from app.modules.shopeefood.adapter import (
+    ShopeeFoodChannelAdapter,
+    _shopeefood_menu_cache,
+    sync_shopeefood_item_ids_from_haravan,
+)
 from app.modules.shopeefood.service import ShopeeFoodClient, shopeefood_client
 from app.services.channel_service import channel_service
 from app.services.order_service import OrderService
@@ -613,4 +617,94 @@ async def test_shopeefood_reconciles_amount_change_on_update_type_2():
     assert mock_reconcile.await_args.kwargs["items_data"][0]["unit_price"] == 54900.0
     mock_status.assert_awaited_once()
     assert mock_status.await_args.kwargs["payload"].new_status == UnifiedOrderStatus.DELIVERED
+
+
+@pytest.mark.asyncio
+async def test_sync_shopeefood_item_ids_from_haravan_paginates_pages():
+    """sync_shopeefood_item_ids_from_haravan paginates via limit=50&page=N and prefers published items."""
+    requested_params = []
+    filler_products = [
+        {"id": 1078000010 + i, "published_at": "2024-01-01T00:00:00Z", "variants": [{"sku": f"FILLER-{i}"}]}
+        for i in range(49)
+    ]
+    page1_products = [
+        {"id": 1078000001, "published_at": None, "variants": [{"sku": "290000129000"}]},
+        *filler_products,
+    ]
+    page2_products = [
+        {"id": 1016036118, "published_at": "2023-01-01T00:00:00Z", "variants": [{"sku": "290000129000"}]},
+        {"id": 1040989407, "published_at": "2023-01-01T00:00:00Z", "variants": [{"sku": "290015576000"}]},
+    ]
+
+    class FakeHttpClient:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, exc_type, exc, tb):
+            return False
+
+        async def get(self, url, params=None, headers=None):
+            requested_params.append(dict(params or {}))
+            page = (params or {}).get("page")
+            if page == 1:
+                return SimpleNamespace(status_code=200, json=lambda: {"products": page1_products})
+            if page == 2:
+                return SimpleNamespace(status_code=200, json=lambda: {"products": page2_products})
+            return SimpleNamespace(status_code=200, json=lambda: {"products": []})
+
+    sf_ch = Channel(id="ch-sf", code="SHOPEEFOOD", name="ShopeeFood")
+    existing_map = ChannelProductMapping(
+        id="m-1",
+        product_id="p-barilla",
+        channel_id="ch-sf",
+        channel_item_id="290000129000",
+        is_enabled=True,
+    )
+
+    ch_res = MagicMock()
+    ch_scalars = MagicMock()
+    ch_scalars.all.return_value = [sf_ch]
+    ch_res.scalars.return_value = ch_scalars
+
+    prod_res = MagicMock()
+    prod_res.all.return_value = [("p-barilla", "290000129000"), ("p-egg", "290015576000")]
+
+    cpm_res = MagicMock()
+    cpm_scalars = MagicMock()
+    cpm_scalars.all.return_value = [existing_map]
+    cpm_res.scalars.return_value = cpm_scalars
+
+    mock_db = AsyncMock()
+    mock_db.add = MagicMock()
+    mock_db.execute.side_effect = [ch_res, prod_res, cpm_res]
+
+    with (
+        patch(
+            "app.modules.shopeefood.adapter.get_settings",
+            return_value=SimpleNamespace(
+                HARAVAN_TOKEN="tok",
+                HARAVAN_BASE_URL="https://apis.haravan.com/com",
+            ),
+        ),
+        patch("app.modules.shopeefood.adapter.asyncio.sleep", AsyncMock()),
+        patch("app.modules.shopeefood.adapter.httpx.AsyncClient", FakeHttpClient),
+    ):
+        res = await sync_shopeefood_item_ids_from_haravan(mock_db, include_order_fallback=False)
+
+    assert [p["page"] for p in requested_params] == [1, 2]
+    assert all(p["limit"] == 50 for p in requested_params)
+    assert res["success"] is True
+    assert res["haravan_products_scanned"] == 52
+    assert res["mappings_updated"] == 1
+    assert res["mappings_created"] == 1
+    assert existing_map.channel_item_id == "1016036118"
+    mock_db.add.assert_called_once()
+    added_mapping = mock_db.add.call_args.args[0]
+    assert added_mapping.product_id == "p-egg"
+    assert added_mapping.channel_item_id == "1040989407"
+    mock_db.commit.assert_awaited_once()
+
 
