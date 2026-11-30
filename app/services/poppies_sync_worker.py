@@ -27,6 +27,7 @@ logger = logging.getLogger("naman_portal.poppies.worker")
 
 ADVISORY_LOCK_KEY = 20261107
 FULL_RECONCILE_EVERY_N_CYCLES = 144
+FULL_RECONCILE_MAX_AGE_SECONDS = 86400
 
 
 class PoppiesSyncWorker:
@@ -123,11 +124,45 @@ class PoppiesSyncWorker:
                     return {"success": True, "skipped": True, "reason": "no_active_branches"}
 
                 synced_channels = {}
+                overdue_full_used = False
                 for ch_code in target_channels:
+                    channel_full = False
+                    if (
+                        not is_full_cycle
+                        and not overdue_full_used
+                        and last_ver_by_code.get(ch_code)
+                    ):
+                        ch_obj_cfg = (
+                            (channel_by_code[ch_code].config or {})
+                            if ch_code in channel_by_code
+                            else {}
+                        )
+                        last_full_raw = ch_obj_cfg.get("last_full_snapshot_at")
+                        is_overdue = (
+                            not isinstance(last_full_raw, str)
+                            or not last_full_raw.strip()
+                        )
+                        if not is_overdue:
+                            try:
+                                full_dt = datetime.fromisoformat(
+                                    last_full_raw.replace("Z", "+00:00")
+                                )
+                                if full_dt.tzinfo is None:
+                                    full_dt = full_dt.replace(tzinfo=timezone.utc)
+                                is_overdue = (
+                                    (datetime.now(timezone.utc) - full_dt).total_seconds()
+                                    >= FULL_RECONCILE_MAX_AGE_SECONDS
+                                )
+                            except Exception:
+                                is_overdue = True
+                        if is_overdue:
+                            channel_full = True
+                            overdue_full_used = True
+
                     try:
                         since_ver = (
                             None
-                            if is_full_cycle
+                            if (is_full_cycle or channel_full)
                             else last_ver_by_code.get(ch_code)
                         )
                         ch_meta = get_canonical_channel_meta(ch_code) or {}
@@ -170,6 +205,8 @@ class PoppiesSyncWorker:
                     except Exception as ch_ex:
                         logger.warning(f"Poppies background pricing sync skipped {ch_code}: {ch_ex}")
                         synced_channels[ch_code] = {"error": str(ch_ex)}
+                    if since_ver is None:
+                        gc.collect()
                     await asyncio.sleep(0.15)
 
                 await db.commit()

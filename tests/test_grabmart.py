@@ -500,3 +500,109 @@ async def test_grabmart_resolves_real_merchant_ids_and_strips_barcodes():
         assert mock_batch.call_args.kwargs["merchant_id"] == "5-C4AWPFN3T4AUSA"
         # Cache invalidated upon stock/price update
         assert adapter.get_cached_menu("5-C4AWPFN3T4AUSA") is None
+
+
+@pytest.mark.asyncio
+async def test_order_service_replaces_grabmart_placeholder_names():
+    """GrabMart orders with placeholder names resolve real custom_name_vi / Product.name on create & edit."""
+    from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
+    from app.core.database import Base
+    from app.models.product import ChannelProductMapping
+    from app.services.order_service import OrderService
+
+    engine = create_async_engine("sqlite+aiosqlite:///:memory:")
+    async with engine.begin() as conn:
+        await conn.run_sync(Base.metadata.create_all)
+    SessionLocal = async_sessionmaker(engine, expire_on_commit=False, class_=AsyncSession)
+
+    async with SessionLocal() as db:
+        db.add(Store(id="st-gm-10006", code="10006", name="Nam An 10006", is_active=True))
+        db.add(Channel(id="ch-gm", code="GRAB", name="GrabMart", is_active=True))
+        db.add(
+            StoreChannelMapping(
+                id="scm-gm-1",
+                store_id="st-gm-10006",
+                channel_id="ch-gm",
+                partner_store_id="5-C4AWPFN3TKNKCJ",
+                is_active=True,
+            )
+        )
+        db.add(
+            Product(
+                id="p-bragg",
+                sku="290005423000",
+                name="Giấm táo hữu cơ Bragg 473ml",
+                base_price=244900.0,
+                is_active=True,
+            )
+        )
+        db.add(
+            Product(
+                id="p-chia",
+                sku="290009007000",
+                name="Hạt chia Nam Mỹ Epco Foods 200g",
+                base_price=139900.0,
+                is_active=True,
+            )
+        )
+        db.add(
+            ChannelProductMapping(
+                id="cpm-gm-chia",
+                product_id="p-chia",
+                channel_id="ch-gm",
+                custom_name_vi="Hạt chia Epco (GrabMart)",
+                is_enabled=True,
+            )
+        )
+        await db.commit()
+
+        order, created = await OrderService.create_or_get_inbound_order(
+            channel_code="GRAB",
+            partner_store_id="5-C4AWPFN3TKNKCJ",
+            channel_order_id="001924438656-C8MAGFN2N7TELT",
+            order_data={
+                "display_order_id": "N7TELT",
+                "initial_status": UnifiedOrderStatus.ACCEPTED,
+                "subtotal_amount": 384800.0,
+                "total_amount": 384800.0,
+            },
+            items_data=[
+                {
+                    "sku": "290005423000",
+                    "item_name": "GrabMart Product 290005423000",
+                    "quantity": 1,
+                    "unit_price": 244900.0,
+                    "total_price": 244900.0,
+                },
+                {
+                    "sku": "290009007000",
+                    "item_name": "GrabMart Product 290009007000",
+                    "quantity": 1,
+                    "unit_price": 139900.0,
+                    "total_price": 139900.0,
+                },
+            ],
+            db=db,
+        )
+        assert created is True
+        names_by_sku = {it.sku: it.item_name for it in order.items}
+        assert names_by_sku["290005423000"] == "Giấm táo hữu cơ Bragg 473ml"
+        assert names_by_sku["290009007000"] == "Hạt chia Epco (GrabMart)"
+
+        edited = await OrderService.reconcile_edited_inbound_order(
+            order_id=order.id,
+            order_data={"subtotal_amount": 244900.0, "total_amount": 244900.0},
+            items_data=[
+                {
+                    "sku": "290005423000",
+                    "item_name": "GrabMart Product 290005423000",
+                    "quantity": 1,
+                    "unit_price": 244900.0,
+                    "total_price": 244900.0,
+                }
+            ],
+            db=db,
+        )
+        assert edited.items[0].item_name == "Giấm táo hữu cơ Bragg 473ml"
+
+    await engine.dispose()

@@ -1,21 +1,25 @@
+import asyncio
 from collections import OrderedDict
 import json
 import logging
 import re
 import time
 import traceback
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
+import httpx
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import defer, selectinload
 
+from app.core.config import get_settings
 from app.core.exceptions import ValidationError
 from app.interfaces.channel_adapter import BaseChannelAdapter
 from app.models.channel import Channel
+from app.models.haravan_order import HaravanOrder
 from app.models.inventory import StoreInventory
 from app.models.operational_error import ErrorSeverity
 from app.models.order import UnifiedOrder, UnifiedOrderStatus
-from app.models.product import Category, Product
+from app.models.product import Category, ChannelProductMapping, Product
 from app.models.store import Store, StoreChannelMapping
 from app.schemas.order import OrderStatusUpdateSchema
 from app.schemas.sync import SyncResult
@@ -31,6 +35,10 @@ from app.services.poppies_channel_push import (
     load_channel_governance_for_products,
     log_price_anomalies_blocked,
     resolve_channel_product_names,
+)
+from app.services.poppies_channels import (
+    get_channel_family_codes,
+    resolve_channel_from_db_result,
 )
 from app.modules.shopeefood.service import shopeefood_client
 
@@ -84,6 +92,29 @@ def _extract_s2s_items(dish_groups: Any) -> List[Dict[str, Any]]:
                 "notes": dish.get("note") or dish.get("notes"),
             })
     return items
+
+
+async def _retry_shopeefood_dishes_individually(
+    api_fn: Any,
+    partner_store_id: str,
+    dishes: List[Dict[str, Any]],
+) -> Tuple[bool, int, List[str]]:
+    """Retry each dish individually when a multi-dish batch fails with error_dish_not_found."""
+    succeeded = 0
+    failed_ids: List[str] = []
+    for dish_entry in dishes:
+        try:
+            single_resp = await api_fn(
+                partner_restaurant_id=partner_store_id,
+                dishes=[dish_entry],
+            )
+            if isinstance(single_resp, dict) and single_resp.get("result") == "success":
+                succeeded += 1
+            else:
+                failed_ids.append(str(dish_entry.get("partner_dish_id") or ""))
+        except Exception:
+            failed_ids.append(str(dish_entry.get("partner_dish_id") or ""))
+    return succeeded > 0, succeeded, failed_ids
 
 
 class ShopeeFoodChannelAdapter(BaseChannelAdapter):
@@ -220,8 +251,13 @@ class ShopeeFoodChannelAdapter(BaseChannelAdapter):
             )
 
             eff_name_vi, eff_name_en = resolve_channel_product_names(product, ch_map)
+            mapped_dish_id = (
+                str(ch_map.channel_item_id).strip()
+                if (ch_map is not None and getattr(ch_map, "channel_item_id", None))
+                else ""
+            )
             dish_item: Dict[str, Any] = {
-                "id": str(product.sku),
+                "id": mapped_dish_id or str(product.sku),
                 "name": eff_name_vi,
                 "price": item_price,
                 "description": product.description or "",
@@ -419,7 +455,9 @@ class ShopeeFoodChannelAdapter(BaseChannelAdapter):
                 anom = item.pop("_price_anomaly", None)
                 if isinstance(anom, dict):
                     blocked_anomalies.append(anom)
-                partner_dish_id = str(item.get("sku") or item.get("product_id"))
+                partner_dish_id = str(
+                    item.get("channel_item_id") or item.get("sku") or item.get("product_id")
+                )
                 is_out = item.get("is_out_of_stock", False)
                 dishes.append({
                     "partner_dish_id": partner_dish_id,
@@ -456,11 +494,28 @@ class ShopeeFoodChannelAdapter(BaseChannelAdapter):
                 dishes=dishes,
             )
             status_ok = isinstance(response, dict) and response.get("result") == "success"
+            partial_status_sync: Optional[Dict[str, Any]] = None
+            if (
+                not status_ok
+                and isinstance(response, dict)
+                and response.get("result") == "error_dish_not_found"
+                and 1 < len(dishes) <= 25
+            ):
+                status_ok, status_ok_cnt, status_failed_ids = await _retry_shopeefood_dishes_individually(
+                    shopeefood_client.update_dish_status,
+                    partner_store_id,
+                    dishes,
+                )
+                partial_status_sync = {
+                    "succeeded": status_ok_cnt,
+                    "failed_ids": status_failed_ids,
+                }
 
             price_resp: Optional[Dict[str, Any]] = None
             menu_notify_resp: Optional[Dict[str, Any]] = None
             price_ok = False
             menu_ok = False
+            partial_price_sync: Optional[Dict[str, Any]] = None
             if has_price_updates:
                 self.invalidate_cached_menu(partner_store_id)
                 if price_dishes:
@@ -469,6 +524,21 @@ class ShopeeFoodChannelAdapter(BaseChannelAdapter):
                         dishes=price_dishes,
                     )
                     price_ok = isinstance(price_resp, dict) and price_resp.get("result") == "success"
+                    if (
+                        not price_ok
+                        and isinstance(price_resp, dict)
+                        and price_resp.get("result") == "error_dish_not_found"
+                        and 1 < len(price_dishes) <= 25
+                    ):
+                        price_ok, price_ok_cnt, price_failed_ids = await _retry_shopeefood_dishes_individually(
+                            shopeefood_client.bulk_update_dishes,
+                            partner_store_id,
+                            price_dishes,
+                        )
+                        partial_price_sync = {
+                            "succeeded": price_ok_cnt,
+                            "failed_ids": price_failed_ids,
+                        }
                     if not price_ok:
                         menu_enabled = await channel_service.is_feature_enabled(
                             self.channel_code, "menu_sync_enabled", db
@@ -487,8 +557,12 @@ class ShopeeFoodChannelAdapter(BaseChannelAdapter):
                             )
 
             details: Dict[str, Any] = {"api_response": response}
+            if partial_status_sync is not None:
+                details["partial_status_sync"] = partial_status_sync
             if price_resp is not None:
                 details["price_update_response"] = price_resp
+            if partial_price_sync is not None:
+                details["partial_price_sync"] = partial_price_sync
             if menu_notify_resp is not None:
                 details["menu_sync_fallback_response"] = menu_notify_resp
 
@@ -569,7 +643,7 @@ class ShopeeFoodChannelAdapter(BaseChannelAdapter):
                 6: UnifiedOrderStatus.PENDING,    # OrderMerchantStatus.M_RECEIVED
                 7: UnifiedOrderStatus.CANCELLED,  # OrderMerchantStatus.M_OUT_OF_SERVICE
                 8: UnifiedOrderStatus.CANCELLED,  # OrderMerchantStatus.CANCELLED
-                9: UnifiedOrderStatus.CANCELLED,  # OrderMerchantStatus.M_TIMEOUT
+                9: UnifiedOrderStatus.PENDING,    # OrderMerchantStatus.M_TIMEOUT (S2S confirm timeout -> falls back to Merchant App)
             }
             return numeric_map.get(code)
 
@@ -800,10 +874,18 @@ class ShopeeFoodChannelAdapter(BaseChannelAdapter):
             db=db,
         )
 
-        # If order already existed (e.g. /webhooks/update_order), reconcile item edits (update_type=1), driver info, and status
+        # If order already existed (e.g. /webhooks/update_order), reconcile item/price edits (update_type=1 or S2S delta), driver info, and status
         if not created:
             is_order_item_update = str(payload.get("update_type") or "").strip() == "1"
-            if is_order_item_update and order.status != UnifiedOrderStatus.CANCELLED:
+            has_verified_amount_change = bool(
+                verified_order_details is not None
+                and items_data
+                and (
+                    abs(float(order.subtotal_amount or 0.0) - float(order_data.get("subtotal_amount") or 0.0)) >= 1.0
+                    or abs(float(order.total_amount or 0.0) - float(order_data.get("total_amount") or 0.0)) >= 1.0
+                )
+            )
+            if (is_order_item_update or has_verified_amount_change) and order.status != UnifiedOrderStatus.CANCELLED:
                 reconciled_snapshot = None
                 if verified_order_details is not None and items_data:
                     reconciled_snapshot = (order_data, items_data)
@@ -821,13 +903,18 @@ class ShopeeFoodChannelAdapter(BaseChannelAdapter):
                         logger.warning(f"Could not pull ShopeeFood get_order_details on update_type=1 for {channel_order_id}: {det_ex}")
 
                 if reconciled_snapshot and reconciled_snapshot[1]:
+                    reconcile_note = (
+                        "Đồng bộ chỉnh sửa món/tổng tiền từ ShopeeFood (update_type=1)"
+                        if is_order_item_update
+                        else "Đồng bộ cập nhật món/giá từ ShopeeFood S2S"
+                    )
                     order = await OrderService.reconcile_edited_inbound_order(
                         order_id=order.id,
                         order_data=reconciled_snapshot[0],
                         items_data=reconciled_snapshot[1],
                         db=db,
                         changed_by="SHOPEEFOOD_WEBHOOK",
-                        note="Đồng bộ chỉnh sửa món/tổng tiền từ ShopeeFood (update_type=1)",
+                        note=reconcile_note,
                     )
 
             driver_updated = False
@@ -1055,3 +1142,159 @@ class ShopeeFoodChannelAdapter(BaseChannelAdapter):
                 except Exception as log_ex:
                     logger.error(f"Failed to record operational error: {log_ex}")
             return False
+
+
+async def sync_shopeefood_item_ids_from_haravan(
+    db: AsyncSession,
+    *,
+    include_order_fallback: bool = True,
+) -> Dict[str, Any]:
+    """
+    Populate `ChannelProductMapping.channel_item_id` for `SHOPEEFOOD` using Haravan
+    `product.id` values (matching ShopeeFood's legacy 10-digit `partner_dish_id`).
+    """
+    settings = get_settings()
+    token = (getattr(settings, "HARAVAN_TOKEN", "") or "").strip()
+    base_url = (
+        getattr(settings, "HARAVAN_BASE_URL", "https://apis.haravan.com/com") or ""
+    ).strip().rstrip("/")
+
+    # Track `(haravan_product_id, is_published)` so published items win over duplicates
+    sku_to_hv: Dict[str, Tuple[str, bool]] = {}
+    haravan_products_scanned = 0
+
+    if token and base_url:
+        headers = {"Authorization": f"Bearer {token}", "Accept": "application/json"}
+        since_id = 0
+        async with httpx.AsyncClient(timeout=25.0) as hc:
+            while True:
+                resp = None
+                for attempt in range(3):
+                    resp = await hc.get(
+                        f"{base_url}/products.json",
+                        params={
+                            "limit": 250,
+                            "since_id": since_id,
+                            "fields": "id,published_at,variants",
+                        },
+                        headers=headers,
+                    )
+                    if resp.status_code == 429 and attempt < 2:
+                        await asyncio.sleep(float(attempt + 1))
+                        continue
+                    break
+                if resp is None or resp.status_code != 200:
+                    raise RuntimeError(
+                        f"Haravan products fetch failed (since_id={since_id}, status={getattr(resp, 'status_code', None)})"
+                    )
+                products = (resp.json() or {}).get("products") or []
+                if not products:
+                    break
+                haravan_products_scanned += len(products)
+                last_seen_id = since_id
+                for prod in products:
+                    hv_pid = str(prod.get("id") or "").strip()
+                    if not hv_pid:
+                        continue
+                    try:
+                        last_seen_id = max(last_seen_id, int(hv_pid))
+                    except (TypeError, ValueError):
+                        pass
+                    is_pub = bool(prod.get("published_at"))
+                    for var in prod.get("variants") or []:
+                        sku = str(var.get("sku") or "").strip()
+                        if not sku:
+                            continue
+                        prev = sku_to_hv.get(sku)
+                        if prev is None or (is_pub and not prev[1]):
+                            sku_to_hv[sku] = (hv_pid, is_pub)
+                if len(products) < 250 or last_seen_id <= since_id:
+                    break
+                since_id = last_seen_id
+                await asyncio.sleep(0.1)
+
+    if include_order_fallback:
+        payloads = (await db.execute(select(HaravanOrder.payload))).scalars().all()
+        for pl in payloads:
+            if not isinstance(pl, dict):
+                continue
+            for li in pl.get("line_items") or []:
+                if not isinstance(li, dict):
+                    continue
+                sku = str(li.get("sku") or "").strip()
+                hv_pid = str(li.get("product_id") or "").strip()
+                if sku and hv_pid and sku not in sku_to_hv:
+                    sku_to_hv[sku] = (hv_pid, False)
+
+    ch_res = await db.execute(
+        select(Channel).where(Channel.code.in_(get_channel_family_codes("SHOPEEFOOD")))
+    )
+    sf_ch = await resolve_channel_from_db_result(ch_res, "SHOPEEFOOD")
+    if sf_ch is None:
+        return {
+            "success": False,
+            "error": "SHOPEEFOOD channel not found",
+            "haravan_products_scanned": haravan_products_scanned,
+            "sku_pairs_found": len(sku_to_hv),
+            "matched_products": 0,
+            "mappings_updated": 0,
+            "mappings_created": 0,
+        }
+
+    skus_all = list(sku_to_hv.keys())
+    pid_by_sku: Dict[str, str] = {}
+    for idx in range(0, len(skus_all), 5000):
+        chunk = skus_all[idx : idx + 5000]
+        rows = (
+            await db.execute(
+                select(Product.id, Product.sku).where(Product.sku.in_(chunk))
+            )
+        ).all()
+        for p_id, p_sku in rows:
+            if p_sku:
+                pid_by_sku[str(p_sku)] = str(p_id)
+
+    matched_pids = list(pid_by_sku.values())
+    existing_by_pid: Dict[str, ChannelProductMapping] = {}
+    for idx in range(0, len(matched_pids), 5000):
+        chunk_pids = matched_pids[idx : idx + 5000]
+        m_rows = (
+            await db.execute(
+                select(ChannelProductMapping).where(
+                    ChannelProductMapping.channel_id == sf_ch.id,
+                    ChannelProductMapping.product_id.in_(chunk_pids),
+                )
+            )
+        ).scalars().all()
+        for m in m_rows:
+            existing_by_pid[str(m.product_id)] = m
+
+    mappings_updated = 0
+    mappings_created = 0
+    for sku, prod_id in pid_by_sku.items():
+        hv_pid = sku_to_hv[sku][0]
+        existing = existing_by_pid.get(prod_id)
+        if existing is not None:
+            if str(existing.channel_item_id or "").strip() != hv_pid:
+                existing.channel_item_id = hv_pid
+                mappings_updated += 1
+        else:
+            db.add(
+                ChannelProductMapping(
+                    product_id=prod_id,
+                    channel_id=sf_ch.id,
+                    channel_item_id=hv_pid,
+                    is_enabled=True,
+                )
+            )
+            mappings_created += 1
+
+    await db.commit()
+    return {
+        "success": True,
+        "haravan_products_scanned": haravan_products_scanned,
+        "sku_pairs_found": len(sku_to_hv),
+        "matched_products": len(pid_by_sku),
+        "mappings_updated": mappings_updated,
+        "mappings_created": mappings_created,
+    }

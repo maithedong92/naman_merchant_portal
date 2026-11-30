@@ -1314,3 +1314,121 @@ async def test_sync_worker_only_prefers_price_book_for_non_partner_channels():
     assert calls_by_channel["TIKTOK"]["prefer_price_book"] is False
 
 
+@pytest.mark.asyncio
+async def test_full_snapshot_sets_last_full_snapshot_at_and_worker_recovers_overdue_channel():
+    """
+    1. `sync_channel_pricing_snapshot(..., is_delta=False)` records `last_full_snapshot_at` in `channel.config`.
+    2. `PoppiesSyncWorker.sync_once(force_full=False)` forces at most 1 overdue channel (>24h / missing
+       `last_full_snapshot_at`) to run a full snapshot per cycle while keeping remaining channels in delta mode.
+    """
+    from datetime import datetime, timezone
+    from app.services.poppies_sync_worker import PoppiesSyncWorker
+
+    # 1. Verify `last_full_snapshot_at` stamped on full snapshot and preserved across empty delta
+    sf_ch = Channel(
+        id="ch-sf-full",
+        code="SHOPEEFOOD",
+        name="ShopeeFood",
+        is_active=True,
+        config={"has_partner_pricing": True, "last_snapshot_version": "v200"},
+    )
+    prod = Product(id="p-bar", sku="290000129000", name="Barilla 500g", base_price=79900.0, is_active=True)
+    db_full = _make_mock_db()
+    db_full.execute.side_effect = [
+        _scalar_result(sf_ch),
+        _scalars_result([prod]),
+        _scalars_result([]),
+    ]
+    full_snap = {
+        "success": True,
+        "version": "v201",
+        "is_active": True,
+        "has_partner_pricing": True,
+        "is_delta": False,
+        "prices": {"290000129000": 79900.0},
+        "exclusions": [],
+    }
+    with patch.object(poppies_service.client, "get_pricing_snapshot", new_callable=AsyncMock, return_value=full_snap):
+        await poppies_service.sync_channel_pricing_snapshot(
+            db=db_full, branch_code="10006", channel_code="SHOPEEFOOD", since_version=None, auto_propagate=False
+        )
+    full_ts = sf_ch.config.get("last_full_snapshot_at")
+    assert isinstance(full_ts, str) and len(full_ts) > 0
+
+    db_delta = _make_mock_db()
+    db_delta.execute.side_effect = [_scalar_result(sf_ch)]
+    delta_snap = {
+        "success": True,
+        "version": "v202",
+        "is_active": True,
+        "has_partner_pricing": True,
+        "is_delta": True,
+        "prices": {},
+        "exclusions": [],
+    }
+    with patch.object(poppies_service.client, "get_pricing_snapshot", new_callable=AsyncMock, return_value=delta_snap):
+        await poppies_service.sync_channel_pricing_snapshot(
+            db=db_delta, branch_code="10006", channel_code="SHOPEEFOOD", since_version="v201", auto_propagate=False
+        )
+    assert sf_ch.config.get("last_full_snapshot_at") == full_ts
+
+    # 2. Verify worker promotes only 1 overdue channel per cycle to full snapshot
+    worker = PoppiesSyncWorker()
+    worker._channels_reconciled = True
+    worker._cycle_count = 0
+
+    recent_iso = datetime.now(timezone.utc).isoformat()
+    mock_db = _make_mock_db()
+    lock_res = MagicMock()
+    lock_res.scalar.return_value = True
+    ch_rows = [
+        Channel(
+            id="ch-1",
+            code="STORE",
+            name="POS",
+            is_active=True,
+            config={"has_partner_pricing": False, "last_snapshot_version": "v100", "last_full_snapshot_at": recent_iso},
+        ),
+        Channel(
+            id="ch-2",
+            code="GRAB",
+            name="GrabMart",
+            is_active=True,
+            config={"has_partner_pricing": True, "last_snapshot_version": "v100"},
+        ),
+        Channel(
+            id="ch-3",
+            code="SHOPEEFOOD",
+            name="ShopeeFood",
+            is_active=True,
+            config={"has_partner_pricing": True, "last_snapshot_version": "v100", "last_full_snapshot_at": "2026-11-01T00:00:00+00:00"},
+        ),
+    ]
+    mock_db.execute.side_effect = [
+        lock_res,
+        _scalars_result(ch_rows),
+        _scalars_result(["10001"]),
+        MagicMock(),
+    ]
+
+    class _SessionCtx:
+        async def __aenter__(self):
+            return mock_db
+
+        async def __aexit__(self, exc_type, exc, tb):
+            return False
+
+    with patch("app.services.poppies_sync_worker.AsyncSessionLocal", return_value=_SessionCtx()), \
+         patch("app.services.poppies_sync_worker.poppies_service.sync_channel_pricing_snapshot", new_callable=AsyncMock, return_value={"prices_updated": 0, "blocked_skus_count": 0}) as mock_sync, \
+         patch("app.services.poppies_sync_worker.poppies_service.sync_stock_cttk_realtime", new_callable=AsyncMock, return_value={"inventories_updated": 0, "availability_changed_skus": []}), \
+         patch("app.services.poppies_sync_worker.poppies_service.sync_channel_names_from_poppies", new_callable=AsyncMock, return_value={"updated_count": 0}):
+        summary = await worker.sync_once(force_full=False)
+
+    assert summary["success"] is True
+    calls_by_channel = {call.kwargs["channel_code"]: call.kwargs for call in mock_sync.await_args_list}
+    assert calls_by_channel["STORE"]["since_version"] == "v100"
+    assert calls_by_channel["GRAB"]["since_version"] is None
+    assert calls_by_channel["GRAB"]["prefer_price_book"] is False
+    assert calls_by_channel["SHOPEEFOOD"]["since_version"] == "v100"
+
+

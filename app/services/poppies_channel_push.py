@@ -348,6 +348,10 @@ async def apply_channel_governance_to_stock_items(
             continue
 
         mapping = map_by_pid.get(str(prod.id))
+        if mapping is not None:
+            mapped_cid = str(getattr(mapping, "channel_item_id", "") or "").strip()
+            if mapped_cid and not str(item.get("channel_item_id") or "").strip():
+                item["channel_item_id"] = mapped_cid
         is_sku_published = bool(
             prod.is_active
             and is_ch_active
@@ -488,6 +492,11 @@ async def propagate_skus_to_external_channel(
         pid: {
             "is_enabled": bool(m.is_enabled),
             "custom_price": float(m.custom_price) if m.custom_price is not None else None,
+            "channel_item_id": (
+                str(m.channel_item_id).strip()
+                if getattr(m, "channel_item_id", None)
+                else None
+            ),
         }
         for pid, m in map_by_pid.items()
     }
@@ -600,6 +609,8 @@ async def propagate_skus_to_external_channel(
                 "_price_conversion_applied": True,
                 "_stock_conversion_applied": True,
             }
+            if mapping and mapping.get("channel_item_id"):
+                stock_entry["channel_item_id"] = mapping["channel_item_id"]
             if anomalous:
                 stock_entry["_price_anomaly"] = {
                     "sku": ps["sku"],

@@ -600,17 +600,19 @@ class PoppiesPricingGovernanceMixin(PoppiesOutboxWebhookMixin):
                 "external_channel_sync": ext_sync,
             }
 
+        now_iso_cfg = datetime.now(timezone.utc).isoformat()
         channel.is_active = is_channel_active
-        cfg.update(
-            {
-                "has_partner_pricing": has_partner_pricing,
-                "inherited_from": inherited_from,
-                "restrict_to_priced_items": restrict_to_priced,
-                "last_snapshot_version": effective_version,
-                "last_snapshot_branch": branch_code,
-                "last_snapshot_at": datetime.now(timezone.utc).isoformat(),
-            }
-        )
+        cfg_update: Dict[str, Any] = {
+            "has_partner_pricing": has_partner_pricing,
+            "inherited_from": inherited_from,
+            "restrict_to_priced_items": restrict_to_priced,
+            "last_snapshot_version": effective_version,
+            "last_snapshot_branch": branch_code,
+            "last_snapshot_at": now_iso_cfg,
+        }
+        if not is_delta and (not is_price_book_fallback or not has_partner_pricing):
+            cfg_update["last_full_snapshot_at"] = now_iso_cfg
+        cfg.update(cfg_update)
         channel.config = cfg
         _safe_flag_modified(channel, "config")
 

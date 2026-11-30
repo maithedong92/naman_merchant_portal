@@ -31,6 +31,50 @@ logger = logging.getLogger("naman_portal.order_service")
 
 VN_TZ = timezone(timedelta(hours=7))
 
+
+def _is_placeholder_item_name(name: Optional[str]) -> bool:
+    """Return True when an inbound item name is missing or a synthetic channel placeholder."""
+    clean = str(name or "").strip().lower()
+    return (
+        not clean
+        or clean in ("unknown item", "món shopeefood")
+        or clean.startswith("grabmart product ")
+    )
+
+
+async def _resolve_display_item_name(
+    raw_name: Any,
+    product_obj: Optional[Product],
+    channel_id: Optional[str],
+    db: AsyncSession,
+) -> str:
+    """Replace placeholder inbound names with ChannelProductMapping.custom_name_vi or Product.name."""
+    resolved = str(raw_name or "").strip()
+    if product_obj is None or not _is_placeholder_item_name(resolved):
+        return resolved or "Unknown Item"
+
+    prod_id = getattr(product_obj, "id", None)
+    if isinstance(db, AsyncSession) and channel_id and prod_id:
+        try:
+            cn_res = await db.execute(
+                select(ChannelProductMapping.custom_name_vi)
+                .where(
+                    ChannelProductMapping.channel_id == channel_id,
+                    ChannelProductMapping.product_id == prod_id,
+                )
+                .limit(1)
+            )
+            raw_cn = cn_res.scalar_one_or_none()
+            if isinstance(raw_cn, str) and raw_cn.strip():
+                return raw_cn.strip()
+        except Exception:
+            pass
+
+    prod_name = getattr(product_obj, "name", None)
+    if isinstance(prod_name, str) and prod_name.strip():
+        return prod_name.strip()
+    return resolved or "Unknown Item"
+
 # State machine allowed transitions (including partner webhook catch-up transitions)
 VALID_STATUS_TRANSITIONS: Dict[UnifiedOrderStatus, List[UnifiedOrderStatus]] = {
     UnifiedOrderStatus.PENDING: [
@@ -376,6 +420,7 @@ class OrderService:
                 prod_id_val = item.get("product_id")
                 reserve_sku = sku_val
                 conv_rate = 1.0
+                resolved_item_name = str(item.get("item_name") or "").strip() or "Unknown Item"
 
                 if sku_val and sku_val != "UNKNOWN":
                     p_obj = None
@@ -421,12 +466,15 @@ class OrderService:
                             reserve_sku = p_obj.sku
                         matched_erp_skus.add(reserve_sku)
                         conv_rate = normalize_conversion_rate(getattr(p_obj, "conversion_rate", 1.0))
+                        resolved_item_name = await _resolve_display_item_name(
+                            item.get("item_name"), p_obj, getattr(channel, "id", None), db
+                        )
 
                 order_item = OrderItem(
                     order_id=order.id,
                     product_id=prod_id_val,
                     sku=sku_val,
-                    item_name=item.get("item_name", "Unknown Item"),
+                    item_name=resolved_item_name,
                     quantity=qty_val,
                     unit_price=float(item.get("unit_price", 0.0)),
                     total_price=float(item.get("total_price", 0.0)),
@@ -1134,22 +1182,46 @@ class OrderService:
             await db.flush()
 
             sku_list = list({str(it.get("sku") or "").strip() for it in items_data if it.get("sku") and it.get("sku") != "UNKNOWN"})
-            prod_id_map: Dict[str, str] = {}
+            prod_by_sku: Dict[str, Product] = {}
+            prod_by_channel_item_id: Dict[str, Product] = {}
             if sku_list:
                 p_rows = (await db.execute(select(Product).where(Product.sku.in_(sku_list)))).scalars().all()
-                prod_id_map = {p.sku: p.id for p in p_rows}
+                prod_by_sku = {p.sku: p for p in p_rows if isinstance(p, Product) and getattr(p, "sku", None)}
+                missing_skus = [s for s in sku_list if s not in prod_by_sku]
+                if missing_skus and isinstance(db, AsyncSession) and getattr(order, "channel_id", None):
+                    try:
+                        m_rows = (
+                            await db.execute(
+                                select(ChannelProductMapping.channel_item_id, Product)
+                                .join(Product, ChannelProductMapping.product_id == Product.id)
+                                .where(
+                                    ChannelProductMapping.channel_id == order.channel_id,
+                                    ChannelProductMapping.channel_item_id.in_(missing_skus),
+                                )
+                            )
+                        ).all()
+                        for cid, prod_obj in m_rows:
+                            cid_clean = str(cid or "").strip()
+                            if cid_clean and isinstance(prod_obj, Product) and cid_clean not in prod_by_channel_item_id:
+                                prod_by_channel_item_id[cid_clean] = prod_obj
+                    except Exception:
+                        pass
 
             for item in items_data:
                 sku_val = str(item.get("sku") or "UNKNOWN").strip()
                 qty_val = max(1, int(item.get("quantity", 1)))
                 unit_p = float(item.get("unit_price", 0.0))
                 total_p = float(item.get("total_price", unit_p * qty_val))
+                p_obj = prod_by_sku.get(sku_val) or prod_by_channel_item_id.get(sku_val)
+                resolved_name = await _resolve_display_item_name(
+                    item.get("item_name"), p_obj, getattr(order, "channel_id", None), db
+                )
                 order.items.append(
                     OrderItem(
                         order_id=order.id,
-                        product_id=item.get("product_id") or prod_id_map.get(sku_val),
+                        product_id=item.get("product_id") or (p_obj.id if p_obj is not None else None),
                         sku=sku_val,
-                        item_name=item.get("item_name") or "Unknown Item",
+                        item_name=resolved_name,
                         quantity=qty_val,
                         unit_price=unit_p,
                         total_price=total_p,

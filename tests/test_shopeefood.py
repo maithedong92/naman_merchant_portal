@@ -10,7 +10,7 @@ from app.core.security import generate_hmac_sha256
 from app.main import app
 from app.models.channel import Channel
 from app.models.order import UnifiedOrder, UnifiedOrderStatus
-from app.models.product import Category, Product
+from app.models.product import Category, ChannelProductMapping, Product
 from app.models.store import Store, StoreChannelMapping
 from app.modules.shopeefood.adapter import ShopeeFoodChannelAdapter, _shopeefood_menu_cache
 from app.modules.shopeefood.service import ShopeeFoodClient, shopeefood_client
@@ -320,6 +320,7 @@ def test_shopeefood_official_numeric_status_mapping():
     assert ShopeeFoodChannelAdapter._map_webhook_status(2) == UnifiedOrderStatus.DELIVERED  # DELIVERED
     assert ShopeeFoodChannelAdapter._map_webhook_status(7) == UnifiedOrderStatus.CANCELLED  # M_OUT_OF_SERVICE
     assert ShopeeFoodChannelAdapter._map_webhook_status(8) == UnifiedOrderStatus.CANCELLED  # CANCELLED
+    assert ShopeeFoodChannelAdapter._map_webhook_status(9) == UnifiedOrderStatus.PENDING    # M_TIMEOUT (fallback to App)
     assert ShopeeFoodChannelAdapter._map_webhook_status("CANCELLED") == UnifiedOrderStatus.CANCELLED
     assert ShopeeFoodChannelAdapter._map_webhook_status("DELIVERED") == UnifiedOrderStatus.DELIVERED
 
@@ -442,4 +443,174 @@ def test_shopeefood_webhook_s2s_proof_of_order_when_no_auth_header(client):
             mock_det_never.assert_not_awaited()
     finally:
         app.dependency_overrides.clear()
+
+
+@pytest.mark.asyncio
+async def test_shopeefood_uses_channel_item_id_and_retries_partial_batch_on_not_found():
+    """
+    1. `sync_inventory` resolves mapped `ChannelProductMapping.channel_item_id` (Haravan product ID)
+       as ShopeeFood `partner_dish_id`.
+    2. When a multi-dish batch returns `error_dish_not_found`, retries per-dish so valid dishes
+       succeed without unnecessarily triggering `notify_menu_sync`.
+    3. `build_catalog_menu` outputs mapped `channel_item_id` as dish `id` when present.
+    """
+    from app.models.inventory import StoreInventory
+
+    adapter = ShopeeFoodChannelAdapter()
+    sf_ch = Channel(
+        id="ch-sf",
+        code="SHOPEEFOOD",
+        name="ShopeeFood",
+        is_active=True,
+        config={"has_partner_pricing": True},
+    )
+    prod_barilla = Product(
+        id="p-barilla",
+        sku="290000129000",
+        name="Mì sợi Spaghettini số 5 Barilla 500g",
+        base_price=79900.0,
+        is_active=True,
+    )
+    prod_egg = Product(
+        id="p-egg",
+        sku="290015576000",
+        name="Trứng Gà Hữu Cơ Kata Farm",
+        base_price=144900.0,
+        is_active=True,
+    )
+    map_barilla = ChannelProductMapping(
+        id="cpm-barilla",
+        product_id="p-barilla",
+        channel_id="ch-sf",
+        channel_item_id="1016036118",
+        custom_price=79900.0,
+        is_enabled=True,
+    )
+
+    def _scalar_list_res(rows):
+        m = MagicMock()
+        s = MagicMock()
+        s.all.return_value = rows
+        m.scalars.return_value = s
+        return m
+
+    mock_db = AsyncMock()
+    mock_db.execute.side_effect = [
+        _scalar_list_res([prod_barilla, prod_egg]),
+        _scalar_list_res([sf_ch]),
+        _scalar_list_res([map_barilla]),
+    ]
+
+    async def fake_status(*, partner_restaurant_id, dishes):
+        if len(dishes) > 1:
+            return {"result": "error_dish_not_found"}
+        if dishes[0]["partner_dish_id"] == "1016036118":
+            return {"result": "success"}
+        return {"result": "error_dish_not_found"}
+
+    async def fake_bulk(*, partner_restaurant_id, dishes):
+        if len(dishes) > 1:
+            return {"result": "error_dish_not_found"}
+        if dishes[0]["partner_dish_id"] == "1016036118":
+            return {"result": "success"}
+        return {"result": "error_dish_not_found"}
+
+    with (
+        patch.object(channel_service, "is_feature_enabled", AsyncMock(return_value=True)),
+        patch.object(shopeefood_client, "update_dish_status", side_effect=fake_status) as mock_status,
+        patch.object(shopeefood_client, "bulk_update_dishes", side_effect=fake_bulk) as mock_bulk,
+        patch.object(shopeefood_client, "notify_menu_sync", AsyncMock(return_value={"result": "success"})) as mock_menu,
+    ):
+        res = await adapter.sync_inventory(
+            "st-10006",
+            "10006",
+            [
+                {"sku": "290000129000", "available_stock": 16, "is_out_of_stock": False, "price": 79900},
+                {"sku": "290015576000", "available_stock": 5, "is_out_of_stock": False, "price": 144900},
+            ],
+            mock_db,
+        )
+
+    assert res.success is True
+    assert mock_status.await_count == 3
+    assert mock_bulk.await_count == 3
+    first_bulk_ids = [d["partner_dish_id"] for d in mock_bulk.await_args_list[0].kwargs["dishes"]]
+    assert first_bulk_ids == ["1016036118", "290015576000"]
+    assert res.details["partial_price_sync"] == {"succeeded": 1, "failed_ids": ["290015576000"]}
+    mock_menu.assert_not_awaited()
+
+    # build_catalog_menu uses mapped channel_item_id when present, falling back to SKU
+    cat = Category(id="cat-1", code="PASTA", name="Pasta", sequence=1)
+    prod_barilla.category = cat
+    prod_egg.category = cat
+    inv1 = StoreInventory(store_id="st-10006", product_id="p-barilla", available_stock=16, is_out_of_stock=False)
+    inv2 = StoreInventory(store_id="st-10006", product_id="p-egg", available_stock=5, is_out_of_stock=False)
+    menu_rows_res = MagicMock()
+    menu_rows_res.all.return_value = [(prod_barilla, inv1), (prod_egg, inv2)]
+
+    menu_db = AsyncMock()
+    menu_db.execute.side_effect = [
+        menu_rows_res,
+        _scalar_list_res([sf_ch]),
+        _scalar_list_res([map_barilla]),
+    ]
+    menu = await adapter.build_catalog_menu("st-10006", "10006", menu_db)
+    dish_ids = [d["id"] for d in menu["sections"][0]["categories"][0]["items"]]
+    assert dish_ids == ["1016036118", "290015576000"]
+
+
+@pytest.mark.asyncio
+async def test_shopeefood_reconciles_amount_change_on_update_type_2():
+    """Merchant edits done in ShopeeFood App arrive via update_type=2; S2S delta must reconcile items & totals."""
+    adapter = ShopeeFoodChannelAdapter()
+    existing_order = UnifiedOrder(
+        id="ord-sf-edit-1",
+        order_code="NAM-SF-20261130-101242-AFE1",
+        channel_order_id="30116-602101242",
+        status=UnifiedOrderStatus.PENDING,
+        subtotal_amount=785100.0,
+        total_amount=675286.0,
+    )
+    verified_details = {
+        "code": "30116-602101242",
+        "status": 2,  # DELIVERED
+        "order_value": {"value": 760100.0},
+        "total_merchant_discount": {"value": 60000.0},
+        "total_value": {"value": 652003.0},
+        "customer_bill": {"shipping_fee": {"value": 15000.0}},
+        "restaurant": {"partner_restaurant_id": "10006", "id": 632669},
+        "dish_groups": [
+            {
+                "dishes": [
+                    {
+                        "partner_dish_id": "1016036118",
+                        "dish_name": "Mì Sợi Spaghettini Số 5 Barilla 500G",
+                        "quantity": 1,
+                        "price": {"value": 54900.0},
+                        "total": {"value": 54900.0},
+                    }
+                ]
+            }
+        ],
+    }
+
+    with (
+        patch("app.modules.shopeefood.adapter.channel_service.is_feature_enabled", AsyncMock(side_effect=lambda ch, feat, db: feat == "order_webhook_enabled")),
+        patch("app.modules.shopeefood.adapter.OrderService.create_or_get_inbound_order", AsyncMock(return_value=(existing_order, False))),
+        patch("app.modules.shopeefood.adapter.OrderService.reconcile_edited_inbound_order", AsyncMock(return_value=existing_order)) as mock_reconcile,
+        patch("app.modules.shopeefood.adapter.OrderService.update_order_status", AsyncMock(return_value=existing_order)) as mock_status,
+    ):
+        res = await adapter.handle_order_webhook(
+            {},
+            json.dumps({"order_code": "30116-602101242", "update_type": 2, "status": 2}).encode("utf-8"),
+            AsyncMock(),
+            verified_order_details=verified_details,
+        )
+
+    assert res["result"] == "success"
+    mock_reconcile.assert_awaited_once()
+    assert mock_reconcile.await_args.kwargs["order_data"]["subtotal_amount"] == 760100.0
+    assert mock_reconcile.await_args.kwargs["items_data"][0]["unit_price"] == 54900.0
+    mock_status.assert_awaited_once()
+    assert mock_status.await_args.kwargs["payload"].new_status == UnifiedOrderStatus.DELIVERED
 
