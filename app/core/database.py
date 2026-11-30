@@ -26,6 +26,8 @@ else:
         pool_size=settings.DB_POOL_SIZE,
         max_overflow=settings.DB_MAX_OVERFLOW,
         pool_pre_ping=True,
+        pool_recycle=1800,
+        pool_timeout=30,
         connect_args={
             "command_timeout": 30,
             "server_settings": {"statement_timeout": "30000"},
@@ -52,9 +54,16 @@ async def get_db() -> AsyncGenerator[AsyncSession, None]:
     async with AsyncSessionLocal() as session:
         try:
             yield session
-            await session.commit()
+            if session.in_transaction():
+                if session.is_active:
+                    await session.commit()
+                else:
+                    await session.rollback()
         except Exception:
-            await session.rollback()
+            try:
+                await session.rollback()
+            except Exception:
+                pass
             raise
         finally:
             await session.close()
@@ -70,9 +79,16 @@ async def get_optional_db() -> AsyncGenerator[Optional[AsyncSession], None]:
 
     try:
         yield session
-        await session.commit()
+        if session.in_transaction():
+            if session.is_active:
+                await session.commit()
+            else:
+                await session.rollback()
     except Exception:
-        await session.rollback()
+        try:
+            await session.rollback()
+        except Exception:
+            pass
         raise
     finally:
         await session.close()

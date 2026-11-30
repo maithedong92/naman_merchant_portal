@@ -457,6 +457,7 @@ class PoppiesOutboxWebhookMixin:
                     raw_channel_code=ch_code,
                     skus=ch_skus,
                     branch_code=branch_code,
+                    defer_menu_sync=True,
                 )
             )
 

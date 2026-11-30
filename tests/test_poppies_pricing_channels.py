@@ -755,7 +755,7 @@ async def test_reconcile_channels_from_poppies_renames_and_merges_legacy_aliases
         # get_poppies_channel_matching_report:
         _scalars_result([legacy_grabmart, canon_store]),  # select(Channel) - check merged list below
         _scalars_result([]),  # select(StoreChannelMapping)
-        _scalars_result([]),  # select(ChannelProductMapping)
+        MagicMock(**{"all.return_value": []}),  # aggregate query on ChannelProductMapping
         count_scalar,         # select(func.count(Product.id))
     ]
 

@@ -37,8 +37,8 @@ class Settings(BaseSettings):
         default="",
         description="Async PostgreSQL connection string (must be provided via .env)"
     )
-    DB_POOL_SIZE: int = 5
-    DB_MAX_OVERFLOW: int = 5
+    DB_POOL_SIZE: int = 12
+    DB_MAX_OVERFLOW: int = 13
     DB_ECHO: bool = False
 
     # Security & Authentication (must be supplied via .env)

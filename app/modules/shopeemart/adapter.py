@@ -1402,6 +1402,11 @@ class ShopeeMartChannelAdapter(BaseChannelAdapter):
             }
         except Exception as ex:
             logger.error(f"Error handling ShopeeMart order webhook: {str(ex)}", exc_info=True)
+            if isinstance(db, AsyncSession):
+                try:
+                    await db.rollback()
+                except Exception:
+                    pass
             await self._record_operational_error(
                 db=db,
                 error_code="SHOPEEMART_SUBMIT_ORDER_ERROR",
@@ -1430,10 +1435,19 @@ class ShopeeMartChannelAdapter(BaseChannelAdapter):
         try:
             if new_status == UnifiedOrderStatus.READY:
                 # Ready to ship: ONLY call /api/v2/logistics/ship_order when order is packed and READY
-                await shopeemart_client.ship_order(
-                    order_sn=channel_order_id,
-                    shop_id=partner_store_id
-                )
+                try:
+                    await shopeemart_client.ship_order(
+                        order_sn=channel_order_id,
+                        shop_id=partner_store_id
+                    )
+                except Exception as ship_ex:
+                    ship_err_lower = str(ship_ex).lower()
+                    if "package_already_shipped" in ship_err_lower or "already been shipped" in ship_err_lower:
+                        logger.info(
+                            f"Đơn ShopeeMart {channel_order_id} đã được xử lý giao hàng trước đó trên sàn (idempotent READY): {ship_ex}"
+                        )
+                        return True
+                    raise
                 logger.info(f"Đã gọi Shopee ship_order cho đơn {channel_order_id} shop {partner_store_id}")
                 return True
 

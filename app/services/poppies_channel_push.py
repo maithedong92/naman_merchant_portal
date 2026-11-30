@@ -3,12 +3,14 @@ Real-Time Outbound Propagation from Poppies ERP Channel Governance to External P
 (`GRAB` -> GrabMart, `SHOPEEFOOD` -> ShopeeFood, `SHOPEE` -> ShopeeMart).
 """
 
+import asyncio
 import inspect
 import logging
 import math
 from typing import Any, Dict, List, Optional, Set, Tuple
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import defer
 
 from app.models.channel import Channel
 from app.models.inventory import StoreInventory
@@ -24,6 +26,11 @@ from app.services.poppies_channels import (
 logger = logging.getLogger("naman_portal.poppies_channel_push")
 
 MIN_SAFE_CHANNEL_PRICE_VND: float = 1000.0
+MENU_SYNC_DEBOUNCE_SECONDS: float = 20.0
+MAX_MENU_DEBOUNCE_DEFERRALS: int = 6
+
+_DEBOUNCED_MENU_SYNC_TASKS: Dict[Tuple[str, str], asyncio.Task] = {}
+_DEBOUNCED_MENU_SYNC_DIRTY: Set[Tuple[str, str]] = set()
 
 
 def normalize_conversion_rate(val: Any) -> float:
@@ -268,8 +275,10 @@ async def load_channel_governance_for_products(
 
     has_partner_pricing = bool(ch_cfg.get("has_partner_pricing", default_hpp))
 
-    map_stmt = select(ChannelProductMapping).where(
-        ChannelProductMapping.channel_id.in_(list(ch_by_id.keys()))
+    map_stmt = (
+        select(ChannelProductMapping)
+        .options(defer(ChannelProductMapping.channel_sync_payload))
+        .where(ChannelProductMapping.channel_id.in_(list(ch_by_id.keys())))
     )
     filter_set: Optional[Set[str]] = None
     if product_ids:
@@ -638,16 +647,102 @@ async def propagate_skus_to_external_channel(
     return sync_summaries
 
 
+async def _debounced_menu_sync_runner(
+    canon_code: str,
+    norm_branch: str,
+    delay_seconds: float,
+) -> None:
+    """Wait for a quiet window after burst edits, then run one isolated-session menu sync."""
+    key = (canon_code, norm_branch)
+    target_branch = None if norm_branch == "ALL" else norm_branch
+    try:
+        while key in _DEBOUNCED_MENU_SYNC_DIRTY:
+            _DEBOUNCED_MENU_SYNC_DIRTY.discard(key)
+            for _ in range(MAX_MENU_DEBOUNCE_DEFERRALS):
+                if delay_seconds > 0:
+                    await asyncio.sleep(delay_seconds)
+                if key not in _DEBOUNCED_MENU_SYNC_DIRTY:
+                    break
+                _DEBOUNCED_MENU_SYNC_DIRTY.discard(key)
+            await propagate_channel_menu_to_external_channel(
+                db=None,
+                raw_channel_code=canon_code,
+                branch_code=target_branch,
+                use_isolated_sessions=True,
+            )
+    except asyncio.CancelledError:
+        raise
+    except Exception as ex:
+        logger.error(
+            f"Lỗi debounced background menu sync cho kênh {canon_code} (branch={norm_branch}): {ex}"
+        )
+    finally:
+        current = asyncio.current_task()
+        if _DEBOUNCED_MENU_SYNC_TASKS.get(key) is current:
+            _DEBOUNCED_MENU_SYNC_TASKS.pop(key, None)
+
+
+def schedule_debounced_menu_sync(
+    raw_channel_code: str,
+    branch_code: Optional[str] = None,
+    delay_seconds: Optional[float] = None,
+) -> bool:
+    """
+    Coalesce burst channel updates into a single deferred background menu sync.
+    Returns True if a new debounced task was scheduled, False if coalesced or no loop is active.
+    """
+    canon_code = normalize_channel_code(raw_channel_code)
+    norm_branch = (branch_code or "ALL").strip().upper() or "ALL"
+    key = (canon_code, norm_branch)
+    _DEBOUNCED_MENU_SYNC_DIRTY.add(key)
+
+    existing = _DEBOUNCED_MENU_SYNC_TASKS.get(key)
+    if existing is not None and not existing.done():
+        return False
+
+    eff_delay = (
+        MENU_SYNC_DEBOUNCE_SECONDS
+        if delay_seconds is None
+        else max(0.0, float(delay_seconds))
+    )
+    try:
+        loop = asyncio.get_running_loop()
+    except RuntimeError:
+        _DEBOUNCED_MENU_SYNC_DIRTY.discard(key)
+        return False
+
+    task = loop.create_task(_debounced_menu_sync_runner(canon_code, norm_branch, eff_delay))
+    _DEBOUNCED_MENU_SYNC_TASKS[key] = task
+    return True
+
+
+async def cancel_pending_debounced_menu_syncs() -> None:
+    """Cancel and await all pending debounced menu sync background tasks."""
+    _DEBOUNCED_MENU_SYNC_DIRTY.clear()
+    tasks = list(_DEBOUNCED_MENU_SYNC_TASKS.values())
+    _DEBOUNCED_MENU_SYNC_TASKS.clear()
+    for t in tasks:
+        if not t.done():
+            t.cancel()
+    for t in tasks:
+        if not t.done():
+            try:
+                await t
+            except (asyncio.CancelledError, Exception):
+                pass
+
+
 async def propagate_channel_menu_to_external_channel(
     db: Optional[AsyncSession],
     raw_channel_code: str,
     branch_code: Optional[str] = None,
+    use_isolated_sessions: bool = False,
 ) -> List[Dict[str, Any]]:
     """
     Trigger full store menu re-sync on external platform (`GRAB`, `SHOPEEFOOD`, `SHOPEE`)
     when channel-level policy (`is_active` or `has_partner_pricing`) changes.
     """
-    if db is None:
+    if db is None and not use_isolated_sessions:
         return []
 
     canon_code = normalize_channel_code(raw_channel_code)
@@ -669,7 +764,18 @@ async def propagate_channel_menu_to_external_channel(
     if branch_code and branch_code.strip().upper() != "ALL":
         scm_stmt = scm_stmt.where(Store.code == branch_code.strip())
 
-    scm_rows = await _extract_orm_scalars(await _safe_execute(db, scm_stmt), StoreChannelMapping)
+    if use_isolated_sessions:
+        from app.core.database import AsyncSessionLocal
+
+        async with AsyncSessionLocal() as lookup_db:
+            scm_rows = await _extract_orm_scalars(
+                await _safe_execute(lookup_db, scm_stmt), StoreChannelMapping
+            )
+    else:
+        scm_rows = await _extract_orm_scalars(
+            await _safe_execute(db, scm_stmt), StoreChannelMapping
+        )
+
     seen_outlets: Set[Tuple[str, str]] = set()
     outlet_targets: List[Tuple[str, str]] = []
     for scm in scm_rows:
@@ -679,14 +785,37 @@ async def propagate_channel_menu_to_external_channel(
         seen_outlets.add(target_pair)
         outlet_targets.append(target_pair)
 
+    if not outlet_targets:
+        return []
+
     summaries: List[Dict[str, Any]] = []
     for target_store_id, target_partner_store_id in outlet_targets:
         try:
-            res = await adapter.sync_menu(
-                store_id=target_store_id,
-                partner_store_id=target_partner_store_id,
-                db=db,
-            )
+            if use_isolated_sessions:
+                from app.core.database import AsyncSessionLocal
+
+                async with AsyncSessionLocal() as outlet_db:
+                    res = await adapter.sync_menu(
+                        store_id=target_store_id,
+                        partner_store_id=target_partner_store_id,
+                        db=outlet_db,
+                    )
+                    if outlet_db.in_transaction():
+                        if outlet_db.is_active:
+                            await outlet_db.commit()
+                        else:
+                            await outlet_db.rollback()
+            else:
+                res = await adapter.sync_menu(
+                    store_id=target_store_id,
+                    partner_store_id=target_partner_store_id,
+                    db=db,
+                )
+                if db is not None and not getattr(db, "is_active", True) and hasattr(db, "rollback"):
+                    try:
+                        await db.rollback()
+                    except Exception:
+                        pass
             summaries.append(
                 {
                     "channel_code": canon_code,
@@ -700,6 +829,11 @@ async def propagate_channel_menu_to_external_channel(
             )
         except Exception as ex:
             logger.error(f"Lỗi đồng bộ menu kênh {canon_code} (store={target_partner_store_id}): {ex}")
+            if not use_isolated_sessions and db is not None and not getattr(db, "is_active", True) and hasattr(db, "rollback"):
+                try:
+                    await db.rollback()
+                except Exception:
+                    pass
             summaries.append(
                 {
                     "channel_code": canon_code,
@@ -708,7 +842,7 @@ async def propagate_channel_menu_to_external_channel(
                     "partner_store_id": target_partner_store_id,
                     "success": False,
                     "total_synced": 0,
-                    "message": str(ex),
+                    "message": str(ex) or type(ex).__name__,
                 }
             )
 
@@ -814,6 +948,7 @@ async def propagate_channel_names_to_external_channel(
     raw_channel_code: str,
     skus: List[str],
     branch_code: Optional[str] = None,
+    defer_menu_sync: bool = False,
 ) -> List[Dict[str, Any]]:
     """
     Evict cached menus and trigger external channel catalog/title refresh after bilingual
@@ -859,6 +994,21 @@ async def propagate_channel_names_to_external_channel(
                     gm_id, pm_id = resolve_grab_outlet_ids(ps_id)
                     keys_to_evict.extend([gm_id, pm_id])
             adapter.invalidate_cached_menu(*keys_to_evict)
+        if defer_menu_sync:
+            scheduled = schedule_debounced_menu_sync(canon_code, branch_code)
+            return [
+                {
+                    "channel_code": canon_code,
+                    "adapter": adapter.channel_code,
+                    "store_id": None,
+                    "partner_store_id": branch_code or "ALL",
+                    "success": True,
+                    "deferred": True,
+                    "scheduled": scheduled,
+                    "total_synced": len(clean_skus),
+                    "message": "Đã làm mới cache và lên lịch đồng bộ menu tổng hợp.",
+                }
+            ]
         return await propagate_channel_menu_to_external_channel(
             db=db, raw_channel_code=canon_code, branch_code=branch_code
         )

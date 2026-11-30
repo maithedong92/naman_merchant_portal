@@ -60,7 +60,16 @@ logger = logging.getLogger("naman_portal.modules.grabmart.adapter")
 # In-memory store menu cache for GrabMart pull requests (with short TTL so workers stay fresh)
 _store_menu_cache: Dict[str, Dict[str, Any]] = {}
 _store_menu_cache_ts: Dict[str, float] = {}
-MENU_CACHE_TTL_SECONDS: float = 30.0
+MENU_CACHE_TTL_SECONDS: float = 120.0
+
+DEFAULT_MENU_NOTIFY_COOLDOWN_SECONDS: float = 310.0
+_menu_notify_cooldown_until: Dict[str, float] = {}
+_RETRY_AFTER_RE = re.compile(r"retry\s+after\s+(\d+)\s*seconds?", re.IGNORECASE)
+
+
+def clear_menu_notify_cooldown() -> None:
+    """Reset per-outlet GrabMart 409 notification cooldown state (for tests/admin reset)."""
+    _menu_notify_cooldown_until.clear()
 
 # Canonical GrabMart Merchant IDs <-> Nam An Store Codes (verified from Production GrabMart webhooks)
 GRAB_MERCHANT_BY_STORE_CODE: Dict[str, str] = {
@@ -477,18 +486,37 @@ class GrabMartChannelAdapter(BaseChannelAdapter):
                     message=f"Không có sản phẩm nào trong danh mục cho chi nhánh {store_id}; hủy đồng bộ menu.",
                 )
 
-            # Notify GrabMart that new menu is ready using real Grab merchantID
-            try:
-                notify_resp = await grabmart_client.notify_menu_update(merchant_id=grab_merchant_id)
-            except Exception as notify_ex:
-                logger.warning(
-                    f"Outbound notification to GrabMart returned: {notify_ex}. "
-                    f"Menu is cached in NAM-UMP and ready for GrabMart pull."
+            # Notify GrabMart that new menu is ready using real Grab merchantID (respecting 409 cooldown)
+            now_mono = time.monotonic()
+            remaining_cooldown = _menu_notify_cooldown_until.get(grab_merchant_id, 0.0) - now_mono
+            if remaining_cooldown > 0:
+                retry_sec = int(math.ceil(remaining_cooldown))
+                logger.info(
+                    f"Bỏ qua gửi notify menu GrabMart cho {grab_merchant_id} do đang trong thời gian chờ 409 ({retry_sec}s)."
                 )
                 notify_resp = {
-                    "status": "cached_and_ready_for_pull",
-                    "note": str(notify_ex),
+                    "status": "cooldown_skipped",
+                    "retry_after_seconds": retry_sec,
                 }
+            else:
+                try:
+                    notify_resp = await grabmart_client.notify_menu_update(merchant_id=grab_merchant_id)
+                except Exception as notify_ex:
+                    err_txt = str(notify_ex)
+                    err_lower = err_txt.lower()
+                    if "409" in err_txt or "too frequently" in err_lower or "retry after" in err_lower:
+                        match = _RETRY_AFTER_RE.search(err_txt)
+                        parsed_retry = int(match.group(1)) if match else int(DEFAULT_MENU_NOTIFY_COOLDOWN_SECONDS)
+                        clamped_retry = max(60, min(600, parsed_retry))
+                        _menu_notify_cooldown_until[grab_merchant_id] = time.monotonic() + float(clamped_retry)
+                    logger.warning(
+                        f"Outbound notification to GrabMart returned: {notify_ex}. "
+                        f"Menu is cached in NAM-UMP and ready for GrabMart pull."
+                    )
+                    notify_resp = {
+                        "status": "cached_and_ready_for_pull",
+                        "note": str(notify_ex),
+                    }
 
             return SyncResult(
                 channel_code=self.channel_code,
@@ -500,7 +528,8 @@ class GrabMartChannelAdapter(BaseChannelAdapter):
                 details={"notification_response": notify_resp, "grab_merchant_id": grab_merchant_id, "partner_merchant_id": partner_merchant_id},
             )
         except Exception as ex:
-            logger.error(f"Lỗi khi đồng bộ menu GrabMart (Store {store_id}): {str(ex)}")
+            err_detail = f"{type(ex).__name__}: {ex}" if str(ex).strip() else type(ex).__name__
+            logger.error(f"Lỗi khi đồng bộ menu GrabMart (Store {store_id}): {err_detail}")
             if db is not None:
                 try:
                     try:
@@ -510,7 +539,7 @@ class GrabMartChannelAdapter(BaseChannelAdapter):
                     await error_service.log_error(
                         db=db,
                         error_code="GRABMART_SYNC_MENU_ERROR",
-                        message=f"Lỗi khi đồng bộ menu GrabMart chi nhánh {store_id}: {str(ex)}",
+                        message=f"Lỗi khi đồng bộ menu GrabMart chi nhánh {store_id}: {err_detail}",
                         severity=ErrorSeverity.ERROR,
                         module="GRABMART",
                         stack_trace=traceback.format_exc(),
@@ -524,7 +553,7 @@ class GrabMartChannelAdapter(BaseChannelAdapter):
                 store_id=store_id,
                 sync_type="MENU",
                 success=False,
-                message=f"Lỗi đồng bộ menu GrabMart: {str(ex)}",
+                message=f"Lỗi đồng bộ menu GrabMart: {err_detail}",
             )
 
     def get_cached_menu(self, merchant_id: str) -> Optional[Dict[str, Any]]:

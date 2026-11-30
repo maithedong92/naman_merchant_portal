@@ -12,7 +12,7 @@ Provides:
 from datetime import datetime, timezone
 import logging
 from typing import Any, Dict, List, Optional, Tuple
-from sqlalchemy import func, select, update
+from sqlalchemy import case, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import get_settings
@@ -416,16 +416,29 @@ class PoppiesMatchingMixin:
                 cid = str(m.channel_id)
                 sm_count_by_ch[cid] = sm_count_by_ch.get(cid, 0) + 1
 
-        pm_res = await db.execute(select(ChannelProductMapping))
-        pm_list = list(pm_res.scalars().all())
+        pm_agg_stmt = (
+            select(
+                ChannelProductMapping.channel_id,
+                func.sum(case((ChannelProductMapping.custom_price.isnot(None), 1), else_=0)).label("override_cnt"),
+                func.sum(case((ChannelProductMapping.is_enabled == False, 1), else_=0)).label("blocked_cnt"),
+            )
+            .group_by(ChannelProductMapping.channel_id)
+        )
+        pm_res = await db.execute(pm_agg_stmt)
+        raw_pm_rows = pm_res.all() if hasattr(pm_res, "all") else []
+        pm_rows = raw_pm_rows if isinstance(raw_pm_rows, (list, tuple)) else []
         override_count_by_ch: Dict[str, int] = {}
         blocked_count_by_ch: Dict[str, int] = {}
-        for pm in pm_list:
-            cid = str(pm.channel_id)
-            if pm.custom_price is not None:
-                override_count_by_ch[cid] = override_count_by_ch.get(cid, 0) + 1
-            if not pm.is_enabled:
-                blocked_count_by_ch[cid] = blocked_count_by_ch.get(cid, 0) + 1
+        for row in pm_rows:
+            if not row or len(row) < 3:
+                continue
+            cid = str(row[0])
+            ov_cnt = int(row[1] or 0)
+            blk_cnt = int(row[2] or 0)
+            if ov_cnt:
+                override_count_by_ch[cid] = ov_cnt
+            if blk_cnt:
+                blocked_count_by_ch[cid] = blk_cnt
 
         total_local_products = int(
             (await db.execute(select(func.count(Product.id)))).scalar_one() or 0

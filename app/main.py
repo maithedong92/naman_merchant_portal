@@ -177,6 +177,8 @@ async def lifespan(app: FastAPI):
     await _stop_worker(shopeemart_sync_worker)
     await _stop_worker(poppies_sync_worker)
     await _stop_worker(haravan_sync_worker)
+    from app.services.poppies_channel_push import cancel_pending_debounced_menu_syncs
+    await cancel_pending_debounced_menu_syncs()
     if settings.GRABMART_ENABLED:
         from app.modules.grabmart.service import grabmart_client
         await grabmart_client.close()
@@ -474,7 +476,7 @@ async def unhandled_exception_handler(request: Request, exc: Exception):
             await error_service.log_error(
                 db=session,
                 error_code="INTERNAL_SERVER_ERROR",
-                message=str(exc) or "Lỗi hệ thống không xác định",
+                message=str(exc) or f"{type(exc).__name__} (không có chi tiết)",
                 severity=ErrorSeverity.CRITICAL,
                 module=infer_module_from_path(request.url.path),
                 stack_trace=stack,
