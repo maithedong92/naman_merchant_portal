@@ -43,6 +43,84 @@ def _redact_url_secrets(text: str) -> str:
     )
 
 
+class ShopeeMartAPIError(RuntimeError):
+    """Shopee Open Platform v2 business error preserving batch per-item failure details."""
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        error_code: str = "",
+        api_message: str = "",
+        fail_error: Optional[str] = None,
+        fail_message: Optional[str] = None,
+        raw_response: Optional[Dict[str, Any]] = None,
+    ) -> None:
+        super().__init__(message)
+        self.error_code = error_code
+        self.api_message = api_message
+        self.fail_error = fail_error
+        self.fail_message = fail_message
+        self.raw_response = raw_response
+
+
+def _extract_batch_fail_detail(payload: Dict[str, Any]) -> Tuple[Optional[str], Optional[str]]:
+    """Extract the first per-order (fail_error, fail_message) from Shopee batch result_list/failure_list."""
+    if not isinstance(payload, dict):
+        return None, None
+    resp_data = payload.get("response")
+    if not isinstance(resp_data, dict):
+        return None, None
+    for list_key in ("result_list", "failure_list"):
+        items = resp_data.get(list_key)
+        if not isinstance(items, list):
+            continue
+        for item in items:
+            if not isinstance(item, dict):
+                continue
+            fail_err = str(item.get("fail_error") or "").strip() or None
+            fail_msg = str(item.get("fail_message") or item.get("failed_reason") or "").strip() or None
+            if fail_err or fail_msg:
+                return fail_err, fail_msg
+    return None, None
+
+
+def _format_awb_failure_reason(
+    fail_error: Optional[str],
+    fail_message: Optional[str],
+    fallback: Optional[str] = None,
+) -> str:
+    """Format Shopee AWB rejection code/message into concise Vietnamese without trailing period."""
+    code = str(fail_error or "").strip()
+    msg = _redact_url_secrets(str(fail_message or "").strip())
+    fallback_clean = _redact_url_secrets(str(fallback or "").strip()).rstrip(".")
+    combined = f"{code} {msg} {fallback_clean}".lower()
+
+    if (
+        "package_can_not_print" in combined
+        or "parcel has been shipped" in combined
+        or "already shipped" in combined
+        or "already been shipped" in combined
+    ):
+        return "Đơn hàng đã bàn giao tài xế nên Shopee không cho tạo mới PDF vận đơn gốc"
+    if "order_status" in combined and any(k in combined for k in ("not allow", "invalid", "cancel")):
+        return "Trạng thái đơn hàng hiện tại trên Shopee không cho phép tạo PDF vận đơn gốc"
+    if "package_not_found" in combined:
+        return "Không tìm thấy kiện hàng trên hệ thống Shopee để tạo vận đơn gốc"
+    if "tracking_number" in combined and any(k in combined for k in ("not ready", "empty", "not found")):
+        return "Shopee chưa cấp xong mã vận đơn nên chưa thể tạo PDF vận đơn gốc"
+    if "shipping_document_should_print_first" in combined:
+        return "Đơn hàng chưa từng được tạo lệnh in vận đơn gốc trên Shopee trước đó"
+
+    if code and msg and code.lower() != msg.lower():
+        return f"Shopee từ chối tạo vận đơn ({code}): {msg}".rstrip(".")
+    if code:
+        return f"Shopee từ chối tạo vận đơn ({code})".rstrip(".")
+    if msg:
+        return f"Shopee từ chối tạo vận đơn: {msg}".rstrip(".")
+    return fallback_clean or "Shopee không cấp được file PDF vận đơn gốc"
+
+
 class ShopeeMartClient:
     """
     Production-grade HTTP Client for ShopeeMart / Shopee Open Platform API v2.
@@ -865,8 +943,29 @@ class ShopeeMartClient:
 
                 if err_code:
                     safe_err_msg = _redact_url_secrets(err_msg)
+                    fail_error, fail_message = _extract_batch_fail_detail(err_json)
+                    safe_fail_msg = _redact_url_secrets(fail_message) if fail_message else None
+                    if fail_error or safe_fail_msg:
+                        detail_code = fail_error or err_code
+                        detail_msg = safe_fail_msg or safe_err_msg
+                        logger.error(
+                            f"ShopeeMart API returned error at {path}: {err_code} ({detail_code}) - {detail_msg}"
+                        )
+                        raise ShopeeMartAPIError(
+                            f"ShopeeMart Error [{detail_code}]: {detail_msg}",
+                            error_code=err_code,
+                            api_message=safe_err_msg,
+                            fail_error=fail_error,
+                            fail_message=safe_fail_msg,
+                            raw_response=err_json,
+                        )
                     logger.error(f"ShopeeMart API returned error at {path}: {err_code} - {safe_err_msg}")
-                    raise RuntimeError(f"ShopeeMart Error [{err_code}]: {safe_err_msg}")
+                    raise ShopeeMartAPIError(
+                        f"ShopeeMart Error [{err_code}]: {safe_err_msg}",
+                        error_code=err_code,
+                        api_message=safe_err_msg,
+                        raw_response=err_json,
+                    )
                 return err_json
             except Exception as ex:
                 safe_ex = _redact_url_secrets(str(ex))
@@ -2027,18 +2126,42 @@ class ShopeeMartClient:
             pass
 
         # Step 2: Create AWB print task on Shopee and poll until READY
-        create_res = await self.create_shipping_document(
-            order_sn=order_sn,
-            document_type=selected_doc_type,
-            shop_id=shop_id,
-            package_number=package_number,
-            tracking_number=tracking_number,
-        )
+        try:
+            create_res = await self.create_shipping_document(
+                order_sn=order_sn,
+                document_type=selected_doc_type,
+                shop_id=shop_id,
+                package_number=package_number,
+                tracking_number=tracking_number,
+            )
+        except ShopeeMartAPIError as api_ex:
+            raise ValueError(
+                _format_awb_failure_reason(
+                    api_ex.fail_error or api_ex.error_code,
+                    api_ex.fail_message or api_ex.api_message,
+                    fallback=str(api_ex),
+                )
+            ) from None
+        except RuntimeError as rt_ex:
+            raise ValueError(
+                _format_awb_failure_reason(None, None, fallback=str(rt_ex))
+            ) from None
+
+        fail_err, fail_msg = _extract_batch_fail_detail(create_res)
+        if fail_err or fail_msg:
+            raise ValueError(
+                _format_awb_failure_reason(
+                    fail_err or str(create_res.get("error") or ""),
+                    fail_msg or str(create_res.get("message") or ""),
+                )
+            )
         if create_res.get("error"):
-            raise ValueError(f"Shopee từ chối tạo vận đơn ({create_res.get('error')}): {create_res.get('message')}")
-        c_list = (create_res.get("response") or {}).get("result_list") or []
-        if c_list and isinstance(c_list[0], dict) and c_list[0].get("fail_error"):
-            raise ValueError(f"Shopee từ chối tạo vận đơn ({c_list[0].get('fail_error')}): {c_list[0].get('fail_message')}")
+            raise ValueError(
+                _format_awb_failure_reason(
+                    str(create_res.get("error") or ""),
+                    str(create_res.get("message") or ""),
+                )
+            )
 
         for _ in range(5):
             await asyncio.sleep(0.7)
@@ -2053,7 +2176,12 @@ class ShopeeMartClient:
                 if chk_list and isinstance(chk_list[0], dict):
                     st = str(chk_list[0].get("status") or "").upper()
                     if st == "FAILED":
-                        raise ValueError(f"Tạo PDF vận đơn Shopee thất bại: {chk_list[0].get('fail_message') or 'FAILED'}")
+                        raise ValueError(
+                            _format_awb_failure_reason(
+                                chk_list[0].get("fail_error"),
+                                chk_list[0].get("fail_message") or "FAILED",
+                            )
+                        )
                     if st == "READY":
                         break
             except ValueError:

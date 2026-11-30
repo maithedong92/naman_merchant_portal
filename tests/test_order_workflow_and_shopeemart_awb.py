@@ -24,7 +24,7 @@ from app.models.store import Store
 from app.models.user import User, UserRole
 from app.modules.haravan.sync_worker import HaravanSyncWorker
 from app.modules.shopeemart.adapter import ShopeeMartChannelAdapter
-from app.modules.shopeemart.service import ShopeeMartClient, shopeemart_client
+from app.modules.shopeemart.service import ShopeeMartAPIError, ShopeeMartClient, shopeemart_client
 from app.schemas.order import OrderFilterParams, OrderStatusUpdateSchema
 from app.services.file_service import file_service
 from app.services.haravan_order_service import HaravanOrderService, haravan_order_service
@@ -1001,3 +1001,174 @@ console.log(JSON.stringify({{ qrOverflow, addrDedup, addrSuffix }}));
     assert out["qrOverflow"] == ""
     assert out["addrDedup"] == "123 Lê Lợi, Phường Bến Nghé, Quận 1, TP. Hồ Chí Minh"
     assert out["addrSuffix"] == "123 Lê Lợi Quận 1, Hồ Chí Minh"
+
+
+@pytest.mark.asyncio
+async def test_shopeemart_call_api_preserves_batch_result_list_details():
+    sc = ShopeeMartClient()
+    sc.partner_id = "123"
+    sc.partner_key = "sec"
+    sc.shop_id = "1925850293"
+    sc.access_token = "tok"
+
+    batch_result_payload = {
+        "error": "common.batch_api_all_failed",
+        "message": "All failed, please check result_list for detail",
+        "response": {
+            "result_list": [
+                {
+                    "order_sn": "261130MW8W5670",
+                    "package_number": "OFG249718632225019",
+                    "fail_error": "logistics.package_can_not_print",
+                    "fail_message": "The package can not print now. Detail: Failed to print the shipping document because the parcel has been shipped.",
+                }
+            ]
+        },
+    }
+    resp_result_list = MagicMock(status_code=200, text=json.dumps(batch_result_payload))
+    resp_result_list.json.return_value = batch_result_payload
+
+    failure_list_payload = {
+        "error": "common.batch_api_all_failed",
+        "message": "All failed, please check failure_list for detail",
+        "response": {
+            "failure_list": [
+                {
+                    "item_id": 12345,
+                    "failed_reason": "SKU quantity invalid",
+                }
+            ]
+        },
+    }
+    resp_failure_list = MagicMock(status_code=200, text=json.dumps(failure_list_payload))
+    resp_failure_list.json.return_value = failure_list_payload
+
+    fake_http = MagicMock()
+    fake_http.request = AsyncMock(side_effect=[resp_result_list, resp_failure_list])
+
+    with (
+        patch.object(sc, "resolve_shop_and_token", AsyncMock(return_value=("1925850293", "tok"))),
+        patch.object(sc, "_get_http_client", return_value=fake_http),
+    ):
+        with pytest.raises(ShopeeMartAPIError) as exc_rl:
+            await sc.call_api("POST", "/api/v2/logistics/create_shipping_document", shop_id="1925850293", body={})
+        assert isinstance(exc_rl.value, RuntimeError)
+        assert exc_rl.value.error_code == "common.batch_api_all_failed"
+        assert exc_rl.value.fail_error == "logistics.package_can_not_print"
+        assert "parcel has been shipped" in (exc_rl.value.fail_message or "")
+        assert "logistics.package_can_not_print" in str(exc_rl.value)
+
+        with pytest.raises(ShopeeMartAPIError) as exc_fl:
+            await sc.call_api("POST", "/api/v2/product/update_stock", shop_id="1925850293", body={})
+        assert exc_fl.value.error_code == "common.batch_api_all_failed"
+        assert exc_fl.value.fail_error is None
+        assert exc_fl.value.fail_message == "SKU quantity invalid"
+        assert "SKU quantity invalid" in str(exc_fl.value)
+
+
+@pytest.mark.asyncio
+async def test_fetch_or_create_awb_surfaces_vietnamese_batch_failure_reason():
+    sc = ShopeeMartClient()
+    sc.partner_id = "123"
+    sc.partner_key = "sec"
+    sc.shop_id = "1925850293"
+    sc.access_token = "tok"
+
+    shipped_err = ShopeeMartAPIError(
+        "ShopeeMart Error [logistics.package_can_not_print]: The package can not print now.",
+        error_code="common.batch_api_all_failed",
+        api_message="All failed, please check result_list for detail",
+        fail_error="logistics.package_can_not_print",
+        fail_message="The package can not print now. Detail: Failed to print the shipping document because the parcel has been shipped.",
+    )
+    unknown_err = ShopeeMartAPIError(
+        "ShopeeMart Error [logistics.custom_reason]: Carrier maintenance.",
+        error_code="common.batch_api_all_failed",
+        api_message="All failed, please check result_list for detail",
+        fail_error="logistics.custom_reason",
+        fail_message="Carrier maintenance.",
+    )
+
+    with (
+        patch.object(sc, "get_order_detail", AsyncMock(return_value={"response": {"order_list": [{"package_list": [{"package_number": "OFG1"}]}]}})),
+        patch.object(sc, "get_tracking_number", AsyncMock(return_value={"response": {"tracking_number": "223809131"}})),
+        patch.object(sc, "get_shipping_document_parameter", AsyncMock(return_value={"response": {"result_list": [{"selectable_shipping_document_type": ["THERMAL_AIR_WAYBILL"]}]}})),
+        patch.object(sc, "download_shipping_document_bytes", AsyncMock(side_effect=ValueError("print first"))),
+        patch.object(sc, "create_shipping_document", AsyncMock(side_effect=[shipped_err, unknown_err])),
+    ):
+        with pytest.raises(ValueError) as exc_shipped:
+            await sc.fetch_or_create_shipping_document_pdf("261130MW8W5670", shop_id="1925850293")
+        assert "đã bàn giao tài xế" in str(exc_shipped.value)
+        assert "common.batch_api_all_failed" not in str(exc_shipped.value)
+
+        with pytest.raises(ValueError) as exc_unknown:
+            await sc.fetch_or_create_shipping_document_pdf("261130MW8W5670", shop_id="1925850293")
+        assert "logistics.custom_reason" in str(exc_unknown.value)
+        assert "Carrier maintenance" in str(exc_unknown.value)
+        assert "common.batch_api_all_failed" not in str(exc_unknown.value)
+        assert not str(exc_unknown.value).endswith(".")
+
+
+def test_download_shopee_awb_rbac_allows_cs_and_blocks_auditor(client, cs_user):
+    engine_order = UnifiedOrder(
+        id="sm-ord-cs-1",
+        order_code="NAM-SM-261130MW8W5670",
+        channel_order_id="261130MW8W5670",
+        display_order_id="30MW8W5670",
+        channel_id="ch-sm",
+        store_id="st-10001",
+        status=UnifiedOrderStatus.PICKED_UP,
+        customer_name="****",
+        delivery_address="****",
+        total_amount=220000.0,
+        subtotal_amount=220000.0,
+        raw_payload={"shop_id": "1925850293"},
+    )
+    mock_db = AsyncMock()
+    auditor = User(
+        id="aud-1",
+        username="auditor_hq",
+        email="auditor@namanmarket.com",
+        role=UserRole.HQ_AUDITOR.value,
+        store_id=None,
+        is_active=True,
+        is_superuser=False,
+    )
+
+    app.dependency_overrides[get_db] = lambda: mock_db
+    try:
+        # 1. CS can download Shopee AWB PDF across stores
+        app.dependency_overrides[get_current_user] = lambda: cs_user
+        app.dependency_overrides[get_current_active_user] = lambda: cs_user
+        with (
+            patch("app.modules.shopeemart.router._authorize_shopeemart_access", AsyncMock(return_value=engine_order)),
+            patch("app.modules.shopeemart.router._resolve_shop_id_for_order", AsyncMock(return_value="1925850293")),
+            patch.object(shopeemart_client, "fetch_or_create_shipping_document_pdf", AsyncMock(return_value=(b"%PDF-1.4\nCS_OK", "THERMAL_AIR_WAYBILL"))),
+        ):
+            res_ok = client.get("/api/v1/shopeemart/orders/261130MW8W5670/download-awb")
+        assert res_ok.status_code == 200
+        assert res_ok.headers["content-type"] == "application/pdf"
+        assert res_ok.content.startswith(b"%PDF")
+
+        # 2. CS receives clear 422 JSON fallback reason when Shopee rejects shipped AWB
+        reason_text = "Đơn hàng đã bàn giao tài xế nên Shopee không cho tạo mới PDF vận đơn gốc"
+        with (
+            patch("app.modules.shopeemart.router._authorize_shopeemart_access", AsyncMock(return_value=engine_order)),
+            patch("app.modules.shopeemart.router._resolve_shop_id_for_order", AsyncMock(return_value="1925850293")),
+            patch.object(shopeemart_client, "fetch_or_create_shipping_document_pdf", AsyncMock(side_effect=ValueError(reason_text))),
+        ):
+            res_422 = client.get("/api/v1/shopeemart/orders/261130MW8W5670/download-awb")
+        assert res_422.status_code == 422
+        payload_422 = res_422.json()
+        assert payload_422["error_code"] == "SHOPEE_AWB_UNAVAILABLE"
+        assert "đã bàn giao tài xế" in payload_422["message"]
+        assert payload_422["data"]["reason"] == reason_text
+        assert payload_422["data"]["fallback_template_available"] is True
+
+        # 3. HQ_AUDITOR remains blocked 403
+        app.dependency_overrides[get_current_user] = lambda: auditor
+        app.dependency_overrides[get_current_active_user] = lambda: auditor
+        res_aud = client.get("/api/v1/shopeemart/orders/261130MW8W5670/download-awb")
+        assert res_aud.status_code == 403
+    finally:
+        app.dependency_overrides.clear()

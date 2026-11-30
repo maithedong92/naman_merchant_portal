@@ -23,6 +23,7 @@ from app.api.deps import (
     get_current_active_user,
     has_cross_store_read_access,
     reject_non_channel_mutator,
+    require_order_operator,
     require_store_manager,
     require_super_admin,
 )
@@ -1324,9 +1325,8 @@ async def download_shopee_awb(
     shop_id: Optional[str] = Query(None),
     document_type: str = Query("THERMAL_AIR_WAYBILL", description="THERMAL_AIR_WAYBILL hoặc NORMAL_AIR_WAYBILL"),
     db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(get_current_active_user),
+    current_user: User = Depends(require_order_operator),
 ):
-    _reject_read_only(current_user)
     order = await _authorize_shopeemart_access(db, current_user, order_sn=order_sn, shop_id=shop_id)
     effective_shop = await _resolve_shop_id_for_order(db, order, shop_id)
     try:
@@ -1336,14 +1336,16 @@ async def download_shopee_awb(
             shop_id=effective_shop,
         )
     except (ValueError, RuntimeError) as awb_ex:
+        reason = str(awb_ex).strip().rstrip(".")
         return JSONResponse(
             status_code=422,
             content=APIResponse.fail(
-                message=f"Không thể tải PDF vận đơn gốc từ Shopee ({awb_ex}). Bạn vẫn có thể dùng mẫu phiếu in nội bộ.",
+                message=f"Không thể tải PDF vận đơn gốc từ Shopee ({reason}). Bạn vẫn có thể dùng mẫu phiếu in nội bộ.",
                 error_code="SHOPEE_AWB_UNAVAILABLE",
                 data={
                     "order_sn": order_sn,
                     "fallback_template_available": True,
+                    "reason": reason,
                 },
             ).model_dump(),
         )
