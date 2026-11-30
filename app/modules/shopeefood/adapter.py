@@ -7,7 +7,7 @@ import time
 import traceback
 from typing import Any, Dict, List, Optional, Tuple
 import httpx
-from sqlalchemy import select
+from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import defer, selectinload
 
@@ -1214,17 +1214,39 @@ async def sync_shopeefood_item_ids_from_haravan(
                 await asyncio.sleep(0.1)
 
     if include_order_fallback:
-        payloads = (await db.execute(select(HaravanOrder.payload))).scalars().all()
-        for pl in payloads:
-            if not isinstance(pl, dict):
-                continue
-            for li in pl.get("line_items") or []:
-                if not isinstance(li, dict):
-                    continue
-                sku = str(li.get("sku") or "").strip()
-                hv_pid = str(li.get("product_id") or "").strip()
+        dialect_name = ""
+        try:
+            dialect_name = str(getattr(getattr(db.get_bind(), "dialect", None), "name", "") or "").lower()
+        except Exception:
+            dialect_name = ""
+
+        if dialect_name == "postgresql":
+            hv_rows = (
+                await db.execute(
+                    text("""
+                        SELECT DISTINCT trim(li->>'sku') AS sku, trim(li->>'product_id') AS hv_pid
+                        FROM haravan_orders ho,
+                             LATERAL jsonb_array_elements(ho.payload->'line_items') AS li
+                        WHERE li->>'product_id' IS NOT NULL
+                          AND trim(COALESCE(li->>'sku', '')) != ''
+                    """)
+                )
+            ).all()
+            for sku, hv_pid in hv_rows:
                 if sku and hv_pid and sku not in sku_to_hv:
-                    sku_to_hv[sku] = (hv_pid, False)
+                    sku_to_hv[str(sku)] = (str(hv_pid), False)
+        else:
+            payloads = (await db.execute(select(HaravanOrder.payload))).scalars().all()
+            for pl in payloads:
+                if not isinstance(pl, dict):
+                    continue
+                for li in pl.get("line_items") or []:
+                    if not isinstance(li, dict):
+                        continue
+                    sku = str(li.get("sku") or "").strip()
+                    hv_pid = str(li.get("product_id") or "").strip()
+                    if sku and hv_pid and sku not in sku_to_hv:
+                        sku_to_hv[sku] = (hv_pid, False)
 
     ch_res = await db.execute(
         select(Channel).where(Channel.code.in_(get_channel_family_codes("SHOPEEFOOD")))
@@ -1260,7 +1282,9 @@ async def sync_shopeefood_item_ids_from_haravan(
         chunk_pids = matched_pids[idx : idx + 5000]
         m_rows = (
             await db.execute(
-                select(ChannelProductMapping).where(
+                select(ChannelProductMapping)
+                .options(defer(ChannelProductMapping.channel_sync_payload))
+                .where(
                     ChannelProductMapping.channel_id == sf_ch.id,
                     ChannelProductMapping.product_id.in_(chunk_pids),
                 )
