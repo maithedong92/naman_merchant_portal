@@ -331,7 +331,10 @@ async def test_shopeemart_sync_worker_keepalive_refresh_and_poll(db_session: Asy
     orig_cache = dict(shopeemart_client._token_cache)
     shopeemart_client._token_cache = {}
 
-    async def _fake_refresh(shop_id=None):
+    captured_lead_seconds = []
+
+    async def _fake_refresh(shop_id=None, min_remaining_seconds=None):
+        captured_lead_seconds.append(min_remaining_seconds)
         shopeemart_client._token_cache[str(shop_id)] = {
             "access_token": "fresh_tok_2",
             "refresh_token": "rt_worker_2",
@@ -365,5 +368,66 @@ async def test_shopeemart_sync_worker_keepalive_refresh_and_poll(db_session: Asy
     assert summary["refreshed_shops"] == ["1925848521"]
     assert summary["valid_shops"] == ["1925848521"]
     assert summary["newly_created"] == 1
+    assert captured_lead_seconds == [2400]
     mock_refresh.assert_awaited_once()
     mock_poll.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_refresh_access_token_honors_proactive_min_remaining_seconds(db_session: AsyncSession):
+    """ShopeeMart refresh must execute when TTL < min_remaining_seconds (e.g. 20m < 40m) and skip once rotated."""
+    ch = Channel(
+        code="SHOPEEMART",
+        name="ShopeeMart",
+        is_active=True,
+        config={
+            "default_shop_id": "1925848521",
+            "shop_tokens": {
+                "1925848521": {
+                    "access_token": "expiring_20m",
+                    "refresh_token": "rt_20m",
+                    "expires_at": time.time() + 1200,
+                    "unlinked": False,
+                }
+            },
+        },
+    )
+    db_session.add(ch)
+    await db_session.commit()
+
+    client = ShopeeMartClient()
+    client._load_credentials = lambda: None
+    client._load_token_cache = lambda: None
+    client._write_token_cache_file = lambda: None
+    client.partner_id = "2045141"
+    client.partner_key = "test_partner_key"
+    client.default_shop_id = "1925848521"
+    client._token_cache = {}
+
+    class _SessionCM:
+        async def __aenter__(self):
+            return db_session
+
+        async def __aexit__(self, exc_type, exc, tb):
+            return False
+
+    fake_resp = MagicMock()
+    fake_resp.status_code = 200
+    fake_resp.json.return_value = {
+        "access_token": "rotated_tok_4h",
+        "refresh_token": "rotated_rt_4h",
+        "expire_in": 14400,
+    }
+    mock_http = MagicMock()
+    mock_http.is_closed = False
+    mock_http.post = AsyncMock(return_value=fake_resp)
+    client._http_client = mock_http
+
+    with patch("app.core.database.AsyncSessionLocal", return_value=_SessionCM()):
+        tok1 = await client.refresh_access_token("1925848521", min_remaining_seconds=2400)
+        tok2 = await client.refresh_access_token("1925848521", min_remaining_seconds=2400)
+
+    assert tok1.access_token == "rotated_tok_4h"
+    assert tok1.refresh_token == "rotated_rt_4h"
+    assert tok2.access_token == "rotated_tok_4h"
+    assert mock_http.post.call_count == 1

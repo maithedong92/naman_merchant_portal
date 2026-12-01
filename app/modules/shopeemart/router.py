@@ -1197,7 +1197,8 @@ async def publish_item_to_outlets(
         item_id=payload.item_id,
         outlet_shop_id_list=payload.outlet_shop_id_list,
         price_list=payload.price_list,
-        stock_list=payload.stock_list
+        stock_list=payload.stock_list,
+        respect_limit_cooldown=False,
     )
     return APIResponse.ok(
         data=result,

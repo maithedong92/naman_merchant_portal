@@ -1432,3 +1432,67 @@ async def test_full_snapshot_sets_last_full_snapshot_at_and_worker_recovers_over
     assert calls_by_channel["SHOPEEFOOD"]["since_version"] == "v100"
 
 
+@pytest.mark.asyncio
+async def test_poppies_sync_worker_snapshots_channel_config_before_commits():
+    """Worker must snapshot channel configs as plain dicts so mid-cycle commits never raise MissingGreenlet."""
+    from datetime import datetime, timezone
+    from app.services.poppies_sync_worker import PoppiesSyncWorker
+
+    worker = PoppiesSyncWorker()
+    worker._channels_reconciled = True
+    worker._cycle_count = 0
+
+    recent_iso = datetime.now(timezone.utc).isoformat()
+    expired_flag = {"expired": False}
+
+    class _ExpiringChannel:
+        def __init__(self, code: str, config: dict):
+            self.code = code
+            self._cfg = config
+
+        @property
+        def config(self):
+            if expired_flag["expired"]:
+                raise RuntimeError("MissingGreenlet simulation: attribute expired after commit")
+            return self._cfg
+
+    ch_rows = [
+        _ExpiringChannel("STORE", {"has_partner_pricing": False, "last_snapshot_version": "v1", "last_full_snapshot_at": recent_iso}),
+        _ExpiringChannel("GRAB", {"has_partner_pricing": True, "last_snapshot_version": "v1", "last_full_snapshot_at": recent_iso}),
+        _ExpiringChannel("SHOPEEFOOD", {"has_partner_pricing": True, "last_snapshot_version": "v1", "last_full_snapshot_at": recent_iso}),
+    ]
+
+    mock_db = _make_mock_db()
+    lock_res = MagicMock()
+    lock_res.scalar.return_value = True
+    mock_db.execute.side_effect = [
+        lock_res,
+        _scalars_result(ch_rows),
+        _scalars_result(["10001"]),
+        MagicMock(),
+    ]
+
+    class _SessionCtx:
+        async def __aenter__(self):
+            return mock_db
+
+        async def __aexit__(self, exc_type, exc, tb):
+            return False
+
+    async def fake_sync_snapshot(**kwargs):
+        # Simulate an internal commit expiring all loaded Channel ORM instances after the first channel.
+        expired_flag["expired"] = True
+        return {"prices_updated": 0, "blocked_skus_count": 0}
+
+    with patch("app.services.poppies_sync_worker.AsyncSessionLocal", return_value=_SessionCtx()), \
+         patch("app.services.poppies_sync_worker.poppies_service.sync_channel_pricing_snapshot", side_effect=fake_sync_snapshot), \
+         patch("app.services.poppies_sync_worker.poppies_service.sync_stock_cttk_realtime", new_callable=AsyncMock, return_value={"inventories_updated": 0, "availability_changed_skus": []}), \
+         patch("app.services.poppies_sync_worker.poppies_service.sync_channel_names_from_poppies", new_callable=AsyncMock, return_value={"updated_count": 0}):
+        summary = await worker.sync_once(force_full=False)
+
+    assert summary["success"] is True
+    for ch_code in ("STORE", "GRAB", "SHOPEEFOOD"):
+        assert "error" not in summary["channels"][ch_code]
+
+
+

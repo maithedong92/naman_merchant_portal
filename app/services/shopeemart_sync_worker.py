@@ -22,7 +22,7 @@ from app.modules.shopeemart.service import shopeemart_client
 logger = logging.getLogger("naman_portal.shopeemart.worker")
 
 SHOPEEMART_SYNC_ADVISORY_LOCK_KEY = 20261124
-TOKEN_REFRESH_LEAD_SECONDS = 1500  # 25 minutes prior to expiry
+TOKEN_REFRESH_LEAD_SECONDS = 2400  # 40 minutes prior to expiry (> 30m health warning threshold)
 
 
 class ShopeeMartSyncWorker:
@@ -76,7 +76,10 @@ class ShopeeMartSyncWorker:
                     exp_ts = float(entry.get("expires_at") or 0.0)
                     if exp_ts <= (now + TOKEN_REFRESH_LEAD_SECONDS):
                         try:
-                            await shopeemart_client.refresh_access_token(shop_id=str(sid))
+                            await shopeemart_client.refresh_access_token(
+                                shop_id=str(sid),
+                                min_remaining_seconds=TOKEN_REFRESH_LEAD_SECONDS,
+                            )
                             refreshed_shops.append(str(sid))
                         except Exception as ex:
                             refresh_errors.append({"shop_id": str(sid), "error": str(ex)})

@@ -29,6 +29,7 @@ TOKEN_STORE_PATH = Path("data/shopeemart_tokens.json")
 CREDENTIALS_STORE_PATH = Path("data/shopeemart_credentials.json")
 MAX_IMAGE_DOWNLOAD_BYTES = 15 * 1024 * 1024  # 15 MB
 TOKEN_REFRESH_ADVISORY_LOCK_KEY = 20261123
+OUTLET_LISTING_LIMIT_COOLDOWN_SECONDS = 6 * 3600
 
 
 def _redact_url_secrets(text: str) -> str:
@@ -149,9 +150,26 @@ class ShopeeMartClient:
         self.mart_shop_id: str = ""
         # Token cache format: {shop_id: {"access_token": str, "refresh_token": str, "expires_at": float}}
         self._token_cache: Dict[str, Dict[str, Any]] = {}
+        self._outlet_listing_limit_until: Dict[int, float] = {}
         self._http_client: Optional[httpx.AsyncClient] = None
         self._load_credentials()
         self._load_token_cache()
+
+    def is_outlet_listing_limit_active(self, outlet_shop_id: int) -> bool:
+        """Return True while auto-publish to an outlet shop is cooled down after MPSKU limit."""
+        sid = int(outlet_shop_id)
+        until = float(self._outlet_listing_limit_until.get(sid, 0.0) or 0.0)
+        if until <= time.time():
+            self._outlet_listing_limit_until.pop(sid, None)
+            return False
+        return True
+
+    def clear_outlet_listing_limit_cooldown(self, outlet_shop_id: Optional[int] = None) -> None:
+        """Clear outlet MPSKU listing limit cooldown for one outlet or all outlets."""
+        if outlet_shop_id is None:
+            self._outlet_listing_limit_until.clear()
+        else:
+            self._outlet_listing_limit_until.pop(int(outlet_shop_id), None)
 
     def get_mart_shop_id(self) -> str:
         """Return configured Shopee Mart shop ID, falling back to default_shop_id."""
@@ -437,7 +455,11 @@ class ShopeeMartClient:
             authorized_shop_ids=authorized_shop_ids,
         )
 
-    async def _do_refresh_access_token_locked(self, shop_id: Optional[str] = None) -> ShopeeMartTokenResponse:
+    async def _do_refresh_access_token_locked(
+        self,
+        shop_id: Optional[str] = None,
+        min_remaining_seconds: float = 300.0,
+    ) -> ShopeeMartTokenResponse:
         """Execute Shopee OAuth refresh under advisory lock after re-hydrating latest DB tokens."""
         await self.hydrate_from_db()
 
@@ -452,7 +474,8 @@ class ShopeeMartClient:
         # Another worker may have already rotated & persisted a fresh token while we waited
         now = time.time()
         exp_ts = float(cached.get("expires_at") or 0)
-        if not cached.get("unlinked") and cached.get("access_token") and exp_ts > (now + 300):
+        skip_threshold = max(300.0, float(min_remaining_seconds or 300.0))
+        if not cached.get("unlinked") and cached.get("access_token") and exp_ts > (now + skip_threshold):
             return ShopeeMartTokenResponse(
                 access_token=str(cached["access_token"]),
                 refresh_token=str(cached.get("refresh_token") or ""),
@@ -524,7 +547,11 @@ class ShopeeMartClient:
             shop_id=int(target_shop)
         )
 
-    async def refresh_access_token(self, shop_id: Optional[str] = None) -> ShopeeMartTokenResponse:
+    async def refresh_access_token(
+        self,
+        shop_id: Optional[str] = None,
+        min_remaining_seconds: float = 300.0,
+    ) -> ShopeeMartTokenResponse:
         """
         Proactively refresh an expiring Shopee access token using its refresh token.
         Endpoint: POST /api/v2/auth/access_token/get
@@ -556,14 +583,20 @@ class ShopeeMartClient:
                     and lock_session.bind.dialect.name == "postgresql"
                 )
                 if not is_pg:
-                    return await self._do_refresh_access_token_locked(shop_id=shop_id)
+                    return await self._do_refresh_access_token_locked(
+                        shop_id=shop_id,
+                        min_remaining_seconds=min_remaining_seconds,
+                    )
 
                 await lock_session.execute(
                     text("SELECT pg_advisory_lock(:lock_id)"),
                     {"lock_id": TOKEN_REFRESH_ADVISORY_LOCK_KEY},
                 )
                 try:
-                    return await self._do_refresh_access_token_locked(shop_id=shop_id)
+                    return await self._do_refresh_access_token_locked(
+                        shop_id=shop_id,
+                        min_remaining_seconds=min_remaining_seconds,
+                    )
                 finally:
                     try:
                         await lock_session.execute(
@@ -577,7 +610,10 @@ class ShopeeMartClient:
             if isinstance(lock_ex, (ValueError, RuntimeError)):
                 raise
             logger.debug(f"Proceeding without PostgreSQL advisory lock during Shopee token refresh: {lock_ex}")
-            return await self._do_refresh_access_token_locked(shop_id=shop_id)
+            return await self._do_refresh_access_token_locked(
+                shop_id=shop_id,
+                min_remaining_seconds=min_remaining_seconds,
+            )
 
     def _is_valid_live_entry(self, entry: Any) -> bool:
         if not isinstance(entry, dict) or entry.get("unlinked"):
@@ -1680,6 +1716,7 @@ class ShopeeMartClient:
         outlet_stock_map: Optional[Dict[int, int]] = None,
         item_status: str = "NORMAL",
         mart_model_ids: Optional[List[int]] = None,
+        respect_limit_cooldown: bool = True,
     ) -> Dict[str, Any]:
         """
         Publish created Mart item to one or more Outlet Shops.
@@ -1726,6 +1763,15 @@ class ShopeeMartClient:
         failed_outlets: List[Dict[str, Any]] = []
         for raw_outlet_sid in outlet_shop_id_list:
             outlet_sid = int(raw_outlet_sid)
+            if respect_limit_cooldown and self.is_outlet_listing_limit_active(outlet_sid):
+                failed_outlets.append(
+                    {
+                        "outlet_shop_id": outlet_sid,
+                        "error": "outlet_listing_limit_cooldown",
+                        "skipped": True,
+                    }
+                )
+                continue
             attempt_mids = [discovered_mid] if (discovered_mid and target_mids == [0]) else target_mids
             try:
                 try:
@@ -1758,9 +1804,20 @@ class ShopeeMartClient:
                     "response": resp,
                 }
             except Exception as ex:
-                logger.warning(
-                    f"Could not publish Mart item {item_id} to outlet shop {outlet_sid}: {ex}"
-                )
+                err_low = str(ex).lower()
+                if "exceeds listing limit" in err_low or "lockid: 4" in err_low:
+                    self._outlet_listing_limit_until[outlet_sid] = (
+                        time.time() + OUTLET_LISTING_LIMIT_COOLDOWN_SECONDS
+                    )
+                    logger.warning(
+                        f"Outlet shop {outlet_sid} reached ShopeeMart MPSKU listing limit; "
+                        f"pausing auto-publish for {OUTLET_LISTING_LIMIT_COOLDOWN_SECONDS // 3600}h "
+                        f"(item {item_id}): {ex}"
+                    )
+                else:
+                    logger.warning(
+                        f"Could not publish Mart item {item_id} to outlet shop {outlet_sid}: {ex}"
+                    )
                 failed_outlets.append({"outlet_shop_id": outlet_sid, "error": str(ex)})
 
         return {

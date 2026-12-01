@@ -418,3 +418,55 @@ async def test_poppies_channel_status_webhook_alias_auth_and_forwarding(db_sessi
                     assert mock_proc.await_args.kwargs["event_id_header"] == "evt-alias-1"
     finally:
         app.dependency_overrides.clear()
+
+
+@pytest.mark.asyncio
+async def test_shopeemart_publish_item_to_outlet_shop_enters_cooldown_on_listing_limit():
+    """MPSKU lockID: 4 puts outlet into auto-publish cooldown while still allowing forced manual retries."""
+    sm = ShopeeMartClient()
+    sm.partner_id = "20123"
+    sm.partner_key = "secret"
+    sm._token_cache = {"1925848521": {"access_token": "tok", "expires_at": 9999999999}}
+
+    mock_call = AsyncMock(
+        side_effect=RuntimeError(
+            "ShopeeMart Error [product.error_busi]: external system business error : "
+            "call marketplace.listing.upload.product error: lock: {itemID: 0, "
+            "[lockID: 4, msg: shop's current MPSKU number exceeds listing limit, cannot publish MPSKU]}"
+        )
+    )
+
+    with patch.object(sm, "call_api", mock_call):
+        res1 = await sm.publish_item_to_outlet_shop(
+            shop_id="1925848521",
+            item_id=54672460173,
+            outlet_shop_id_list=[1925850299],
+        )
+        assert res1["error_count"] == 1
+        assert mock_call.await_count == 1
+        assert sm.is_outlet_listing_limit_active(1925850299) is True
+
+        res2 = await sm.publish_item_to_outlet_shop(
+            shop_id="1925848521",
+            item_id=54672460174,
+            outlet_shop_id_list=[1925850299],
+        )
+        assert res2["error_count"] == 1
+        assert mock_call.await_count == 1
+        assert res2["failed_outlets"] == [
+            {
+                "outlet_shop_id": 1925850299,
+                "error": "outlet_listing_limit_cooldown",
+                "skipped": True,
+            }
+        ]
+
+        res3 = await sm.publish_item_to_outlet_shop(
+            shop_id="1925848521",
+            item_id=54672460175,
+            outlet_shop_id_list=[1925850299],
+            respect_limit_cooldown=False,
+        )
+        assert res3["error_count"] == 1
+        assert mock_call.await_count == 2
+

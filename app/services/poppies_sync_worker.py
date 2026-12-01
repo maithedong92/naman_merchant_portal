@@ -109,7 +109,10 @@ class PoppiesSyncWorker:
                     c.code: (c.config or {}).get("last_snapshot_version")
                     for c in ch_rows
                 }
-                channel_by_code: Dict[str, Channel] = {c.code: c for c in ch_rows}
+                # Snapshot configs as plain dicts before loop commits/rollbacks expire ORM rows.
+                config_by_code: Dict[str, Dict[str, Any]] = {
+                    c.code: dict(c.config or {}) for c in ch_rows
+                }
 
                 raw_branch_codes = list(
                     (
@@ -132,11 +135,7 @@ class PoppiesSyncWorker:
                         and not overdue_full_used
                         and last_ver_by_code.get(ch_code)
                     ):
-                        ch_obj_cfg = (
-                            (channel_by_code[ch_code].config or {})
-                            if ch_code in channel_by_code
-                            else {}
-                        )
+                        ch_obj_cfg = config_by_code.get(ch_code) or {}
                         last_full_raw = ch_obj_cfg.get("last_full_snapshot_at")
                         is_overdue = (
                             not isinstance(last_full_raw, str)
@@ -166,13 +165,13 @@ class PoppiesSyncWorker:
                             else last_ver_by_code.get(ch_code)
                         )
                         ch_meta = get_canonical_channel_meta(ch_code) or {}
-                        ch_obj = channel_by_code.get(ch_code)
+                        ch_cfg = config_by_code.get(ch_code)
                         ch_has_partner_pricing = bool(
-                            (ch_obj.config or {}).get(
+                            ch_cfg.get(
                                 "has_partner_pricing",
                                 ch_meta.get("has_partner_pricing", False),
                             )
-                            if ch_obj is not None
+                            if ch_cfg is not None
                             else ch_meta.get("has_partner_pricing", False)
                         )
                         # Only prefer lightweight `/price-book` for STORE-inherited channels;
@@ -204,6 +203,10 @@ class PoppiesSyncWorker:
                         }
                     except Exception as ch_ex:
                         logger.warning(f"Poppies background pricing sync skipped {ch_code}: {ch_ex}")
+                        try:
+                            await db.rollback()
+                        except Exception:
+                            pass
                         synced_channels[ch_code] = {"error": str(ch_ex)}
                     if since_ver is None:
                         gc.collect()
