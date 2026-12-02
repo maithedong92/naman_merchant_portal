@@ -1,21 +1,18 @@
-import asyncio
-from collections import OrderedDict
+from collections import OrderedDict, defaultdict
 import json
 import logging
 import re
 import time
 import traceback
-from typing import Any, Dict, List, Optional, Tuple
-import httpx
-from sqlalchemy import select, text
+from typing import Any, Dict, List, Optional, Set, Tuple
+import unicodedata
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import defer, selectinload
 
-from app.core.config import get_settings
 from app.core.exceptions import ValidationError
 from app.interfaces.channel_adapter import BaseChannelAdapter
 from app.models.channel import Channel
-from app.models.haravan_order import HaravanOrder
 from app.models.inventory import StoreInventory
 from app.models.operational_error import ErrorSeverity
 from app.models.order import UnifiedOrder, UnifiedOrderStatus
@@ -43,6 +40,14 @@ from app.services.poppies_channels import (
 from app.modules.shopeefood.service import shopeefood_client
 
 logger = logging.getLogger("naman_portal.modules.shopeefood.adapter")
+
+# Official ShopeeFood numeric restaurant_id per Nam An store code
+SHOPEEFOOD_RESTAURANT_ID_BY_STORE_CODE: Dict[str, int] = {
+    "10001": 632674,
+    "10004": 1121836,
+    "10005": 1144724,
+    "10006": 632669,
+}
 
 # In-memory store menu cache for ShopeeFood pull requests (/shopeefoodapi/{store_code}.json)
 _shopeefood_menu_cache: "OrderedDict[str, Dict[str, Any]]" = OrderedDict()
@@ -1144,185 +1149,241 @@ class ShopeeFoodChannelAdapter(BaseChannelAdapter):
             return False
 
 
-async def sync_shopeefood_item_ids_from_haravan(
+def _normalize_dish_name(value: Any) -> str:
+    """Normalize dish/product titles with NFC Unicode, lowercase, and collapsed spaces."""
+    cleaned = unicodedata.normalize("NFC", str(value or "")).strip().lower()
+    return re.sub(r"\s+", " ", cleaned)
+
+
+async def remap_shopeefood_partner_ids_to_sku(
     db: AsyncSession,
     *,
-    include_order_fallback: bool = True,
-    page_size: int = 50,
-    max_pages: int = 2000,
+    legacy_id_to_sku: Optional[Dict[str, str]] = None,
+    store_codes: Optional[List[str]] = None,
+    batch_size: int = 100,
+    dry_run: bool = False,
 ) -> Dict[str, Any]:
     """
-    Populate `ChannelProductMapping.channel_item_id` for `SHOPEEFOOD` using Haravan
-    `product.id` values (matching ShopeeFood's legacy 10-digit `partner_dish_id`).
+    Migrate ShopeeFood `partner_dish_id` directly to Poppies `Product.sku` via S2S API
+    `POST /s2s/dish/update_partner_id_mappings`, and clear legacy `channel_item_id` values.
     """
-    settings = get_settings()
-    token = (getattr(settings, "HARAVAN_TOKEN", "") or "").strip()
-    base_url = (
-        getattr(settings, "HARAVAN_BASE_URL", "https://apis.haravan.com/com") or ""
-    ).strip().rstrip("/")
-
-    # Track `(haravan_product_id, is_published)` so published items win over duplicates
-    sku_to_hv: Dict[str, Tuple[str, bool]] = {}
-    haravan_products_scanned = 0
-
-    if token and base_url:
-        headers = {"Authorization": f"Bearer {token}", "Accept": "application/json"}
-        # Haravan `/products.json` sorts DESC by ID and caps responses at 50/page, so paginate via `page`.
-        page = 1
-        seen_first_ids: set[str] = set()
-        async with httpx.AsyncClient(timeout=25.0) as hc:
-            while page <= max_pages:
-                resp = None
-                for attempt in range(4):
-                    resp = await hc.get(
-                        f"{base_url}/products.json",
-                        params={
-                            "limit": page_size,
-                            "page": page,
-                            "fields": "id,published_at,variants",
-                        },
-                        headers=headers,
-                    )
-                    if (resp.status_code == 429 or resp.status_code >= 500) and attempt < 3:
-                        await asyncio.sleep(float(2 ** attempt))
-                        continue
-                    break
-                if resp is None or resp.status_code != 200:
-                    raise RuntimeError(
-                        f"Haravan products fetch failed (page={page}, status={getattr(resp, 'status_code', None)})"
-                    )
-                products = (resp.json() or {}).get("products") or []
-                if not products:
-                    break
-                first_id = str(products[0].get("id") or "").strip()
-                if first_id and first_id in seen_first_ids:
-                    break
-                if first_id:
-                    seen_first_ids.add(first_id)
-                haravan_products_scanned += len(products)
-                for prod in products:
-                    hv_pid = str(prod.get("id") or "").strip()
-                    if not hv_pid:
-                        continue
-                    is_pub = bool(prod.get("published_at"))
-                    for var in prod.get("variants") or []:
-                        sku = str(var.get("sku") or "").strip()
-                        if not sku:
-                            continue
-                        prev = sku_to_hv.get(sku)
-                        if prev is None or (is_pub and not prev[1]):
-                            sku_to_hv[sku] = (hv_pid, is_pub)
-                if len(products) < page_size:
-                    break
-                page += 1
-                await asyncio.sleep(0.05)
-
-    if include_order_fallback:
-        dialect_name = ""
-        try:
-            dialect_name = str(getattr(getattr(db.get_bind(), "dialect", None), "name", "") or "").lower()
-        except Exception:
-            dialect_name = ""
-
-        if dialect_name == "postgresql":
-            hv_rows = (
-                await db.execute(
-                    text("""
-                        SELECT DISTINCT trim(li->>'sku') AS sku, trim(li->>'product_id') AS hv_pid
-                        FROM haravan_orders ho,
-                             LATERAL jsonb_array_elements(ho.payload->'line_items') AS li
-                        WHERE li->>'product_id' IS NOT NULL
-                          AND trim(COALESCE(li->>'sku', '')) != ''
-                    """)
-                )
-            ).all()
-            for sku, hv_pid in hv_rows:
-                if sku and hv_pid and sku not in sku_to_hv:
-                    sku_to_hv[str(sku)] = (str(hv_pid), False)
-        else:
-            payloads = (await db.execute(select(HaravanOrder.payload))).scalars().all()
-            for pl in payloads:
-                if not isinstance(pl, dict):
-                    continue
-                for li in pl.get("line_items") or []:
-                    if not isinstance(li, dict):
-                        continue
-                    sku = str(li.get("sku") or "").strip()
-                    hv_pid = str(li.get("product_id") or "").strip()
-                    if sku and hv_pid and sku not in sku_to_hv:
-                        sku_to_hv[sku] = (hv_pid, False)
-
-    ch_res = await db.execute(
-        select(Channel).where(Channel.code.in_(get_channel_family_codes("SHOPEEFOOD")))
+    prod_res = await db.execute(
+        select(Product).options(
+            defer(Product.metadata_json),
+            defer(Product.description),
+            defer(Product.image_url),
+        )
     )
-    sf_ch = await resolve_channel_from_db_result(ch_res, "SHOPEEFOOD")
-    if sf_ch is None:
-        return {
-            "success": False,
-            "error": "SHOPEEFOOD channel not found",
-            "haravan_products_scanned": haravan_products_scanned,
-            "sku_pairs_found": len(sku_to_hv),
-            "matched_products": 0,
-            "mappings_updated": 0,
-            "mappings_created": 0,
+    products = prod_res.scalars().all()
+    prod_by_sku: Dict[str, Product] = {}
+    active_by_norm_name: Dict[str, List[str]] = defaultdict(list)
+    for prod in products:
+        sku_val = str(getattr(prod, "sku", "") or "").strip()
+        if not sku_val:
+            continue
+        prod_by_sku[sku_val] = prod
+        if getattr(prod, "is_active", False):
+            norm_n = _normalize_dish_name(getattr(prod, "name", ""))
+            if norm_n:
+                active_by_norm_name[norm_n].append(sku_val)
+
+    legacy_map: Dict[str, str] = {
+        str(k).strip(): str(v).strip()
+        for k, v in (legacy_id_to_sku or {}).items()
+        if str(k).strip() and str(v).strip()
+    }
+
+    target_stores = list(store_codes) if store_codes else list(SHOPEEFOOD_RESTAURANT_ID_BY_STORE_CODE.keys())
+    safe_batch = max(1, int(batch_size or 100))
+    per_store: Dict[str, Dict[str, Any]] = {}
+    remapped_skus: Set[str] = set()
+    already_sku_global: Set[str] = set()
+    remapped_total = 0
+    any_store_succeeded = False
+
+    for store_code in target_stores:
+        restaurant_id = SHOPEEFOOD_RESTAURANT_ID_BY_STORE_CODE.get(store_code)
+        if restaurant_id is None:
+            per_store[store_code] = {
+                "success": False,
+                "error": f"Unknown ShopeeFood store_code '{store_code}'",
+                "remapped": 0,
+                "already_sku": 0,
+                "skipped_duplicates": [],
+                "unmatched": [],
+                "failed_items": [],
+            }
+            continue
+
+        dishes_resp = await shopeefood_client.get_dishes(partner_restaurant_id=store_code)
+        if not isinstance(dishes_resp, dict) or dishes_resp.get("result") != "success":
+            per_store[store_code] = {
+                "success": False,
+                "restaurant_id": restaurant_id,
+                "error": dishes_resp,
+                "remapped": 0,
+                "already_sku": 0,
+                "skipped_duplicates": [],
+                "unmatched": [],
+                "failed_items": [],
+            }
+            continue
+
+        dishes = (dishes_resp.get("reply") or {}).get("dishes") or []
+        already_skus: Set[str] = set()
+        already_sku_count = 0
+        raw_candidates: List[Tuple[str, Dict[str, Any]]] = []
+        unmatched: List[Dict[str, Any]] = []
+        skipped_duplicates: List[Dict[str, Any]] = []
+
+        for dish in dishes:
+            curr_pid = str(dish.get("partner_dish_id") or "").strip()
+            if curr_pid and curr_pid in prod_by_sku:
+                already_sku_count += 1
+                already_skus.add(curr_pid)
+                already_sku_global.add(curr_pid)
+                continue
+
+            resolved_sku: Optional[str] = None
+            cand_sku = legacy_map.get(curr_pid)
+            if cand_sku and cand_sku in prod_by_sku:
+                resolved_sku = cand_sku
+            else:
+                name_cands = active_by_norm_name.get(_normalize_dish_name(dish.get("name")), [])
+                if len(name_cands) == 1:
+                    resolved_sku = name_cands[0]
+
+            if not resolved_sku:
+                unmatched.append({
+                    "dish_id": dish.get("dish_id"),
+                    "partner_dish_id": curr_pid,
+                    "name": dish.get("name"),
+                    "is_active": dish.get("is_active"),
+                })
+                continue
+
+            raw_candidates.append((resolved_sku, dish))
+
+        candidates_by_sku: Dict[str, List[Dict[str, Any]]] = defaultdict(list)
+        for sku_val, dish in raw_candidates:
+            if sku_val in already_skus:
+                skipped_duplicates.append({
+                    "sku": sku_val,
+                    "dish_id": dish.get("dish_id"),
+                    "partner_dish_id": dish.get("partner_dish_id"),
+                    "name": dish.get("name"),
+                    "reason": "sku_already_live_on_shopeefood",
+                })
+                continue
+            candidates_by_sku[sku_val].append(dish)
+
+        to_remap: List[Dict[str, Any]] = []
+        for sku_val, cands in candidates_by_sku.items():
+            ranked = sorted(
+                cands,
+                key=lambda d: (
+                    0 if bool(d.get("is_active")) else 1,
+                    1 if str(d.get("name") or "").strip().lower().startswith(("org ", "chips ")) else 0,
+                    int(d.get("dish_id") or 0),
+                ),
+            )
+            winner = ranked[0]
+            to_remap.append({
+                "dish_id": int(winner["dish_id"]),
+                "partner_dish_id": sku_val,
+            })
+            for loser in ranked[1:]:
+                skipped_duplicates.append({
+                    "sku": sku_val,
+                    "dish_id": loser.get("dish_id"),
+                    "partner_dish_id": loser.get("partner_dish_id"),
+                    "name": loser.get("name"),
+                    "reason": f"duplicate_kept_{winner.get('dish_id')}",
+                })
+
+        store_remapped = 0
+        failed_items: List[Dict[str, Any]] = []
+        if not dry_run and to_remap:
+            for idx in range(0, len(to_remap), safe_batch):
+                chunk = to_remap[idx : idx + safe_batch]
+                upd_resp = await shopeefood_client.update_partner_id_mappings(
+                    restaurant_id=restaurant_id,
+                    dishes=chunk,
+                )
+                if isinstance(upd_resp, dict) and upd_resp.get("result") == "success":
+                    store_remapped += len(chunk)
+                    remapped_skus.update(item["partner_dish_id"] for item in chunk)
+                else:
+                    for single_item in chunk:
+                        single_resp = await shopeefood_client.update_partner_id_mappings(
+                            restaurant_id=restaurant_id,
+                            dishes=[single_item],
+                        )
+                        if isinstance(single_resp, dict) and single_resp.get("result") == "success":
+                            store_remapped += 1
+                            remapped_skus.add(single_item["partner_dish_id"])
+                        else:
+                            failed_items.append({
+                                "dish_id": single_item["dish_id"],
+                                "partner_dish_id": single_item["partner_dish_id"],
+                                "response": single_resp,
+                            })
+        elif dry_run:
+            store_remapped = len(to_remap)
+
+        any_store_succeeded = True
+        remapped_total += store_remapped
+        per_store[store_code] = {
+            "success": len(failed_items) == 0,
+            "restaurant_id": restaurant_id,
+            "total_dishes": len(dishes),
+            "already_sku": already_sku_count,
+            "candidates": len(to_remap),
+            "remapped": store_remapped,
+            "skipped_duplicates_count": len(skipped_duplicates),
+            "skipped_duplicates": skipped_duplicates,
+            "unmatched_count": len(unmatched),
+            "unmatched": unmatched,
+            "failed_count": len(failed_items),
+            "failed_items": failed_items,
         }
 
-    skus_all = list(sku_to_hv.keys())
-    pid_by_sku: Dict[str, str] = {}
-    for idx in range(0, len(skus_all), 5000):
-        chunk = skus_all[idx : idx + 5000]
-        rows = (
-            await db.execute(
-                select(Product.id, Product.sku).where(Product.sku.in_(chunk))
-            )
-        ).all()
-        for p_id, p_sku in rows:
-            if p_sku:
-                pid_by_sku[str(p_sku)] = str(p_id)
-
-    matched_pids = list(pid_by_sku.values())
-    existing_by_pid: Dict[str, ChannelProductMapping] = {}
-    for idx in range(0, len(matched_pids), 5000):
-        chunk_pids = matched_pids[idx : idx + 5000]
-        m_rows = (
-            await db.execute(
+    cleared_legacy_mappings = 0
+    if not dry_run and any_store_succeeded:
+        ch_res = await db.execute(
+            select(Channel).where(Channel.code.in_(get_channel_family_codes("SHOPEEFOOD")))
+        )
+        sf_ch = await resolve_channel_from_db_result(ch_res, "SHOPEEFOOD")
+        if sf_ch is not None:
+            is_full_store_run = set(target_stores) >= set(SHOPEEFOOD_RESTAURANT_ID_BY_STORE_CODE.keys())
+            cpm_stmt = (
                 select(ChannelProductMapping)
                 .options(defer(ChannelProductMapping.channel_sync_payload))
                 .where(
                     ChannelProductMapping.channel_id == sf_ch.id,
-                    ChannelProductMapping.product_id.in_(chunk_pids),
+                    ChannelProductMapping.channel_item_id.isnot(None),
                 )
             )
-        ).scalars().all()
-        for m in m_rows:
-            existing_by_pid[str(m.product_id)] = m
+            if not is_full_store_run:
+                target_skus = remapped_skus | already_sku_global
+                target_pids = [
+                    prod_by_sku[s].id for s in target_skus if s in prod_by_sku and getattr(prod_by_sku[s], "id", None)
+                ]
+                cpm_stmt = cpm_stmt.where(ChannelProductMapping.product_id.in_(target_pids)) if target_pids else None
 
-    mappings_updated = 0
-    mappings_created = 0
-    for sku, prod_id in pid_by_sku.items():
-        hv_pid = sku_to_hv[sku][0]
-        existing = existing_by_pid.get(prod_id)
-        if existing is not None:
-            if str(existing.channel_item_id or "").strip() != hv_pid:
-                existing.channel_item_id = hv_pid
-                mappings_updated += 1
-        else:
-            db.add(
-                ChannelProductMapping(
-                    product_id=prod_id,
-                    channel_id=sf_ch.id,
-                    channel_item_id=hv_pid,
-                    is_enabled=True,
-                )
-            )
-            mappings_created += 1
+            if cpm_stmt is not None:
+                m_rows = (await db.execute(cpm_stmt)).scalars().all()
+                for m in m_rows:
+                    if m.channel_item_id is not None:
+                        m.channel_item_id = None
+                        cleared_legacy_mappings += 1
+            await db.commit()
 
-    await db.commit()
     return {
-        "success": True,
-        "haravan_products_scanned": haravan_products_scanned,
-        "sku_pairs_found": len(sku_to_hv),
-        "matched_products": len(pid_by_sku),
-        "mappings_updated": mappings_updated,
-        "mappings_created": mappings_created,
+        "success": any_store_succeeded,
+        "dry_run": dry_run,
+        "stores_processed": len(target_stores),
+        "remapped_total": remapped_total,
+        "cleared_legacy_mappings": cleared_legacy_mappings,
+        "per_store": per_store,
     }

@@ -15,7 +15,7 @@ from app.models.store import Store, StoreChannelMapping
 from app.modules.shopeefood.adapter import (
     ShopeeFoodChannelAdapter,
     _shopeefood_menu_cache,
-    sync_shopeefood_item_ids_from_haravan,
+    remap_shopeefood_partner_ids_to_sku,
 )
 from app.modules.shopeefood.service import ShopeeFoodClient, shopeefood_client
 from app.services.channel_service import channel_service
@@ -620,91 +620,158 @@ async def test_shopeefood_reconciles_amount_change_on_update_type_2():
 
 
 @pytest.mark.asyncio
-async def test_sync_shopeefood_item_ids_from_haravan_paginates_pages():
-    """sync_shopeefood_item_ids_from_haravan paginates via limit=50&page=N and prefers published items."""
-    requested_params = []
-    filler_products = [
-        {"id": 1078000010 + i, "published_at": "2024-01-01T00:00:00Z", "variants": [{"sku": f"FILLER-{i}"}]}
-        for i in range(49)
-    ]
-    page1_products = [
-        {"id": 1078000001, "published_at": None, "variants": [{"sku": "290000129000"}]},
-        *filler_products,
-    ]
-    page2_products = [
-        {"id": 1016036118, "published_at": "2023-01-01T00:00:00Z", "variants": [{"sku": "290000129000"}]},
-        {"id": 1040989407, "published_at": "2023-01-01T00:00:00Z", "variants": [{"sku": "290015576000"}]},
-    ]
+async def test_shopeefood_client_dish_mapping_endpoints():
+    """Verify S2S v7.0.2 dish listing and partner_dish_id mapping endpoints & payloads."""
+    sf = ShopeeFoodClient()
+    sf.base_url = "https://partner-api.shopeefood.example"
+    sf.app_id = "10045"
+    sf.app_key = "5feceb66ffc86f38d952786c6d696c79"
 
-    class FakeHttpClient:
-        def __init__(self, *args, **kwargs):
-            pass
+    calls = []
 
-        async def __aenter__(self):
-            return self
+    async def fake_request(method, url, headers=None, content=None, timeout=15.0):
+        calls.append({
+            "method": method,
+            "url": url,
+            "headers": dict(headers or {}),
+            "content": content.decode("utf-8") if isinstance(content, (bytes, bytearray)) else content,
+        })
+        return SimpleNamespace(
+            status_code=200,
+            raise_for_status=lambda: None,
+            json=lambda: {"result": "success", "reply": {"dishes": []}},
+        )
 
-        async def __aexit__(self, exc_type, exc, tb):
-            return False
+    fake_http = SimpleNamespace(is_closed=False, request=fake_request)
+    with patch.object(sf, "_get_http_client", return_value=fake_http):
+        await sf.get_dishes(partner_restaurant_id="10001")
+        await sf.get_partner_id_mappings(restaurant_id=632674)
+        await sf.update_partner_id_mappings(
+            restaurant_id=632674,
+            dishes=[{"dish_id": "279581896", "partner_dish_id": " 290015100000 "}],
+        )
 
-        async def get(self, url, params=None, headers=None):
-            requested_params.append(dict(params or {}))
-            page = (params or {}).get("page")
-            if page == 1:
-                return SimpleNamespace(status_code=200, json=lambda: {"products": page1_products})
-            if page == 2:
-                return SimpleNamespace(status_code=200, json=lambda: {"products": page2_products})
-            return SimpleNamespace(status_code=200, json=lambda: {"products": []})
+    assert len(calls) == 3
+    assert calls[0]["method"] == "GET"
+    assert calls[0]["url"] == "https://partner-api.shopeefood.example/s2s/dish/get?partner_restaurant_id=10001"
+    assert calls[0]["headers"]["Authorization"].startswith("Signature ")
+
+    assert calls[1]["method"] == "GET"
+    assert calls[1]["url"] == "https://partner-api.shopeefood.example/s2s/dish/get_partner_id_mappings?restaurant_id=632674"
+
+    assert calls[2]["method"] == "POST"
+    assert calls[2]["url"] == "https://partner-api.shopeefood.example/s2s/dish/update_partner_id_mappings"
+    assert json.loads(calls[2]["content"]) == {
+        "restaurant_id": 632674,
+        "dishes": [{"dish_id": 279581896, "partner_dish_id": "290015100000"}],
+    }
+
+
+@pytest.mark.asyncio
+async def test_remap_shopeefood_partner_ids_to_sku_deduplicates_and_clears_legacy_item_ids():
+    """remap_shopeefood_partner_ids_to_sku maps unique dishes to SKU and clears legacy Haravan IDs."""
+    p_made = Product(
+        id="p-made",
+        sku="290015100000",
+        name="Vỏ hạt mã đề hữu cơ Dragon Superfoods 150g",
+        base_price=299900,
+        is_active=True,
+    )
+    p_caird = Product(
+        id="p-caidun",
+        sku="290020510000",
+        name="Cải Dún Hữu Cơ Danny 300G",
+        base_price=49000,
+        is_active=True,
+    )
+    p_already = Product(
+        id="p-already",
+        sku="290000129000",
+        name="Mì sợi Barilla 500g",
+        base_price=79900,
+        is_active=True,
+    )
 
     sf_ch = Channel(id="ch-sf", code="SHOPEEFOOD", name="ShopeeFood")
-    existing_map = ChannelProductMapping(
-        id="m-1",
-        product_id="p-barilla",
-        channel_id="ch-sf",
-        channel_item_id="290000129000",
-        is_enabled=True,
+    m1 = ChannelProductMapping(
+        id="m-1", product_id="p-made", channel_id="ch-sf", channel_item_id="1038616366", is_enabled=True
     )
+    m2 = ChannelProductMapping(
+        id="m-2", product_id="p-caidun", channel_id="ch-sf", channel_item_id="1066815041", is_enabled=True
+    )
+
+    prod_res = MagicMock()
+    prod_scalars = MagicMock()
+    prod_scalars.all.return_value = [p_made, p_caird, p_already]
+    prod_res.scalars.return_value = prod_scalars
 
     ch_res = MagicMock()
     ch_scalars = MagicMock()
     ch_scalars.all.return_value = [sf_ch]
     ch_res.scalars.return_value = ch_scalars
 
-    prod_res = MagicMock()
-    prod_res.all.return_value = [("p-barilla", "290000129000"), ("p-egg", "290015576000")]
-
     cpm_res = MagicMock()
     cpm_scalars = MagicMock()
-    cpm_scalars.all.return_value = [existing_map]
+    cpm_scalars.all.return_value = [m1, m2]
     cpm_res.scalars.return_value = cpm_scalars
 
     mock_db = AsyncMock()
-    mock_db.add = MagicMock()
-    mock_db.execute.side_effect = [ch_res, prod_res, cpm_res]
+    mock_db.execute.side_effect = [prod_res, ch_res, cpm_res]
+
+    fake_dishes = [
+        # Already mapped to SKU
+        {"dish_id": 1001, "partner_dish_id": "290000129000", "name": "Mì sợi Barilla 500g", "is_active": True},
+        # Matched via legacy_id_to_sku
+        {"dish_id": 279581896, "partner_dish_id": "1038616365", "name": "Vỏ Hạt Mã Đề Hữu Cơ Dragon Superfoods 150G", "is_active": True},
+        # Duplicate pair for 290020510000: Vietnamese title must beat English "Org ..." even with slightly higher dish_id
+        {"dish_id": 178856880, "partner_dish_id": "1066815016", "name": "Org Brassica Junca Danny 300G", "is_active": False},
+        {"dish_id": 178857142, "partner_dish_id": "1066815041", "name": "Cải Dún Hữu Cơ Danny 300G", "is_active": False},
+        # Unmatched combo not in Poppies
+        {"dish_id": 291898588, "partner_dish_id": "1075636297", "name": "Combo Bánh Mì", "is_active": False},
+    ]
 
     with (
-        patch(
-            "app.modules.shopeefood.adapter.get_settings",
-            return_value=SimpleNamespace(
-                HARAVAN_TOKEN="tok",
-                HARAVAN_BASE_URL="https://apis.haravan.com/com",
-            ),
+        patch.object(
+            shopeefood_client,
+            "get_dishes",
+            new=AsyncMock(return_value={"result": "success", "reply": {"dishes": fake_dishes}}),
         ),
-        patch("app.modules.shopeefood.adapter.asyncio.sleep", AsyncMock()),
-        patch("app.modules.shopeefood.adapter.httpx.AsyncClient", FakeHttpClient),
+        patch.object(
+            shopeefood_client,
+            "update_partner_id_mappings",
+            new=AsyncMock(return_value={"result": "success", "reply": None}),
+        ) as mock_upd,
     ):
-        res = await sync_shopeefood_item_ids_from_haravan(mock_db, include_order_fallback=False)
+        res = await remap_shopeefood_partner_ids_to_sku(
+            mock_db,
+            legacy_id_to_sku={
+                "1038616365": "290015100000",
+                "1066815016": "290020510000",
+                "1066815041": "290020510000",
+            },
+            store_codes=["10001"],
+            batch_size=50,
+            dry_run=False,
+        )
 
-    assert [p["page"] for p in requested_params] == [1, 2]
-    assert all(p["limit"] == 50 for p in requested_params)
     assert res["success"] is True
-    assert res["haravan_products_scanned"] == 52
-    assert res["mappings_updated"] == 1
-    assert res["mappings_created"] == 1
-    assert existing_map.channel_item_id == "1016036118"
-    mock_db.add.assert_called_once()
-    added_mapping = mock_db.add.call_args.args[0]
-    assert added_mapping.product_id == "p-egg"
-    assert added_mapping.channel_item_id == "1040989407"
+    assert res["remapped_total"] == 2
+    assert res["cleared_legacy_mappings"] == 2
+    st = res["per_store"]["10001"]
+    assert st["already_sku"] == 1
+    assert st["remapped"] == 2
+    assert st["skipped_duplicates_count"] == 1
+    assert st["skipped_duplicates"][0]["dish_id"] == 178856880
+    assert st["unmatched_count"] == 1
+    mock_upd.assert_awaited_once_with(
+        restaurant_id=632674,
+        dishes=[
+            {"dish_id": 279581896, "partner_dish_id": "290015100000"},
+            {"dish_id": 178857142, "partner_dish_id": "290020510000"},
+        ],
+    )
+    assert m1.channel_item_id is None
+    assert m2.channel_item_id is None
     mock_db.commit.assert_awaited_once()
 
 

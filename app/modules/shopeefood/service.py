@@ -3,6 +3,7 @@ import logging
 import random
 import time
 from typing import Any, Dict, List, Optional
+from urllib.parse import urlencode
 import httpx
 
 from app.core.config import get_settings
@@ -174,6 +175,65 @@ class ShopeeFoodClient:
             body={
                 "partner_restaurant_id": str(partner_restaurant_id),
                 "dishes": dishes,
+            },
+        )
+
+    async def get_dishes(
+        self,
+        *,
+        partner_restaurant_id: Optional[str] = None,
+        restaurant_id: Optional[int] = None,
+        partner_dish_group_id: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """
+        Fetch full dish list for a ShopeeFood restaurant.
+        Endpoint: GET /s2s/dish/get
+        """
+        params: Dict[str, Any] = {}
+        if partner_restaurant_id is not None and str(partner_restaurant_id).strip():
+            params["partner_restaurant_id"] = str(partner_restaurant_id).strip()
+        if restaurant_id is not None:
+            params["restaurant_id"] = int(restaurant_id)
+        if partner_dish_group_id is not None and str(partner_dish_group_id).strip():
+            params["partner_dish_group_id"] = str(partner_dish_group_id).strip()
+        qs = urlencode(params)
+        endpoint = f"/s2s/dish/get?{qs}" if qs else "/s2s/dish/get"
+        return await self.call_api(method="GET", endpoint=endpoint)
+
+    async def get_partner_id_mappings(self, *, restaurant_id: int) -> Dict[str, Any]:
+        """
+        Retrieve dish_id <-> partner_dish_id mappings for a ShopeeFood restaurant.
+        Endpoint: GET /s2s/dish/get_partner_id_mappings
+        """
+        qs = urlencode({"restaurant_id": int(restaurant_id)})
+        return await self.call_api(
+            method="GET",
+            endpoint=f"/s2s/dish/get_partner_id_mappings?{qs}",
+        )
+
+    async def update_partner_id_mappings(
+        self,
+        *,
+        restaurant_id: int,
+        dishes: List[Dict[str, Any]],
+    ) -> Dict[str, Any]:
+        """
+        Update partner_dish_id mappings in-place without recreating dishes.
+        Endpoint: POST /s2s/dish/update_partner_id_mappings
+        """
+        normalized = [
+            {
+                "dish_id": int(d["dish_id"]),
+                "partner_dish_id": str(d["partner_dish_id"]).strip(),
+            }
+            for d in dishes
+        ]
+        return await self.call_api(
+            method="POST",
+            endpoint="/s2s/dish/update_partner_id_mappings",
+            body={
+                "restaurant_id": int(restaurant_id),
+                "dishes": normalized,
             },
         )
 
