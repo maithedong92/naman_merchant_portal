@@ -1,24 +1,32 @@
+import json
 import logging
 import traceback
-from typing import Optional
-from fastapi import APIRouter, Depends, Query, Request
+from typing import Literal, Optional
+from fastapi import APIRouter, Depends, Query, Request, Response
+from fastapi.responses import JSONResponse
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import require_super_admin
 from app.core.config import get_settings
 from app.core.database import get_db
-from app.core.exceptions import ForbiddenError
+from app.core.exceptions import ForbiddenError, NotFoundError
 from app.core.responses import APIResponse
 from app.models.operational_error import ErrorSeverity, ErrorStatus
 from app.models.user import User
 from app.schemas.common import PaginatedResponse, PaginationMeta
 from app.schemas.system import (
+    DailyAuditListResponse,
+    DailyAuditReportDetail,
+    DailyAuditReportSummary,
+    DailyAuditScheduleStatus,
     OperationalErrorBulkActionRequest,
     OperationalErrorIgnoreRequest,
     OperationalErrorResolveRequest,
     OperationalErrorResponse,
     SystemHealthResponse,
 )
+from app.services.daily_audit_service import daily_audit_service
+from app.services.daily_audit_worker import compute_next_run_time, daily_audit_worker
 from app.services.error_service import error_service
 
 router = APIRouter(prefix="/system", tags=["System Health & Operations"])
@@ -233,3 +241,155 @@ async def trigger_test_error(
             data=OperationalErrorResponse.model_validate(error_log),
             message="Đã kích hoạt và lưu vết lỗi thử nghiệm thành công."
         )
+
+
+def _build_audit_schedule_status(active_running_id: Optional[str]) -> DailyAuditScheduleStatus:
+    cur_settings = get_settings()
+    hour = int(getattr(cur_settings, "DAILY_AUDIT_HOUR", 4))
+    minute = int(getattr(cur_settings, "DAILY_AUDIT_MINUTE", 0))
+    tz_name = str(
+        getattr(cur_settings, "DAILY_AUDIT_TIMEZONE", "Asia/Ho_Chi_Minh")
+        or "Asia/Ho_Chi_Minh"
+    )
+    enabled = bool(getattr(cur_settings, "DAILY_AUDIT_ENABLED", True))
+    next_run = (
+        daily_audit_worker.next_run_time
+        or (compute_next_run_time(hour=hour, minute=minute, tz_name=tz_name) if enabled else None)
+    )
+    return DailyAuditScheduleStatus(
+        enabled=enabled,
+        hour=hour,
+        minute=minute,
+        timezone=tz_name,
+        schedule_label=f"{hour:02d}:{minute:02d} hàng ngày ({tz_name})",
+        worker_running=bool(getattr(daily_audit_worker, "_is_running", False)),
+        next_run_at=next_run,
+        active_running_report_id=active_running_id,
+    )
+
+
+@router.get(
+    "/audits",
+    response_model=APIResponse[DailyAuditListResponse],
+    summary="Lịch sử các lần quét rà soát bất thường hàng ngày (04:00)",
+    description="Lấy lịch chạy quét toàn hệ thống lúc 04:00 sáng và danh sách lịch sử báo cáo.",
+)
+async def list_daily_audits(
+    page: int = Query(1, ge=1, description="Trang hiện tại"),
+    page_size: int = Query(20, ge=1, le=100, description="Số bản ghi mỗi trang"),
+    current_user: User = Depends(require_super_admin),
+    db: AsyncSession = Depends(get_db),
+):
+    rows, total = await daily_audit_service.list_reports(db=db, page=page, page_size=page_size)
+    active_running_id = await daily_audit_service.get_active_running_id(db)
+    schedule = _build_audit_schedule_status(active_running_id)
+    payload = DailyAuditListResponse(
+        schedule=schedule,
+        items=[DailyAuditReportSummary.model_validate(r) for r in rows],
+        meta=PaginationMeta.create(page=page, page_size=page_size, total_items=total),
+    )
+    return APIResponse.ok(data=payload, message="Lấy danh sách báo cáo rà soát thành công.")
+
+
+@router.get(
+    "/audits/latest",
+    response_model=APIResponse[Optional[DailyAuditReportDetail]],
+    summary="Báo cáo rà soát bất thường gần nhất",
+    description="Trả về chi tiết báo cáo rà soát toàn hệ thống mới nhất (nếu có).",
+)
+async def get_latest_daily_audit(
+    current_user: User = Depends(require_super_admin),
+    db: AsyncSession = Depends(get_db),
+):
+    report = await daily_audit_service.get_latest_report(db)
+    detail = DailyAuditReportDetail.model_validate(report) if report is not None else None
+    return APIResponse.ok(
+        data=detail,
+        message="Lấy báo cáo rà soát gần nhất thành công." if detail else "Chưa có báo cáo rà soát nào.",
+    )
+
+
+@router.post(
+    "/audits/run",
+    response_model=APIResponse[DailyAuditReportSummary],
+    summary="Kích hoạt quét rà soát bất thường toàn hệ thống ngay",
+    description="Khởi chạy bất đồng bộ tiến trình rà soát toàn bộ 20 điểm kiểm tra đa kênh (read-only).",
+)
+async def trigger_manual_daily_audit(
+    current_user: User = Depends(require_super_admin),
+    db: AsyncSession = Depends(get_db),
+):
+    report, running_id = await daily_audit_service.create_manual_run_record(
+        db=db, triggered_by=current_user.username
+    )
+    if report is None:
+        return JSONResponse(
+            status_code=409,
+            content=APIResponse.fail(
+                message="Đang có tiến trình rà soát khác chạy, vui lòng chờ hoàn tất.",
+                error_code="AUDIT_ALREADY_RUNNING",
+                data={"running_report_id": running_id},
+            ).model_dump(),
+        )
+    daily_audit_worker.schedule_manual_run(
+        report_id=str(report.id),
+        triggered_by=current_user.username,
+    )
+    return APIResponse.ok(
+        data=DailyAuditReportSummary.model_validate(report),
+        message="Đã khởi chạy quét rà soát bất thường toàn hệ thống.",
+    )
+
+
+@router.get(
+    "/audits/{report_id}",
+    response_model=APIResponse[DailyAuditReportDetail],
+    summary="Chi tiết một báo cáo rà soát bất thường",
+    description="Lấy đầy đủ số liệu tổng hợp và danh sách mẫu bất thường từng mục kiểm tra.",
+)
+async def get_daily_audit_detail(
+    report_id: str,
+    current_user: User = Depends(require_super_admin),
+    db: AsyncSession = Depends(get_db),
+):
+    report = await daily_audit_service.get_report_by_id(db, report_id)
+    if report is None:
+        raise NotFoundError("DailyAuditReport", report_id)
+    return APIResponse.ok(
+        data=DailyAuditReportDetail.model_validate(report),
+        message="Lấy chi tiết báo cáo rà soát thành công.",
+    )
+
+
+@router.get(
+    "/audits/{report_id}/export",
+    summary="Xuất báo cáo rà soát bất thường ra CSV hoặc JSON",
+    description="Tải xuống file CSV (UTF-8 BOM cho Excel) hoặc JSON chi tiết của lần rà soát.",
+)
+async def export_daily_audit_report(
+    report_id: str,
+    format: Literal["csv", "json"] = Query("csv", description="Định dạng xuất file (csv hoặc json)"),
+    current_user: User = Depends(require_super_admin),
+    db: AsyncSession = Depends(get_db),
+):
+    report = await daily_audit_service.get_report_by_id(db, report_id)
+    if report is None:
+        raise NotFoundError("DailyAuditReport", report_id)
+    filename_base = f"daily-audit-{report.audit_date}-{str(report.id)[:8]}"
+    if format == "json":
+        detail = DailyAuditReportDetail.model_validate(report).model_dump(mode="json")
+        return Response(
+            content=json.dumps(detail, ensure_ascii=False, indent=2),
+            media_type="application/json; charset=utf-8",
+            headers={
+                "Content-Disposition": f'attachment; filename="{filename_base}.json"'
+            },
+        )
+    csv_text = daily_audit_service.export_report_to_csv(report)
+    return Response(
+        content=csv_text.encode("utf-8"),
+        media_type="text/csv; charset=utf-8",
+        headers={
+            "Content-Disposition": f'attachment; filename="{filename_base}.csv"'
+        },
+    )

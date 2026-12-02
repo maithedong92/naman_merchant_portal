@@ -113,8 +113,23 @@
         </div>
     </div>
 
+    <!-- Navigation Tabs: Nhật Ký Sự Cố | Rà Soát Bất Thường 04:00 -->
+    <div class="flex flex-wrap items-center gap-2 border-b border-[#E9E9E7] pb-2">
+        <button id="tab-btn-errors" type="button" onclick="switchSystemTab('errors')"
+                class="px-3 py-1.5 rounded text-xs font-medium bg-[#2F3437] text-white transition-colors shadow-2xs inline-flex items-center space-x-1.5">
+            <span>📋</span>
+            <span>Nhật Ký Sự Cố</span>
+        </button>
+        <button id="tab-btn-audits" type="button" onclick="switchSystemTab('audits')"
+                class="px-3 py-1.5 rounded text-xs font-medium text-[#37352F] bg-white border border-[#E9E9E7] hover:bg-[#F7F6F3] transition-colors shadow-2xs inline-flex items-center space-x-1.5">
+            <span>🔍</span>
+            <span>Rà Soát Bất Thường (04:00)</span>
+            <span id="audit-anomaly-badge" class="hidden px-1.5 py-0.5 rounded text-[10px] font-mono font-bold bg-[#F1F1EF] text-[#787774]">--</span>
+        </button>
+    </div>
+
     <!-- Error Logs Filter & Interactive Table Section -->
-    <div class="bg-white rounded-lg border border-[#E9E9E7] p-4 shadow-2xs space-y-3">
+    <div id="panel-error-logs" class="bg-white rounded-lg border border-[#E9E9E7] p-4 shadow-2xs space-y-3">
 
         <!-- Filters Bar -->
         <div class="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-3">
@@ -208,6 +223,95 @@
             </div>
         </div>
 
+    </div>
+
+    <!-- Daily 04:00 AM Full Anomaly Audit Panel -->
+    <div id="panel-daily-audits" class="hidden space-y-4">
+        <!-- Control Header -->
+        <div class="bg-white rounded-lg border border-[#E9E9E7] p-4 shadow-2xs space-y-3">
+            <div class="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-3">
+                <div class="flex flex-wrap items-center gap-2 text-xs">
+                    <span id="audit-schedule-label" class="inline-flex items-center px-2.5 py-1 rounded bg-[#F7F6F3] border border-[#E9E9E7] font-medium text-[#37352F]">
+                        ⏰ Lịch chạy: 04:00 hàng ngày (Asia/Ho_Chi_Minh)
+                    </span>
+                    <span id="audit-next-run-label" class="text-[11px] text-[#787774] font-mono">
+                        Kế tiếp: --
+                    </span>
+                </div>
+
+                <div class="flex flex-wrap items-center gap-2">
+                    <select id="audit-history-select" onchange="selectAuditReport(this.value)"
+                            class="px-2.5 py-1.5 rounded border border-[#E9E9E7] text-xs text-[#37352F] bg-white focus:outline-none focus:border-[#2F3437] cursor-pointer">
+                        <option value="">-- Đang tải lịch sử quét --</option>
+                    </select>
+                    <button id="btn-run-audit-now" type="button" onclick="triggerAuditNow()"
+                            class="px-3 py-1.5 rounded text-xs font-medium bg-[#2F3437] text-white hover:bg-[#474C50] disabled:opacity-40 shadow-2xs transition-colors">
+                        ▶ Quét Ngay
+                    </button>
+                    <button id="btn-export-audit-csv" type="button" onclick="exportSelectedAudit('csv')" disabled
+                            class="px-2.5 py-1.5 rounded text-xs font-medium text-[#37352F] bg-white border border-[#E9E9E7] hover:bg-[#F7F6F3] disabled:opacity-40 transition-colors shadow-2xs">
+                        ⬇ CSV
+                    </button>
+                    <button id="btn-export-audit-json" type="button" onclick="exportSelectedAudit('json')" disabled
+                            class="px-2.5 py-1.5 rounded text-xs font-medium text-[#37352F] bg-white border border-[#E9E9E7] hover:bg-[#F7F6F3] disabled:opacity-40 transition-colors shadow-2xs">
+                        ⬇ JSON
+                    </button>
+                </div>
+            </div>
+
+            <!-- Selected Run Metadata Bar -->
+            <div id="audit-run-meta" class="p-2.5 rounded-md bg-[#F7F6F3] border border-[#E9E9E7]/60 text-xs text-[#787774] flex flex-wrap items-center justify-between gap-2">
+                <span>Chưa có dữ liệu rà soát. Nhấn "Quét Ngay" để chạy kiểm tra lần đầu.</span>
+            </div>
+        </div>
+
+        <!-- 4 Group Summary Cards -->
+        <div id="audit-group-cards" class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+            <div class="bg-white p-3.5 rounded-lg border border-[#E9E9E7] shadow-2xs">
+                <div class="text-[11px] font-medium text-[#787774]">Giá &amp; Quy đổi (Poppies)</div>
+                <div id="audit-grp-PRICING" class="text-sm font-semibold text-[#37352F] mt-1">--</div>
+            </div>
+            <div class="bg-white p-3.5 rounded-lg border border-[#E9E9E7] shadow-2xs">
+                <div class="text-[11px] font-medium text-[#787774]">Danh mục 3 Sàn Live</div>
+                <div id="audit-grp-CHANNELS" class="text-sm font-semibold text-[#37352F] mt-1">--</div>
+            </div>
+            <div class="bg-white p-3.5 rounded-lg border border-[#E9E9E7] shadow-2xs">
+                <div class="text-[11px] font-medium text-[#787774]">Tồn kho &amp; Đơn kẹt</div>
+                <div id="audit-grp-INVENTORY" class="text-sm font-semibold text-[#37352F] mt-1">--</div>
+            </div>
+            <div class="bg-white p-3.5 rounded-lg border border-[#E9E9E7] shadow-2xs">
+                <div class="text-[11px] font-medium text-[#787774]">Token &amp; Đồng bộ</div>
+                <div id="audit-grp-INTEGRATIONS" class="text-sm font-semibold text-[#37352F] mt-1">--</div>
+            </div>
+        </div>
+
+        <!-- Findings Filter + Expandable Cards -->
+        <div class="bg-white rounded-lg border border-[#E9E9E7] p-4 shadow-2xs space-y-3">
+            <div class="flex flex-wrap items-center justify-between gap-2">
+                <div class="text-xs font-semibold text-[#37352F]">Chi Tiết 20 Điểm Kiểm Tra Toàn Hệ Thống</div>
+                <div class="flex flex-wrap items-center gap-2">
+                    <select id="audit-filter-group" onchange="renderAuditFindings()"
+                            class="px-2.5 py-1.5 rounded border border-[#E9E9E7] text-xs text-[#37352F] bg-white focus:outline-none focus:border-[#2F3437] cursor-pointer">
+                        <option value="">Tất cả nhóm</option>
+                        <option value="PRICING">Giá &amp; Quy đổi (PRICING)</option>
+                        <option value="CHANNELS">3 Sàn Live (CHANNELS)</option>
+                        <option value="INVENTORY">Tồn kho &amp; Đơn (INVENTORY)</option>
+                        <option value="INTEGRATIONS">Token &amp; Sync (INTEGRATIONS)</option>
+                    </select>
+                    <select id="audit-filter-severity" onchange="renderAuditFindings()"
+                            class="px-2.5 py-1.5 rounded border border-[#E9E9E7] text-xs text-[#37352F] bg-white focus:outline-none focus:border-[#2F3437] cursor-pointer">
+                        <option value="">Tất cả mức độ</option>
+                        <option value="CRITICAL">CRITICAL</option>
+                        <option value="WARNING">WARNING</option>
+                        <option value="OK">OK (Đạt)</option>
+                    </select>
+                </div>
+            </div>
+
+            <div id="audit-findings-list" class="space-y-2.5">
+                <div class="py-6 text-center text-xs text-[#787774]">Đang tải kết quả rà soát...</div>
+            </div>
+        </div>
     </div>
 
 </div>
@@ -866,10 +970,404 @@
         }
     }
 
+    // =======================================================================
+    // Daily 04:00 AM Anomaly Audit Tab & Export Controllers
+    // =======================================================================
+    window._activeSystemTab = 'errors';
+    window._currentAuditReport = null;
+    window._selectedAuditId = null;
+    window._auditPollTimer = null;
+    window._expandedAuditChecks = new Set();
+
+    function switchSystemTab(tab) {
+        window._activeSystemTab = tab === 'audits' ? 'audits' : 'errors';
+        const errPanel = document.getElementById('panel-error-logs');
+        const audPanel = document.getElementById('panel-daily-audits');
+        const btnErr = document.getElementById('tab-btn-errors');
+        const btnAud = document.getElementById('tab-btn-audits');
+        const activeCls = 'px-3 py-1.5 rounded text-xs font-medium bg-[#2F3437] text-white transition-colors shadow-2xs inline-flex items-center space-x-1.5';
+        const idleCls = 'px-3 py-1.5 rounded text-xs font-medium text-[#37352F] bg-white border border-[#E9E9E7] hover:bg-[#F7F6F3] transition-colors shadow-2xs inline-flex items-center space-x-1.5';
+
+        if (window._activeSystemTab === 'audits') {
+            if (errPanel) errPanel.classList.add('hidden');
+            if (audPanel) audPanel.classList.remove('hidden');
+            if (btnErr) btnErr.className = idleCls;
+            if (btnAud) btnAud.className = activeCls;
+            loadDailyAuditsOverview();
+        } else {
+            if (audPanel) audPanel.classList.add('hidden');
+            if (errPanel) errPanel.classList.remove('hidden');
+            if (btnErr) btnErr.className = activeCls;
+            if (btnAud) btnAud.className = idleCls;
+        }
+    }
+
+    function _auditSeverityBadgeCls(sev) {
+        if (sev === 'CRITICAL' || sev === 'ERROR') return 'bg-[#FFE2DD] text-[#D44C47]';
+        if (sev === 'WARNING') return 'bg-[#FDECC8] text-[#D9730D]';
+        if (sev === 'HEALTHY' || sev === 'OK') return 'bg-[#DBEDDB] text-[#28456C]';
+        return 'bg-[#F1F1EF] text-[#787774]';
+    }
+
+    function _updateAuditRunButtonState(isRunning) {
+        const btn = document.getElementById('btn-run-audit-now');
+        if (!btn) return;
+        btn.disabled = Boolean(isRunning);
+        btn.textContent = isRunning ? '⏳ Đang quét...' : '▶ Quét Ngay';
+    }
+
+    async function loadDailyAuditsOverview() {
+        try {
+            const res = await authFetch('/api/v1/system/audits?page=1&page_size=20');
+            if (!res.ok) return;
+            const json = await res.json();
+            if (!json.success || !json.data) return;
+
+            const schedule = json.data.schedule || {};
+            const items = json.data.items || [];
+
+            const schedEl = document.getElementById('audit-schedule-label');
+            if (schedEl && schedule.schedule_label) {
+                schedEl.textContent = `⏰ Lịch chạy: ${schedule.schedule_label}`;
+            }
+            const nextEl = document.getElementById('audit-next-run-label');
+            if (nextEl) {
+                nextEl.textContent = schedule.next_run_at
+                    ? `Kế tiếp: ${new Date(schedule.next_run_at).toLocaleString('vi-VN')}`
+                    : 'Tự động: Đang tắt';
+            }
+
+            const sel = document.getElementById('audit-history-select');
+            if (sel) {
+                if (items.length === 0) {
+                    sel.innerHTML = '<option value="">-- Chưa có lịch sử rà soát --</option>';
+                    window._selectedAuditId = null;
+                } else {
+                    const prevId = window._selectedAuditId;
+                    const existsPrev = prevId && items.some(it => it.id === prevId);
+                    const targetId = existsPrev ? prevId : items[0].id;
+                    window._selectedAuditId = targetId;
+                    sel.innerHTML = items.map(it => {
+                        const dtLabel = new Date(it.started_at).toLocaleString('vi-VN');
+                        const anomTxt = it.status === 'RUNNING'
+                            ? 'Đang quét...'
+                            : `${it.critical_checks} CRIT / ${it.warning_checks} WARN`;
+                        const trig = it.trigger_type === 'SCHEDULED' ? '04:00' : 'Thủ công';
+                        return `<option value="${escapeHtml(it.id)}">${escapeHtml(it.audit_date)} (${escapeHtml(trig)}) · ${escapeHtml(dtLabel)} · ${escapeHtml(anomTxt)}</option>`;
+                    }).join('');
+                    sel.value = targetId;
+                }
+            }
+
+            _updateAuditRunButtonState(Boolean(schedule.active_running_report_id));
+            if (schedule.active_running_report_id) {
+                startAuditPolling(schedule.active_running_report_id);
+            } else {
+                stopAuditPolling();
+            }
+
+            if (window._selectedAuditId) {
+                await loadAuditDetail(window._selectedAuditId);
+            } else {
+                renderAuditDetail(null);
+            }
+        } catch (e) {
+            console.error('Lỗi tải lịch sử Daily Audit:', e);
+        }
+    }
+
+    async function selectAuditReport(reportId) {
+        if (!reportId) return;
+        window._selectedAuditId = reportId;
+        await loadAuditDetail(reportId);
+    }
+
+    async function loadAuditDetail(reportId) {
+        try {
+            const res = await authFetch(`/api/v1/system/audits/${encodeURIComponent(reportId)}`);
+            if (!res.ok) return;
+            const json = await res.json();
+            if (json.success) {
+                renderAuditDetail(json.data);
+            }
+        } catch (e) {
+            console.error('Lỗi tải chi tiết Daily Audit:', e);
+        }
+    }
+
+    function renderAuditDetail(report) {
+        window._currentAuditReport = report;
+        const badge = document.getElementById('audit-anomaly-badge');
+        const csvBtn = document.getElementById('btn-export-audit-csv');
+        const jsonBtn = document.getElementById('btn-export-audit-json');
+        const metaBar = document.getElementById('audit-run-meta');
+
+        if (!report) {
+            if (badge) badge.classList.add('hidden');
+            if (csvBtn) csvBtn.disabled = true;
+            if (jsonBtn) jsonBtn.disabled = true;
+            if (metaBar) {
+                metaBar.innerHTML = '<span>Chưa có dữ liệu rà soát. Nhấn "▶ Quét Ngay" để chạy kiểm tra lần đầu.</span>';
+            }
+            ['PRICING', 'CHANNELS', 'INVENTORY', 'INTEGRATIONS'].forEach(g => {
+                const el = document.getElementById(`audit-grp-${g}`);
+                if (el) el.textContent = '--';
+            });
+            const listEl = document.getElementById('audit-findings-list');
+            if (listEl) {
+                listEl.innerHTML = '<div class="py-6 text-center text-xs text-[#787774]">Chưa có báo cáo rà soát nào.</div>';
+            }
+            return;
+        }
+
+        const isDone = report.status === 'COMPLETED';
+        if (csvBtn) csvBtn.disabled = !isDone;
+        if (jsonBtn) jsonBtn.disabled = !isDone;
+
+        const issueCount = (Number(report.critical_checks) || 0) + (Number(report.warning_checks) || 0);
+        if (badge) {
+            badge.classList.remove('hidden');
+            if (report.status === 'RUNNING') {
+                badge.className = 'px-1.5 py-0.5 rounded text-[10px] font-mono font-bold bg-[#D3E5EF] text-[#18537A]';
+                badge.textContent = 'RUNNING';
+            } else if ((report.critical_checks || 0) > 0) {
+                badge.className = 'px-1.5 py-0.5 rounded text-[10px] font-mono font-bold bg-[#FFE2DD] text-[#D44C47]';
+                badge.textContent = String(issueCount);
+            } else if ((report.warning_checks || 0) > 0) {
+                badge.className = 'px-1.5 py-0.5 rounded text-[10px] font-mono font-bold bg-[#FDECC8] text-[#D9730D]';
+                badge.textContent = String(issueCount);
+            } else {
+                badge.className = 'px-1.5 py-0.5 rounded text-[10px] font-mono font-bold bg-[#DBEDDB] text-[#28456C]';
+                badge.textContent = 'OK';
+            }
+        }
+
+        if (metaBar) {
+            const stCls = _auditSeverityBadgeCls(report.overall_status);
+            const durText = report.duration_seconds !== null && report.duration_seconds !== undefined
+                ? `${Number(report.duration_seconds).toFixed(1)}s`
+                : '--';
+            const startedText = new Date(report.started_at).toLocaleString('vi-VN');
+            const errHint = report.error_message
+                ? `<span class="text-[#D44C47] font-medium">Lỗi: ${escapeHtml(report.error_message)}</span>`
+                : '';
+            metaBar.innerHTML = `
+                <div class="flex flex-wrap items-center gap-2">
+                    <span class="px-2 py-0.5 rounded text-[11px] font-medium ${stCls}">${escapeHtml(report.overall_status)}</span>
+                    <span class="font-mono text-[#37352F]">#${escapeHtml(report.id.substring(0, 8))}</span>
+                    <span>· Ngày ${escapeHtml(report.audit_date)} (${escapeHtml(report.trigger_type)} bởi ${escapeHtml(report.triggered_by || 'system')})</span>
+                    <span>· Bắt đầu: ${escapeHtml(startedText)}</span>
+                    <span>· Thời gian: ${escapeHtml(durText)}</span>
+                    ${errHint}
+                </div>
+                <div class="font-medium text-[#37352F]">
+                    ${report.passed_checks || 0} đạt · ${report.warning_checks || 0} cảnh báo · ${report.critical_checks || 0} nghiêm trọng (${report.total_anomalies || 0} mẫu lệch)
+                </div>
+            `;
+        }
+
+        const groups = (report.summary_json && report.summary_json.groups) || {};
+        ['PRICING', 'CHANNELS', 'INVENTORY', 'INTEGRATIONS'].forEach(g => {
+            const el = document.getElementById(`audit-grp-${g}`);
+            if (!el) return;
+            const st = groups[g];
+            if (!st) {
+                el.textContent = report.status === 'RUNNING' ? 'Đang quét...' : '--';
+                return;
+            }
+            el.innerHTML = `
+                <span class="${st.critical > 0 ? 'text-[#D44C47]' : (st.warning > 0 ? 'text-[#D9730D]' : 'text-[#0F7B6C]')}">
+                    ${st.critical} CRIT · ${st.warning} WARN · ${st.passed} OK
+                </span>
+                <div class="text-[11px] font-normal text-[#787774] mt-0.5">${st.anomalies || 0} bất thường</div>
+            `;
+        });
+
+        renderAuditFindings();
+    }
+
+    function toggleAuditSamples(checkCode) {
+        if (window._expandedAuditChecks.has(checkCode)) {
+            window._expandedAuditChecks.delete(checkCode);
+        } else {
+            window._expandedAuditChecks.add(checkCode);
+        }
+        renderAuditFindings();
+    }
+
+    function renderAuditFindings() {
+        const container = document.getElementById('audit-findings-list');
+        if (!container) return;
+        const report = window._currentAuditReport;
+        if (!report) return;
+        if (report.status === 'RUNNING') {
+            container.innerHTML = '<div class="py-6 text-center text-xs text-[#787774]">⏳ Hệ thống đang quét dữ liệu Poppies, ShopeeFood, ShopeeMart, GrabMart và tồn kho...</div>';
+            return;
+        }
+        const rawFindings = Array.isArray(report.findings_json) ? report.findings_json : [];
+        const grpFilter = (document.getElementById('audit-filter-group') || {}).value || '';
+        const sevFilter = (document.getElementById('audit-filter-severity') || {}).value || '';
+
+        const filtered = rawFindings.filter(f => {
+            if (grpFilter && f.group !== grpFilter) return false;
+            if (sevFilter && f.severity !== sevFilter) return false;
+            return true;
+        });
+
+        if (filtered.length === 0) {
+            container.innerHTML = '<div class="py-6 text-center text-xs text-[#787774]">Không có mục kiểm tra nào khớp bộ lọc.</div>';
+            return;
+        }
+
+        container.innerHTML = filtered.map(f => {
+            const safeCode = escapeHtml(f.check_code);
+            const sevCls = _auditSeverityBadgeCls(f.severity);
+            const samples = Array.isArray(f.samples) ? f.samples : [];
+            const isExpanded = window._expandedAuditChecks.has(f.check_code);
+
+            const samplesTable = (isExpanded && samples.length > 0) ? `
+                <div class="mt-2.5 pt-2.5 border-t border-[#E9E9E7]/60 overflow-x-auto">
+                    <table class="w-full text-left text-xs">
+                        <thead>
+                            <tr class="text-[11px] text-[#787774] border-b border-[#E9E9E7]">
+                                <th class="py-1.5 pr-3">SKU / Mã</th>
+                                <th class="py-1.5 px-3">Chi nhánh / Kênh</th>
+                                <th class="py-1.5 pl-3">Chi tiết bất thường</th>
+                            </tr>
+                        </thead>
+                        <tbody class="divide-y divide-[#E9E9E7]/60">
+                            ${samples.map(s => `
+                                <tr>
+                                    <td class="py-1.5 pr-3 font-mono text-[11px] text-[#37352F] whitespace-nowrap">${escapeHtml(s.sku || '--')}</td>
+                                    <td class="py-1.5 px-3 font-mono text-[11px] text-[#787774] whitespace-nowrap">${escapeHtml(s.store_code || '--')}</td>
+                                    <td class="py-1.5 pl-3 text-[11px] text-[#37352F]">${escapeHtml(s.detail || '--')}</td>
+                                </tr>
+                            `).join('')}
+                        </tbody>
+                    </table>
+                </div>
+            ` : '';
+
+            return `
+                <div class="p-3 rounded-lg border border-[#E9E9E7] bg-white">
+                    <div class="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
+                        <div class="space-y-1">
+                            <div class="flex flex-wrap items-center gap-1.5">
+                                <span class="px-1.5 py-0.5 rounded text-[11px] font-medium ${sevCls}">${escapeHtml(f.severity)}</span>
+                                <span class="px-1.5 py-0.5 rounded text-[10px] font-mono bg-[#F1F1EF] text-[#37352F]">${escapeHtml(f.module)}</span>
+                                <span class="font-medium text-xs text-[#37352F]">${escapeHtml(f.title)}</span>
+                                <span class="text-[10px] font-mono text-[#9B9A97]">${safeCode}</span>
+                            </div>
+                            <div class="text-xs text-[#37352F]">${escapeHtml(f.summary)}</div>
+                            ${f.recommendation ? `<div class="text-[11px] text-[#787774]">💡 ${escapeHtml(f.recommendation)}</div>` : ''}
+                        </div>
+                        <div class="flex items-center gap-2 shrink-0">
+                            <span class="px-2 py-0.5 rounded text-[11px] font-mono bg-[#F7F6F3] border border-[#E9E9E7] text-[#37352F]">
+                                ${Number(f.affected_count) || 0} mục
+                            </span>
+                            ${samples.length > 0 ? `
+                                <button type="button" data-code="${safeCode}" onclick="toggleAuditSamples(this.dataset.code)"
+                                        class="px-2.5 py-1 rounded text-xs font-medium text-[#37352F] bg-white border border-[#E9E9E7] hover:bg-[#F7F6F3] transition-colors shadow-2xs">
+                                    ${isExpanded ? 'Thu gọn' : `Xem chi tiết (${samples.length} mẫu)`}
+                                </button>
+                            ` : ''}
+                        </div>
+                    </div>
+                    ${samplesTable}
+                </div>
+            `;
+        }).join('');
+    }
+
+    async function triggerAuditNow() {
+        _updateAuditRunButtonState(true);
+        try {
+            const res = await authFetch('/api/v1/system/audits/run', { method: 'POST' });
+            const json = await res.json().catch(() => ({}));
+            if (res.ok && json.success && json.data) {
+                showToast('Đã khởi chạy quét rà soát toàn hệ thống', 'info');
+                window._selectedAuditId = json.data.id;
+                await loadDailyAuditsOverview();
+                startAuditPolling(json.data.id);
+            } else if (res.status === 409 && json.data && json.data.running_report_id) {
+                showToast('Đã có phiên quét đang chạy, đang theo dõi tiến trình...', 'warning');
+                window._selectedAuditId = json.data.running_report_id;
+                startAuditPolling(json.data.running_report_id);
+            } else {
+                showToast(json.message || 'Không thể kích hoạt quét rà soát', 'error');
+                _updateAuditRunButtonState(false);
+            }
+        } catch (e) {
+            showToast('Lỗi kết nối khi kích hoạt rà soát', 'error');
+            _updateAuditRunButtonState(false);
+        }
+    }
+
+    function stopAuditPolling() {
+        if (window._auditPollTimer) {
+            clearInterval(window._auditPollTimer);
+            window._auditPollTimer = null;
+        }
+    }
+
+    function startAuditPolling(reportId) {
+        stopAuditPolling();
+        window._auditPollTimer = setInterval(async () => {
+            try {
+                const res = await authFetch(`/api/v1/system/audits/${encodeURIComponent(reportId)}`);
+                if (!res.ok) return;
+                const json = await res.json();
+                if (json.success && json.data) {
+                    if (json.data.status !== 'RUNNING') {
+                        stopAuditPolling();
+                        _updateAuditRunButtonState(false);
+                        showToast(
+                            json.data.status === 'COMPLETED'
+                                ? `Hoàn tất rà soát: ${json.data.critical_checks} CRITICAL · ${json.data.warning_checks} WARNING`
+                                : 'Quét rà soát gặp lỗi',
+                            json.data.status === 'COMPLETED' ? 'success' : 'error'
+                        );
+                        window._selectedAuditId = json.data.id;
+                        await Promise.all([loadDailyAuditsOverview(), loadSystemHealth(), loadErrorsTable()]);
+                    } else if (window._selectedAuditId === reportId) {
+                        renderAuditDetail(json.data);
+                    }
+                }
+            } catch (e) {}
+        }, 3000);
+    }
+
+    async function exportSelectedAudit(fmt) {
+        const reportId = window._selectedAuditId;
+        if (!reportId) return;
+        const safeFmt = fmt === 'json' ? 'json' : 'csv';
+        try {
+            const res = await authFetch(
+                `/api/v1/system/audits/${encodeURIComponent(reportId)}/export?format=${safeFmt}`
+            );
+            if (!res.ok) {
+                showToast(`Không thể tải báo cáo ${safeFmt.toUpperCase()}`, 'error');
+                return;
+            }
+            const blob = await res.blob();
+            const url = URL.createObjectURL(blob);
+            const a = document.createElement('a');
+            a.href = url;
+            const datePart = (window._currentAuditReport && window._currentAuditReport.audit_date) || 'report';
+            a.download = `daily-audit-${datePart}-${reportId.substring(0, 8)}.${safeFmt}`;
+            document.body.appendChild(a);
+            a.click();
+            a.remove();
+            setTimeout(() => URL.revokeObjectURL(url), 60000);
+        } catch (e) {
+            showToast('Lỗi kết nối khi tải báo cáo', 'error');
+        }
+    }
+
     function loadAllSystemData() {
         const spinner = document.getElementById('refresh-spinner');
         if (spinner) spinner.classList.add('animate-spin');
-        Promise.all([loadSystemHealth(), loadErrorsTable()]).finally(() => {
+        Promise.all([loadSystemHealth(), loadErrorsTable(), loadDailyAuditsOverview()]).finally(() => {
             if (spinner) spinner.classList.remove('animate-spin');
         });
     }

@@ -1141,6 +1141,42 @@ class ShopeeMartClient:
             params={"item_id_list": joined_ids}
         )
 
+    async def get_item_limit(
+        self,
+        shop_id: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """
+        Fetch item listing limit quotas (`item_count_limit.max_limit`) for a Shopee shop.
+        Endpoint: GET /api/v2/product/get_item_limit
+        """
+        return await self.call_api(
+            method="GET",
+            path="/api/v2/product/get_item_limit",
+            shop_id=shop_id,
+        )
+
+    async def get_item_list(
+        self,
+        shop_id: Optional[str] = None,
+        item_status: str = "NORMAL",
+        offset: int = 0,
+        page_size: int = 100,
+    ) -> Dict[str, Any]:
+        """
+        Fetch paginated item IDs and summary statuses (`NORMAL`, `UNLIST`, `BANNED`).
+        Endpoint: GET /api/v2/product/get_item_list
+        """
+        return await self.call_api(
+            method="GET",
+            path="/api/v2/product/get_item_list",
+            shop_id=shop_id,
+            params={
+                "offset": int(offset),
+                "page_size": max(1, min(100, int(page_size))),
+                "item_status": str(item_status or "NORMAL"),
+            },
+        )
+
     async def get_shop_info(
         self,
         shop_id: Optional[str] = None,

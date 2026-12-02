@@ -156,9 +156,10 @@ async def lifespan(app: FastAPI):
 
     logger.info(f"✅ Các kênh bán lẻ đã đăng ký: {channel_registry.list_channels()}")
     
-    # Start Haravan, Poppies ERP, ShopeeMart & GrabMart Background Sync Workers
+    # Start Haravan, Poppies ERP, ShopeeMart, GrabMart & Daily Audit Background Workers
     from app.modules.haravan.sync_worker import haravan_sync_worker
     from app.services.arito_service import arito_service
+    from app.services.daily_audit_worker import daily_audit_worker
     from app.services.file_service import file_service
     from app.services.grabmart_sync_worker import grabmart_sync_worker
     from app.services.haravan_order_service import haravan_order_service
@@ -169,10 +170,12 @@ async def lifespan(app: FastAPI):
     poppies_sync_worker.start_background_worker()
     shopeemart_sync_worker.start_background_worker()
     grabmart_sync_worker.start_background_worker()
+    daily_audit_worker.start_background_worker()
 
     yield
     
     logger.info("=== Đang tắt hệ thống Nam An Merchant Portal ===")
+    await _stop_worker(daily_audit_worker)
     await _stop_worker(grabmart_sync_worker)
     await _stop_worker(shopeemart_sync_worker)
     await _stop_worker(poppies_sync_worker)

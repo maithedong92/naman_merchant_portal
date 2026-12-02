@@ -671,9 +671,11 @@ class ErrorService:
                 ComponentHealth(name="ShopeeMart Open Platform API v2", status=sm_status, details=sm_details)
             )
 
-        # 6. Background Sync Workers (3 workers health & consecutive failure telemetry)
+        # 6. Background Sync Workers (health & consecutive failure telemetry)
         try:
             from app.modules.haravan.sync_worker import haravan_sync_worker
+            from app.services.daily_audit_worker import daily_audit_worker
+            from app.services.grabmart_sync_worker import grabmart_sync_worker
             from app.services.poppies_sync_worker import poppies_sync_worker
             from app.services.shopeemart_sync_worker import shopeemart_sync_worker
 
@@ -681,7 +683,10 @@ class ErrorService:
                 ("Haravan", haravan_sync_worker),
                 ("Poppies", poppies_sync_worker),
                 ("ShopeeMart", shopeemart_sync_worker),
+                ("GrabMart", grabmart_sync_worker),
+                ("DailyAudit 04:00", daily_audit_worker),
             ]
+            total_workers = len(workers)
             running_count = sum(1 for _, w in workers if getattr(w, "_is_running", False))
             failing = [
                 f"{name} ({getattr(w, 'last_error', None) or getattr(w, '_last_error', None)})"
@@ -691,13 +696,13 @@ class ErrorService:
             ]
             if failing:
                 w_status = "DEGRADED"
-                w_details = f"{running_count}/3 worker chạy · Lỗi: {'; '.join(failing)[:160]}"
+                w_details = f"{running_count}/{total_workers} worker chạy · Lỗi: {'; '.join(failing)[:160]}"
             elif is_test_env and running_count == 0:
                 w_status = "UP"
-                w_details = "3 background workers sẵn sàng (Test mode)"
+                w_details = f"{total_workers} background workers sẵn sàng (Test mode)"
             else:
                 w_status = "UP" if running_count >= 1 else "DEGRADED"
-                w_details = f"{running_count}/3 worker đang chạy ổn định (không có lỗi)"
+                w_details = f"{running_count}/{total_workers} worker đang chạy ổn định (không có lỗi)"
         except Exception as w_ex:
             w_status = "DEGRADED"
             w_details = f"Không thể đọc trạng thái worker: {str(w_ex)[:100]}"

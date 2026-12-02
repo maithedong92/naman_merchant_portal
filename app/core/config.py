@@ -116,6 +116,13 @@ class Settings(BaseSettings):
     # Virtual Stock Reservation Settings
     VIRTUAL_STOCK_STRICT_MODE: bool = False
 
+    # Daily Full Anomaly Audit Settings
+    DAILY_AUDIT_ENABLED: bool = True
+    DAILY_AUDIT_HOUR: int = 4
+    DAILY_AUDIT_MINUTE: int = 0
+    DAILY_AUDIT_TIMEZONE: str = "Asia/Ho_Chi_Minh"
+    DAILY_AUDIT_RETENTION_DAYS: int = 90
+
     def validate_production_security(self) -> None:
         """Fail fast at startup if production configuration uses missing or placeholder secrets."""
         if self.ENVIRONMENT.lower() != "production" or self.DEBUG:

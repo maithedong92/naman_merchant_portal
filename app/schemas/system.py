@@ -3,6 +3,7 @@ from typing import Any, Dict, List, Literal, Optional
 from pydantic import BaseModel, ConfigDict, Field
 
 from app.models.operational_error import ErrorSeverity, ErrorStatus
+from app.schemas.common import PaginationMeta
 
 
 class OperationalErrorResponse(BaseModel):
@@ -80,3 +81,62 @@ class SystemHealthResponse(BaseModel):
     components: List[ComponentHealth]
     error_summary: SystemErrorSummary
     timestamp: datetime
+
+
+class DailyAuditFindingItem(BaseModel):
+    """Single check outcome within a full-system daily anomaly audit."""
+    check_code: str
+    group: str
+    module: str
+    severity: str  # "OK", "WARNING", "CRITICAL"
+    title: str
+    summary: str
+    affected_count: int = 0
+    samples: List[Dict[str, Any]] = Field(default_factory=list)
+    recommendation: str = ""
+
+
+class DailyAuditReportSummary(BaseModel):
+    """Compact summary row for daily anomaly audit execution history."""
+    model_config = ConfigDict(from_attributes=True)
+
+    id: str
+    audit_date: str
+    trigger_type: str
+    triggered_by: Optional[str] = None
+    status: str
+    overall_status: str
+    started_at: datetime
+    completed_at: Optional[datetime] = None
+    duration_seconds: Optional[float] = None
+    total_checks: int = 0
+    passed_checks: int = 0
+    warning_checks: int = 0
+    critical_checks: int = 0
+    total_anomalies: int = 0
+    error_message: Optional[str] = None
+
+
+class DailyAuditReportDetail(DailyAuditReportSummary):
+    """Full audit report including group summary stats and per-check findings."""
+    summary_json: Optional[Dict[str, Any]] = None
+    findings_json: Optional[List[Dict[str, Any]]] = None
+
+
+class DailyAuditScheduleStatus(BaseModel):
+    """Current daily 04:00 AM audit schedule telemetry."""
+    enabled: bool
+    hour: int
+    minute: int
+    timezone: str
+    schedule_label: str
+    worker_running: bool
+    next_run_at: Optional[datetime] = None
+    active_running_report_id: Optional[str] = None
+
+
+class DailyAuditListResponse(BaseModel):
+    """Paginated list of daily anomaly audit reports plus schedule metadata."""
+    schedule: DailyAuditScheduleStatus
+    items: List[DailyAuditReportSummary]
+    meta: PaginationMeta
