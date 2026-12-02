@@ -254,7 +254,8 @@ async def test_shopeefood_outbound_status_update():
 async def test_shopeefood_sync_inventory_pushes_prices_via_bulk_update_and_menu_fallback():
     """
     Case 1: stock_items with explicit 'price' pushes status + bulk_update_dishes and clears menu cache.
-    Case 2: If bulk_update_dishes returns non-success and menu_sync_enabled=True, calls notify_menu_sync.
+    Case 2a: Default SHOPEEFOOD_ALLOW_MENU_SYNC_FALLBACK=False skips notify_menu_sync when bulk_update returns error_dish_not_found.
+    Case 2b: Explicit SHOPEEFOOD_ALLOW_MENU_SYNC_FALLBACK=True calls notify_menu_sync when menu_sync_enabled=True.
     Case 3: Pure stock sync without 'price' does NOT call bulk_update_dishes or notify_menu_sync.
     """
     adapter = ShopeeFoodChannelAdapter()
@@ -284,8 +285,9 @@ async def test_shopeefood_sync_inventory_pushes_prices_via_bulk_update_and_menu_
     )
     mock_menu.assert_not_awaited()
 
-    # Case 2: bulk_update_dishes error_dish_not_found falls back to notify_menu_sync
+    # Case 2a: default SHOPEEFOOD_ALLOW_MENU_SYNC_FALLBACK=False does NOT call notify_menu_sync
     with patch.object(channel_service, "is_feature_enabled", AsyncMock(return_value=True)), \
+         patch("app.modules.shopeefood.adapter.get_settings", return_value=SimpleNamespace(SHOPEEFOOD_ALLOW_MENU_SYNC_FALLBACK=False)), \
          patch.object(shopeefood_client, "update_dish_status", AsyncMock(return_value={"result": "error_dish_not_found"})), \
          patch.object(shopeefood_client, "bulk_update_dishes", AsyncMock(return_value={"result": "error_dish_not_found"})), \
          patch.object(shopeefood_client, "notify_menu_sync", AsyncMock(return_value={"result": "success"})) as mock_menu2:
@@ -295,8 +297,24 @@ async def test_shopeefood_sync_inventory_pushes_prices_via_bulk_update_and_menu_
             [{"sku": "290011724000", "available_stock": 5, "is_out_of_stock": False, "price": 929907}],
             mock_db,
         )
-    assert res2.success is True
-    mock_menu2.assert_awaited_once_with(partner_restaurant_id="10001")
+    assert res2.success is False
+    assert res2.details.get("menu_sync_fallback_skipped") == "disabled_by_config"
+    mock_menu2.assert_not_awaited()
+
+    # Case 2b: explicit SHOPEEFOOD_ALLOW_MENU_SYNC_FALLBACK=True falls back to notify_menu_sync
+    with patch.object(channel_service, "is_feature_enabled", AsyncMock(return_value=True)), \
+         patch("app.modules.shopeefood.adapter.get_settings", return_value=SimpleNamespace(SHOPEEFOOD_ALLOW_MENU_SYNC_FALLBACK=True)), \
+         patch.object(shopeefood_client, "update_dish_status", AsyncMock(return_value={"result": "error_dish_not_found"})), \
+         patch.object(shopeefood_client, "bulk_update_dishes", AsyncMock(return_value={"result": "error_dish_not_found"})), \
+         patch.object(shopeefood_client, "notify_menu_sync", AsyncMock(return_value={"result": "success"})) as mock_menu2b:
+        res2b = await adapter.sync_inventory(
+            "store-1",
+            "10001",
+            [{"sku": "290011724000", "available_stock": 5, "is_out_of_stock": False, "price": 929907}],
+            mock_db,
+        )
+    assert res2b.success is True
+    mock_menu2b.assert_awaited_once_with(partner_restaurant_id="10001")
 
     # Case 3: pure stock sync without 'price' skips bulk_update_dishes and notify_menu_sync
     with patch.object(channel_service, "is_feature_enabled", AsyncMock(return_value=True)), \

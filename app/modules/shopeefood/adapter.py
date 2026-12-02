@@ -10,6 +10,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import defer, selectinload
 
+from app.core.config import get_settings
 from app.core.exceptions import ValidationError
 from app.interfaces.channel_adapter import BaseChannelAdapter
 from app.models.channel import Channel
@@ -518,6 +519,7 @@ class ShopeeFoodChannelAdapter(BaseChannelAdapter):
 
             price_resp: Optional[Dict[str, Any]] = None
             menu_notify_resp: Optional[Dict[str, Any]] = None
+            menu_sync_fallback_skipped: Optional[str] = None
             price_ok = False
             menu_ok = False
             partial_price_sync: Optional[Dict[str, Any]] = None
@@ -545,21 +547,32 @@ class ShopeeFoodChannelAdapter(BaseChannelAdapter):
                             "failed_ids": price_failed_ids,
                         }
                     if not price_ok:
-                        menu_enabled = await channel_service.is_feature_enabled(
-                            self.channel_code, "menu_sync_enabled", db
+                        allow_fallback = bool(
+                            getattr(get_settings(), "SHOPEEFOOD_ALLOW_MENU_SYNC_FALLBACK", False)
                         )
-                        if menu_enabled:
+                        if not allow_fallback:
                             logger.warning(
                                 f"ShopeeFood bulk_update_dishes trả về {price_resp}; "
-                                f"kích hoạt notify_menu_sync dự phòng cho cửa hàng {partner_store_id}."
+                                f"bỏ qua notify_menu_sync tự động (SHOPEEFOOD_ALLOW_MENU_SYNC_FALLBACK=False) "
+                                f"để tránh ShopeeFood crawl URL menu cũ ({partner_store_id})."
                             )
-                            menu_notify_resp = await shopeefood_client.notify_menu_sync(
-                                partner_restaurant_id=partner_store_id
+                            menu_sync_fallback_skipped = "disabled_by_config"
+                        else:
+                            menu_enabled = await channel_service.is_feature_enabled(
+                                self.channel_code, "menu_sync_enabled", db
                             )
-                            menu_ok = (
-                                isinstance(menu_notify_resp, dict)
-                                and menu_notify_resp.get("result") == "success"
-                            )
+                            if menu_enabled:
+                                logger.warning(
+                                    f"ShopeeFood bulk_update_dishes trả về {price_resp}; "
+                                    f"kích hoạt notify_menu_sync dự phòng cho cửa hàng {partner_store_id}."
+                                )
+                                menu_notify_resp = await shopeefood_client.notify_menu_sync(
+                                    partner_restaurant_id=partner_store_id
+                                )
+                                menu_ok = (
+                                    isinstance(menu_notify_resp, dict)
+                                    and menu_notify_resp.get("result") == "success"
+                                )
 
             details: Dict[str, Any] = {"api_response": response}
             if partial_status_sync is not None:
@@ -570,6 +583,8 @@ class ShopeeFoodChannelAdapter(BaseChannelAdapter):
                 details["partial_price_sync"] = partial_price_sync
             if menu_notify_resp is not None:
                 details["menu_sync_fallback_response"] = menu_notify_resp
+            if menu_sync_fallback_skipped is not None:
+                details["menu_sync_fallback_skipped"] = menu_sync_fallback_skipped
 
             price_step_ok = (not has_price_updates) or (not price_dishes) or price_ok or menu_ok
             overall_ok = (status_ok and price_step_ok) or (has_price_updates and (price_ok or menu_ok))
@@ -1175,17 +1190,24 @@ async def remap_shopeefood_partner_ids_to_sku(
         )
     )
     products = prod_res.scalars().all()
-    prod_by_sku: Dict[str, Product] = {}
+    prod_id_by_sku: Dict[str, str] = {}
     active_by_norm_name: Dict[str, List[str]] = defaultdict(list)
     for prod in products:
         sku_val = str(getattr(prod, "sku", "") or "").strip()
         if not sku_val:
             continue
-        prod_by_sku[sku_val] = prod
+        prod_id_by_sku[sku_val] = str(getattr(prod, "id", "") or "")
         if getattr(prod, "is_active", False):
             norm_n = _normalize_dish_name(getattr(prod, "name", ""))
             if norm_n:
                 active_by_norm_name[norm_n].append(sku_val)
+
+    # Release read transaction before long external HTTP calls
+    if hasattr(db, "rollback"):
+        try:
+            await db.rollback()
+        except Exception:
+            pass
 
     legacy_map: Dict[str, str] = {
         str(k).strip(): str(v).strip()
@@ -1238,7 +1260,7 @@ async def remap_shopeefood_partner_ids_to_sku(
 
         for dish in dishes:
             curr_pid = str(dish.get("partner_dish_id") or "").strip()
-            if curr_pid and curr_pid in prod_by_sku:
+            if curr_pid and curr_pid in prod_id_by_sku:
                 already_sku_count += 1
                 already_skus.add(curr_pid)
                 already_sku_global.add(curr_pid)
@@ -1246,7 +1268,7 @@ async def remap_shopeefood_partner_ids_to_sku(
 
             resolved_sku: Optional[str] = None
             cand_sku = legacy_map.get(curr_pid)
-            if cand_sku and cand_sku in prod_by_sku:
+            if cand_sku and cand_sku in prod_id_by_sku:
                 resolved_sku = cand_sku
             else:
                 name_cands = active_by_norm_name.get(_normalize_dish_name(dish.get("name")), [])
@@ -1348,9 +1370,9 @@ async def remap_shopeefood_partner_ids_to_sku(
             "failed_items": failed_items,
         }
 
-    cleared_legacy_mappings = 0
-    if not dry_run and any_store_succeeded:
-        ch_res = await db.execute(
+    async def _clear_legacy_db_mappings(session: AsyncSession) -> int:
+        cleared = 0
+        ch_res = await session.execute(
             select(Channel).where(Channel.code.in_(get_channel_family_codes("SHOPEEFOOD")))
         )
         sf_ch = await resolve_channel_from_db_result(ch_res, "SHOPEEFOOD")
@@ -1367,17 +1389,31 @@ async def remap_shopeefood_partner_ids_to_sku(
             if not is_full_store_run:
                 target_skus = remapped_skus | already_sku_global
                 target_pids = [
-                    prod_by_sku[s].id for s in target_skus if s in prod_by_sku and getattr(prod_by_sku[s], "id", None)
+                    prod_id_by_sku[s] for s in target_skus if prod_id_by_sku.get(s)
                 ]
                 cpm_stmt = cpm_stmt.where(ChannelProductMapping.product_id.in_(target_pids)) if target_pids else None
 
             if cpm_stmt is not None:
-                m_rows = (await db.execute(cpm_stmt)).scalars().all()
+                m_rows = (await session.execute(cpm_stmt)).scalars().all()
                 for m in m_rows:
                     if m.channel_item_id is not None:
                         m.channel_item_id = None
-                        cleared_legacy_mappings += 1
-            await db.commit()
+                        cleared += 1
+            await session.commit()
+        return cleared
+
+    cleared_legacy_mappings = 0
+    if not dry_run and any_store_succeeded:
+        try:
+            cleared_legacy_mappings = await _clear_legacy_db_mappings(db)
+        except Exception as db_ex:
+            logger.warning(
+                f"Primary DB session stale after ShopeeFood HTTP remap ({db_ex}); retrying cleanup on fresh session."
+            )
+            from app.core.database import AsyncSessionLocal
+
+            async with AsyncSessionLocal() as fresh_db:
+                cleared_legacy_mappings = await _clear_legacy_db_mappings(fresh_db)
 
     return {
         "success": any_store_succeeded,

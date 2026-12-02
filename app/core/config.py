@@ -69,6 +69,7 @@ class Settings(BaseSettings):
     SHOPEEFOOD_MENU_USERNAME: str = ""
     SHOPEEFOOD_MENU_PASSWORD: str = ""
     SHOPEEFOOD_WEBHOOK_S2S_VERIFY_FALLBACK: bool = True
+    SHOPEEFOOD_ALLOW_MENU_SYNC_FALLBACK: bool = False
 
     # GrabMart Module Settings
     GRABMART_ENABLED: bool = True
