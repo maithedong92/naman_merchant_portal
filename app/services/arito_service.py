@@ -94,6 +94,9 @@ class AritoInventoryService:
                         StoreInventory.sku,
                         Store.code,
                         func.sum(StoreInventory.total_stock).label("total_qty"),
+                        func.sum(StoreInventory.reserved_stock).label("reserved_qty"),
+                        func.sum(StoreInventory.safety_stock).label("safety_qty"),
+                        func.sum(StoreInventory.available_stock).label("available_qty"),
                     )
                     .join(Store, Store.id == StoreInventory.store_id)
                     .where(StoreInventory.sku.in_(clean_skus))
@@ -106,21 +109,40 @@ class AritoInventoryService:
                 inventory_map[sku] = {
                     "sku": sku,
                     "branches": {
-                        code: {"branch_name": name, "stock": 0.0}
+                        code: {
+                            "branch_name": name,
+                            "stock": 0.0,
+                            "total_stock": 0.0,
+                            "reserved_stock": 0.0,
+                            "safety_stock": 0.0,
+                            "available_stock": 0.0,
+                        }
                         for code, name in self.STORE_BRANCH_NAMES.items()
                     },
                     "total_stock_all_branches": 0.0,
                     "raw_locations": {},
+                    "raw_location_details": {},
                 }
 
-            for sku_val, raw_code, total_qty in rows:
+            for sku_val, raw_code, total_qty, reserved_qty, safety_qty, available_qty in rows:
                 sku = str(sku_val or "").strip()
                 loc = str(raw_code or "").strip()
-                qty = float(total_qty or 0.0)
+                t_qty = float(total_qty or 0.0)
+                r_qty = float(reserved_qty or 0.0)
+                s_qty = float(safety_qty or 0.0)
+                a_qty = float(available_qty or 0.0)
+                net_qty = max(0.0, t_qty - r_qty)
                 if sku not in inventory_map:
                     continue
 
-                inventory_map[sku]["raw_locations"][loc] = qty
+                inventory_map[sku]["raw_locations"][loc] = net_qty
+                inventory_map[sku]["raw_location_details"][loc] = {
+                    "stock": net_qty,
+                    "total_stock": t_qty,
+                    "reserved_stock": r_qty,
+                    "safety_stock": s_qty,
+                    "available_stock": a_qty,
+                }
                 clean_loc = loc.rstrip("AaBb")
                 target_branch = (
                     loc
@@ -128,8 +150,18 @@ class AritoInventoryService:
                     else (clean_loc if clean_loc in inventory_map[sku]["branches"] else None)
                 )
                 if target_branch:
-                    inventory_map[sku]["branches"][target_branch]["stock"] += qty
-                    inventory_map[sku]["total_stock_all_branches"] += qty
+                    br = inventory_map[sku]["branches"][target_branch]
+                    br["total_stock"] += t_qty
+                    br["reserved_stock"] += r_qty
+                    br["safety_stock"] += s_qty
+                    br["available_stock"] += a_qty
+                    br["stock"] = max(0.0, br["total_stock"] - br["reserved_stock"])
+
+            for sku_entry in inventory_map.values():
+                sku_entry["total_stock_all_branches"] = sum(
+                    float(b.get("stock", 0.0) or 0.0)
+                    for b in sku_entry["branches"].values()
+                )
 
             return inventory_map
         except Exception as e:
@@ -169,7 +201,15 @@ class AritoInventoryService:
             branches = sku_info.get("branches", {})
 
             for code in self.DISPATCH_BRANCHES:
-                curr_stock = float(branches.get(code, {}).get("stock", 0.0))
+                b_info = branches.get(code, {}) or {}
+                if "total_stock" in b_info and "reserved_stock" in b_info:
+                    curr_stock = max(
+                        0.0,
+                        float(b_info.get("total_stock") or 0.0)
+                        - float(b_info.get("reserved_stock") or 0.0),
+                    )
+                else:
+                    curr_stock = float(b_info.get("stock", 0.0) or 0.0)
                 if curr_stock >= req_qty:
                     store_scores[code] += 1
                 else:

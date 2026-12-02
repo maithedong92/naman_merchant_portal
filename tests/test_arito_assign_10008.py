@@ -30,6 +30,9 @@ def test_haravan_assign_modal_includes_10008_column_and_stock_cell():
     assert 'colspan="6"' not in assign_fn
     assert "readBranchStock(skuStock, '10008')" in assign_fn
     assert "${getCell(b10008)}" in assign_fn
+    assert "Thực - Giữ" in assign_modal_html
+    assert "getStockBreakdownForLocation" in html
+    assert "Định dạng: Thực-Giữ" in html
     assert html.count('accept=".pdf,image/png,image/jpeg,image/webp"') == 4
     assert "function escapeHtml(" not in html
 
@@ -153,3 +156,68 @@ async def test_arito_recommend_best_store_10008_from_postgresql_store_inventorie
             assert rec["stock_details"]["SKU-ECOM"]["branches"]["10008"]["stock"] == 12.0
     finally:
         await engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_arito_service_uses_net_total_minus_reserved_stock():
+    """Level 1 Thực - Giữ: get_inventory_by_skus exposes total/reserved/net and recommendation uses Thực − Giữ."""
+    from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
+    from app.core.database import Base
+    from app.models.inventory import StoreInventory
+    from app.models.product import Product
+    from app.models.store import Store
+
+    engine = create_async_engine("sqlite+aiosqlite:///:memory:", echo=False)
+    async with engine.begin() as conn:
+        await conn.run_sync(Base.metadata.create_all)
+    session_local = async_sessionmaker(engine, class_=AsyncSession, expire_on_commit=False)
+
+    try:
+        async with session_local() as db:
+            st1 = Store(id="st-n1", code="10001", name="21TD", is_active=True)
+            st4 = Store(id="st-n4", code="10004", name="46HP", is_active=True)
+            prod = Product(id="p-net-1", sku="SKU-NET-1", name="Oil 750ml", base_price=215000.0, is_active=True)
+            db.add_all([st1, st4, prod])
+            await db.flush()
+            # 10001 has higher total (5) than 10004 (4), but 3 reserved -> net = 2 < 4 needed
+            db.add_all([
+                StoreInventory(
+                    store_id=st1.id,
+                    product_id=prod.id,
+                    sku="SKU-NET-1",
+                    total_stock=5.0,
+                    reserved_stock=3.0,
+                    available_stock=0.0,
+                    safety_stock=2.0,
+                ),
+                StoreInventory(
+                    store_id=st4.id,
+                    product_id=prod.id,
+                    sku="SKU-NET-1",
+                    total_stock=4.0,
+                    reserved_stock=0.0,
+                    available_stock=2.0,
+                    safety_stock=2.0,
+                ),
+            ])
+            await db.commit()
+
+            svc = AritoInventoryService(session_factory=session_local)
+            inv = await svc.get_inventory_by_skus(["SKU-NET-1"], db=db)
+            b1 = inv["SKU-NET-1"]["branches"]["10001"]
+            assert b1["total_stock"] == 5.0
+            assert b1["reserved_stock"] == 3.0
+            assert b1["stock"] == 2.0
+            assert b1["safety_stock"] == 2.0
+            assert b1["available_stock"] == 0.0
+            assert inv["SKU-NET-1"]["raw_location_details"]["10001"]["total_stock"] == 5.0
+            assert inv["SKU-NET-1"]["raw_location_details"]["10001"]["reserved_stock"] == 3.0
+            assert inv["SKU-NET-1"]["raw_location_details"]["10001"]["stock"] == 2.0
+            assert inv["SKU-NET-1"]["total_stock_all_branches"] == 6.0
+
+            rec = await svc.recommend_best_store_for_order([{"sku": "SKU-NET-1", "quantity": 4}], db=db)
+            assert rec["recommended_store"] == "10004"
+            assert rec["fulfilled_items_count"] == 1
+    finally:
+        await engine.dispose()
+

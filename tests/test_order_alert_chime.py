@@ -1,4 +1,4 @@
-"""Tests for the multi-harmonic Web Audio order alert chime engine, UI controls, and PENDING/ACCEPTED detection."""
+"""Tests for the HTML5 MP3 order alert audio engine, UI controls, and PENDING/ACCEPTED/Haravan detection."""
 
 import json
 from pathlib import Path
@@ -6,10 +6,21 @@ import re
 import subprocess
 import tempfile
 
+from fastapi.testclient import TestClient
+
+from app.main import app
+
 ROOT_DIR = Path(__file__).resolve().parent.parent
 ORDERS_HTML_PATH = ROOT_DIR / "app" / "templates" / "orders.html"
+STATIC_AUDIO_DIR = ROOT_DIR / "app" / "static" / "audio"
 
-PRESET_IDS = ("merchant_bell", "cash_register", "urgent_ring", "gentle_chime")
+PRESET_FILES = {
+    "merchant_bell": "order_voice_north.mp3",
+    "cash_register": "order_money_v2.mp3",
+    "urgent_ring": "order_voice_south.mp3",
+    "gentle_chime": "order_voice_male.mp3",
+}
+PRESET_IDS = tuple(PRESET_FILES.keys())
 
 
 def _extract_js_range(html: str, start_marker: str, end_marker: str) -> str:
@@ -30,8 +41,23 @@ def _run_node(script_code: str) -> dict:
         tmp_path.unlink(missing_ok=True)
 
 
+def test_static_audio_files_exist_and_are_served():
+    """Verify all 4 bundled MP3 files exist under app/static/audio and are served via /static/audio."""
+    client = TestClient(app)
+    for preset_id, filename in PRESET_FILES.items():
+        path = STATIC_AUDIO_DIR / filename
+        assert path.is_file(), f"Missing audio asset {path} for preset {preset_id}"
+        raw = path.read_bytes()
+        assert len(raw) > 1024, f"Unexpectedly small MP3 asset {path}: {len(raw)} bytes"
+
+        resp = client.get(f"/static/audio/{filename}")
+        assert resp.status_code == 200, f"GET /static/audio/{filename} returned {resp.status_code}"
+        assert "audio/" in resp.headers.get("content-type", ""), resp.headers.get("content-type")
+        assert resp.content == raw
+
+
 def test_orders_html_sound_controls_and_no_external_audio_cdn():
-    """Verify split toolbar button, 4 preset cards, CSS classes, and zero external audio URLs."""
+    """Verify split toolbar button, 4 MP3 preset cards, zero Web Audio synth code, and zero external audio URLs."""
     html = ORDERS_HTML_PATH.read_text(encoding="utf-8")
 
     required_css = [
@@ -63,9 +89,13 @@ def test_orders_html_sound_controls_and_no_external_audio_cdn():
     for marker in required_ids:
         assert marker in html, f"Missing sound control element {marker} in orders.html"
 
-    for preset_id in PRESET_IDS:
+    for preset_id, filename in PRESET_FILES.items():
         assert f'data-preset="{preset_id}"' in html, f"Missing preset card {preset_id}"
         assert f"selectOrderSoundPreset('{preset_id}')" in html, f"Missing click handler for {preset_id}"
+        assert f"/static/audio/{filename}" in html, f"Missing bundled MP3 URL /static/audio/{filename}"
+
+    for synth_token in ("AudioContext", "createOscillator", "createDynamicsCompressor"):
+        assert synth_token not in html, f"Legacy Web Audio synth token {synth_token} must be removed from orders.html"
 
     assert "status=PENDING" in html and "status=ACCEPTED" in html, (
         "checkUrgentPlatformOrders must monitor both PENDING and ACCEPTED quick-commerce orders"
@@ -82,7 +112,7 @@ def test_orders_html_sound_controls_and_no_external_audio_cdn():
 
 
 def test_order_sound_engine_presets_unlock_and_persistence_in_node():
-    """Run Node unit tests against mocked suspended AudioContext & localStorage for all 4 presets."""
+    """Run Node unit tests against mocked HTML5 Audio & localStorage for all 4 MP3 presets."""
     html = ORDERS_HTML_PATH.read_text(encoding="utf-8")
     state_block = _extract_js_range(
         html,
@@ -91,7 +121,7 @@ def test_order_sound_engine_presets_unlock_and_persistence_in_node():
     )
     engine_block = _extract_js_range(
         html,
-        "    // Multi-harmonic Web Audio Order Chime Engine",
+        "    // HTML5 MP3 Order Alert Audio Engine",
         "    // Format currency VND",
     )
 
@@ -101,62 +131,33 @@ const mockStorage = {{
     getItem: (k) => (storageMap.has(k) ? storageMap.get(k) : null),
     setItem: (k, v) => storageMap.set(k, String(v))
 }};
-const makeParam = (initial = 0) => ({{
-    value: initial,
-    events: [],
-    setValueAtTime(v, t) {{ this.value = v; this.events.push(['set', v, t]); }},
-    linearRampToValueAtTime(v, t) {{ this.value = v; this.events.push(['linear', v, t]); }},
-    exponentialRampToValueAtTime(v, t) {{ this.value = v; this.events.push(['exp', v, t]); }}
-}});
 
-let resumeCalls = 0;
-let compressorCount = 0;
-let totalOscillators = 0;
-const scheduledFrequencies = [];
+const createdInstances = [];
+const playedEvents = [];
+const pausedSrcs = [];
 
-class MockAudioContext {{
-    constructor() {{
-        this.state = 'suspended';
-        this.currentTime = 10.0;
-        this.destination = {{ kind: 'destination' }};
-        this.listeners = {{}};
+class MockAudio {{
+    constructor(src) {{
+        this.src = src;
+        this.preload = '';
+        this.volume = 1;
+        this.muted = false;
+        this.currentTime = 5;
+        this.paused = true;
+        createdInstances.push(this);
     }}
-    addEventListener(ev, fn) {{
-        this.listeners[ev] = this.listeners[ev] || [];
-        this.listeners[ev].push(fn);
+    async play() {{
+        this.paused = false;
+        playedEvents.push({{
+            src: this.src,
+            volume: this.volume,
+            muted: this.muted,
+            currentTime: this.currentTime
+        }});
     }}
-    async resume() {{
-        resumeCalls += 1;
-        this.state = 'running';
-        (this.listeners.statechange || []).forEach(fn => fn());
-    }}
-    createDynamicsCompressor() {{
-        compressorCount += 1;
-        return {{
-            threshold: makeParam(-14),
-            knee: makeParam(12),
-            ratio: makeParam(6),
-            attack: makeParam(0.003),
-            release: makeParam(0.15),
-            connect() {{}}
-        }};
-    }}
-    createGain() {{
-        return {{ gain: makeParam(1), connect() {{}} }};
-    }}
-    createOscillator() {{
-        totalOscillators += 1;
-        const osc = {{
-            type: 'sine',
-            frequency: makeParam(440),
-            connect() {{}},
-            start() {{
-                const firstSet = this.frequency.events.find(e => e[0] === 'set');
-                if (firstSet) scheduledFrequencies.push(firstSet[1]);
-            }},
-            stop() {{}}
-        }};
-        return osc;
+    pause() {{
+        this.paused = true;
+        pausedSrcs.push(this.src);
     }}
 }}
 
@@ -193,8 +194,9 @@ const getMockEl = (id) => {{
 
 global.window = {{
     localStorage: mockStorage,
-    AudioContext: MockAudioContext
+    Audio: MockAudio
 }};
+global.Audio = MockAudio;
 global.document = {{
     getElementById: getMockEl,
     querySelectorAll: () => [],
@@ -220,16 +222,13 @@ function showToast(msg, level) {{ toasts.push({{ msg, level }}); }}
         repeat: audioRepeatEnabled
     }};
 
-    // 2. Test all 4 presets including async resume from suspended AudioContext
-    const presetOscCounts = {{}};
-    const presetFreqCounts = {{}};
+    // 2. Test all 4 MP3 presets play exact static URLs and pause previous active clip cleanly
+    const playedByPreset = {{}};
     for (const presetId of {json.dumps(list(PRESET_IDS))}) {{
-        const beforeOsc = totalOscillators;
-        const beforeFreq = scheduledFrequencies.length;
+        const beforeLen = playedEvents.length;
         const played = await playOrderChime({{ force: true, preset: presetId }});
         if (!played) throw new Error('Expected preset ' + presetId + ' to play');
-        presetOscCounts[presetId] = totalOscillators - beforeOsc;
-        presetFreqCounts[presetId] = scheduledFrequencies.length - beforeFreq;
+        playedByPreset[presetId] = playedEvents[beforeLen];
     }}
 
     // 3. Debounce suppresses duplicate non-forced chimes within 900ms
@@ -249,10 +248,9 @@ function showToast(msg, level) {{ toasts.push({{ msg, level }}); }}
 
     console.log(JSON.stringify({{
         loadedPrefs,
-        resumeCalls,
-        compressorCount,
-        presetOscCounts,
-        presetFreqCounts,
+        playedByPreset,
+        pausedCount: pausedSrcs.length,
+        unlockedFlag: _orderAudioUnlocked,
         debounceBlocked,
         mutedBlocked,
         mutedForced,
@@ -272,12 +270,14 @@ function showToast(msg, level) {{ toasts.push({{ msg, level }}); }}
         "volume": 75,
         "repeat": False,
     }
-    assert res["resumeCalls"] >= 1, "Suspended AudioContext must be resumed before playback"
-    assert res["compressorCount"] >= 4, "DynamicsCompressor must protect output on every playback"
-    for preset_id in PRESET_IDS:
-        assert res["presetOscCounts"][preset_id] >= 9, (
-            f"Preset {preset_id} must use multi-harmonic oscillators, got {res['presetOscCounts'][preset_id]}"
-        )
+    for preset_id, filename in PRESET_FILES.items():
+        ev = res["playedByPreset"][preset_id]
+        assert ev["src"] == f"/static/audio/{filename}"
+        assert ev["volume"] == 0.75
+        assert ev["muted"] is False
+        assert ev["currentTime"] == 0
+    assert res["pausedCount"] >= 3, "Switching presets must pause previous playing clip to prevent overlap"
+    assert res["unlockedFlag"] is True
     assert res["debounceBlocked"] is False
     assert res["mutedBlocked"] is False
     assert res["mutedForced"] is True
@@ -287,17 +287,19 @@ function showToast(msg, level) {{ toasts.push({{ msg, level }}); }}
 
 
 def test_check_new_pending_orders_alerts_on_pending_and_recent_accepted():
-    """Verify baseline suppression, PENDING alert, recent GrabMart ACCEPTED alert, and stale ACCEPTED ignore."""
+    """Verify baseline suppression, PENDING alert, recent GrabMart ACCEPTED alert, Haravan alert, and stale ACCEPTED ignore."""
     html = ORDERS_HTML_PATH.read_text(encoding="utf-8")
     check_block = _extract_js_range(
         html,
         "    function _isRecentOrderTimestamp(",
-        "    // Play chime when new Haravan orders arrive",
+        "    // Render Orders Spreadsheet Table",
     )
 
     node_script = f"""
 let knownPlatformAlertIds = new Set();
 let _platformInitialLoadDone = false;
+let knownHaravanIds = new Set();
+let _haravanInitialLoadDone = false;
 const playedCalls = [];
 const toastCalls = [];
 function playOrderChime(opts) {{ playedCalls.push(opts || {{}}); }}
@@ -312,6 +314,9 @@ const oldIso = new Date(Date.now() - 2 * 60 * 60 * 1000).toISOString();
 checkNewPendingOrders([
     {{ id: 'old-pending', status: 'PENDING', channel_code: 'SHOPEEFOOD', order_code: 'SF-0' }},
     {{ id: 'old-accepted', status: 'ACCEPTED', channel_code: 'GRABMART', order_code: 'GM-0', created_at: nowIso }}
+]);
+checkNewHaravanOrders([
+    {{ id: 'hv-0', internal: {{ order_processing_status: 'Đơn hàng mới' }} }}
 ]);
 const afterBaseline = playedCalls.length;
 
@@ -341,14 +346,23 @@ checkNewPendingOrders([
 const afterNewPending = playedCalls.length;
 const sfToast = toastCalls[toastCalls.length - 1];
 
+// Poll 6: new Haravan order needing processing MUST call playOrderChime with reason='new_order'
+checkNewHaravanOrders([
+    {{ id: 'hv-1', internal: {{ order_processing_status: 'Đã phân tuyến' }} }}
+]);
+const afterNewHaravan = playedCalls.length;
+const haravanPlayOpts = playedCalls[playedCalls.length - 1];
+
 console.log(JSON.stringify({{
     afterBaseline,
     afterStaleAccepted,
     afterNewGrab,
     afterDupGrab,
     afterNewPending,
+    afterNewHaravan,
     grabToast,
-    sfToast
+    sfToast,
+    haravanPlayOpts
 }}));
 """
     res = _run_node(node_script)
@@ -357,6 +371,8 @@ console.log(JSON.stringify({{
     assert res["afterNewGrab"] == 1
     assert res["afterDupGrab"] == 1
     assert res["afterNewPending"] == 2
+    assert res["afterNewHaravan"] == 3
+    assert res["haravanPlayOpts"] == {"reason": "new_order"}
     assert "GM-NEW-1" in res["grabToast"]["msg"]
     assert "vừa nhận" in res["grabToast"]["msg"]
     assert "SF-NEW-2" in res["sfToast"]["msg"]
@@ -364,7 +380,7 @@ console.log(JSON.stringify({{
 
 
 def test_order_sound_engine_unlock_replay_timer_and_popover_in_node():
-    """Verify suspended unlock replay, 30s reminder interval lifecycle, popover bounds & Escape close."""
+    """Verify blocked MP3 autoplay replay, silent unlock, 30s reminder interval, popover bounds & Escape close."""
     html = ORDERS_HTML_PATH.read_text(encoding="utf-8")
     state_block = _extract_js_range(
         html,
@@ -373,7 +389,7 @@ def test_order_sound_engine_unlock_replay_timer_and_popover_in_node():
     )
     engine_block = _extract_js_range(
         html,
-        "    // Multi-harmonic Web Audio Order Chime Engine",
+        "    // HTML5 MP3 Order Alert Audio Engine",
         "    // Format currency VND",
     )
 
@@ -383,44 +399,27 @@ const mockStorage = {{
     getItem: (k) => (storageMap.has(k) ? storageMap.get(k) : null),
     setItem: (k, v) => storageMap.set(k, String(v))
 }};
-const makeParam = (initial = 0) => ({{
-    value: initial,
-    setValueAtTime() {{}},
-    linearRampToValueAtTime() {{}},
-    exponentialRampToValueAtTime() {{}}
-}});
 
 let allowAudioUnlock = false;
-let totalOscillators = 0;
-class MockAudioContext {{
-    constructor() {{
-        this.state = 'suspended';
-        this.currentTime = 5.0;
-        this.destination = {{}};
-        this.listeners = {{}};
+let playCount = 0;
+const playHistory = [];
+
+class MockAudio {{
+    constructor(src) {{
+        this.src = src;
+        this.preload = '';
+        this.volume = 1;
+        this.muted = false;
+        this.currentTime = 0;
     }}
-    addEventListener(ev, fn) {{
-        this.listeners[ev] = this.listeners[ev] || [];
-        this.listeners[ev].push(fn);
-    }}
-    async resume() {{
+    async play() {{
         if (!allowAudioUnlock) {{
             throw new Error('NotAllowedError');
         }}
-        this.state = 'running';
-        (this.listeners.statechange || []).forEach(fn => fn());
+        playCount += 1;
+        playHistory.push({{ src: this.src, muted: this.muted, volume: this.volume }});
     }}
-    createDynamicsCompressor() {{
-        return {{
-            threshold: makeParam(), knee: makeParam(), ratio: makeParam(),
-            attack: makeParam(), release: makeParam(), connect() {{}}
-        }};
-    }}
-    createGain() {{ return {{ gain: makeParam(), connect() {{}} }}; }}
-    createOscillator() {{
-        totalOscillators += 1;
-        return {{ type: 'sine', frequency: makeParam(), connect() {{}}, start() {{}}, stop() {{}} }};
-    }}
+    pause() {{}}
 }}
 
 const toasts = [];
@@ -466,7 +465,8 @@ global.setInterval = (fn, ms) => {{
     return id;
 }};
 global.clearInterval = (id) => {{ intervals.delete(id); }};
-global.window = {{ localStorage: mockStorage, AudioContext: MockAudioContext }};
+global.window = {{ localStorage: mockStorage, Audio: MockAudio }};
+global.Audio = MockAudio;
 global.document = {{
     getElementById: getMockEl,
     querySelectorAll: () => [],
@@ -488,16 +488,18 @@ function showToast(msg, level) {{ toasts.push({{ msg, level }}); }}
 (async () => {{
     initOrderSoundControls();
 
-    // 1. Blocked AudioContext during incoming order marks unlock replay pending
+    // 1. Blocked audio play during incoming order marks unlock replay pending
     const playedWhileLocked = await playOrderChime({{ reason: 'new_order' }});
     const pendingFlagWhenLocked = _pendingAudioUnlockReplay;
+    const unlockedWhileBlocked = _orderAudioUnlocked;
 
-    // 2. First user gesture unlocks AudioContext and auto-replays missed chime once
+    // 2. First user gesture unlocks Audio and auto-replays missed MP3 once
     allowAudioUnlock = true;
     const pointerHandlers = [...(docListeners.pointerdown || [])];
     for (const h of pointerHandlers) {{ await h(); }}
-    const oscAfterUnlockReplay = totalOscillators;
+    const playsAfterUnlockReplay = playCount;
     const pendingFlagAfterReplay = _pendingAudioUnlockReplay;
+    const unlockedAfterReplay = _orderAudioUnlocked;
 
     // 3. Reminder timer starts at 30s, plays on tick, clears when pending reaches 0
     syncPendingReminderTimer(3);
@@ -505,7 +507,7 @@ function showToast(msg, level) {{ toasts.push({{ msg, level }}); }}
     const activeTimerMs = Array.from(intervals.values())[0].ms;
     lastChimeAtMs = 0;
     await Array.from(intervals.values())[0].fn();
-    const oscAfterReminderTick = totalOscillators;
+    const playsAfterReminderTick = playCount;
     syncPendingReminderTimer(0);
     const timersAfterCleared = intervals.size;
 
@@ -533,11 +535,13 @@ function showToast(msg, level) {{ toasts.push({{ msg, level }}); }}
     console.log(JSON.stringify({{
         playedWhileLocked,
         pendingFlagWhenLocked,
-        oscAfterUnlockReplay,
+        unlockedWhileBlocked,
+        playsAfterUnlockReplay,
         pendingFlagAfterReplay,
+        unlockedAfterReplay,
         activeTimerCount,
         activeTimerMs,
-        oscAfterReminderTick,
+        playsAfterReminderTick,
         timersAfterCleared,
         popOpenHidden,
         popExpandedOpen,
@@ -546,7 +550,8 @@ function showToast(msg, level) {{ toasts.push({{ msg, level }}); }}
         popAfterEscape,
         popAfterOutsideClick,
         reenabled,
-        unmuteToast
+        unmuteToast,
+        playHistory
     }}));
 }})().catch((err) => {{
     console.error(err);
@@ -556,11 +561,13 @@ function showToast(msg, level) {{ toasts.push({{ msg, level }}); }}
     res = _run_node(node_script)
     assert res["playedWhileLocked"] is False
     assert res["pendingFlagWhenLocked"] is True
-    assert res["oscAfterUnlockReplay"] >= 9
+    assert res["unlockedWhileBlocked"] is False
+    assert res["playsAfterUnlockReplay"] == 1
     assert res["pendingFlagAfterReplay"] is False
+    assert res["unlockedAfterReplay"] is True
     assert res["activeTimerCount"] == 1
     assert res["activeTimerMs"] == 30000
-    assert res["oscAfterReminderTick"] > res["oscAfterUnlockReplay"]
+    assert res["playsAfterReminderTick"] == 2
     assert res["timersAfterCleared"] == 0
     assert res["popOpenHidden"] is False
     assert res["popExpandedOpen"] == "true"
@@ -570,6 +577,7 @@ function showToast(msg, level) {{ toasts.push({{ msg, level }}); }}
     assert res["popAfterOutsideClick"] is True
     assert res["reenabled"] is True
     assert "Đã bật lại chuông" in res["unmuteToast"]
+    assert res["playHistory"][0]["src"] == "/static/audio/order_voice_north.mp3"
 
 
 def test_check_urgent_platform_orders_fetches_pending_and_accepted_in_node():

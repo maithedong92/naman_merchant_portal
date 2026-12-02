@@ -536,6 +536,11 @@ app.mount(
     StaticFiles(directory="app/static/vendor", check_dir=False),
     name="static-vendor",
 )
+app.mount(
+    "/static/audio",
+    StaticFiles(directory="app/static/audio", check_dir=False),
+    name="static-audio",
+)
 
 
 @app.get("/static/images/{filename:path}", include_in_schema=False)

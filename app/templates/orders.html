@@ -276,20 +276,20 @@
                         <div class="text-xs font-semibold text-slate-700 mb-2">Kiểu chuông</div>
                         <div class="grid grid-cols-2 gap-2">
                             <button type="button" data-preset="merchant_bell" onclick="selectOrderSoundPreset('merchant_bell')" class="order-sound-preset-btn is-selected p-2.5">
-                                <div class="text-xs font-bold leading-tight">🛎️ Chuông quầy</div>
-                                <div class="text-[11px] text-slate-500 mt-0.5 leading-tight">Giai điệu nổi rõ</div>
+                                <div class="text-xs font-bold leading-tight">🗣️ Giọng đọc 1 (Nữ Bắc)</div>
+                                <div class="text-[11px] text-slate-500 mt-0.5 leading-tight">Bạn có một đơn hàng...</div>
                             </button>
                             <button type="button" data-preset="cash_register" onclick="selectOrderSoundPreset('cash_register')" class="order-sound-preset-btn p-2.5">
-                                <div class="text-xs font-bold leading-tight">💵 Ka-ching</div>
-                                <div class="text-[11px] text-slate-500 mt-0.5 leading-tight">Thu ngân sắc nét</div>
+                                <div class="text-xs font-bold leading-tight">💵 Tiền về (Ka-ching)</div>
+                                <div class="text-[11px] text-slate-500 mt-0.5 leading-tight">Âm báo tiền sắc nét</div>
                             </button>
                             <button type="button" data-preset="urgent_ring" onclick="selectOrderSoundPreset('urgent_ring')" class="order-sound-preset-btn p-2.5">
-                                <div class="text-xs font-bold leading-tight">🚨 Chuông gấp</div>
-                                <div class="text-[11px] text-slate-500 mt-0.5 leading-tight">Kéo hồi xuyên ồn</div>
+                                <div class="text-xs font-bold leading-tight">📢 Giọng đọc 2 (Nữ Nam)</div>
+                                <div class="text-[11px] text-slate-500 mt-0.5 leading-tight">Bạn có một đơn hàng...</div>
                             </button>
                             <button type="button" data-preset="gentle_chime" onclick="selectOrderSoundPreset('gentle_chime')" class="order-sound-preset-btn p-2.5">
-                                <div class="text-xs font-bold leading-tight">✨ Êm dịu</div>
-                                <div class="text-[11px] text-slate-500 mt-0.5 leading-tight">Hòa âm nhẹ nhàng</div>
+                                <div class="text-xs font-bold leading-tight">🎙️ Giọng đọc 3 (Giọng Nam)</div>
+                                <div class="text-[11px] text-slate-500 mt-0.5 leading-tight">Bạn có một đơn hàng...</div>
                             </button>
                         </div>
                     </div>
@@ -787,8 +787,9 @@
                 <div class="flex items-center space-x-2">
                     <span class="text-xs font-bold text-slate-900">Tồn Kho Thực Tế Arito ERP (5 Chi Nhánh &amp; Kho)</span>
                     <span class="text-[10px] px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 font-bold">LIVE SYNC</span>
+                    <span class="text-[10px] px-2 py-0.5 rounded-full bg-amber-100 text-amber-800 font-bold">Thực - Giữ</span>
                 </div>
-                <span class="text-xs text-slate-400">Dữ liệu từ Arito ERP DB</span>
+                <span class="text-xs text-slate-500">Định dạng Thực-Giữ • Đã trừ tồn đơn kênh đang giữ</span>
             </div>
 
             <!-- Recommendation Banner -->
@@ -1133,61 +1134,20 @@
     };
     const ORDER_SOUND_PRESETS = {
         merchant_bell: {
-            label: 'Chuông quầy',
-            notes: [
-                { freq: 783.99, delay: 0.00, duration: 0.22, gain: 0.72 },
-                { freq: 987.77, delay: 0.11, duration: 0.24, gain: 0.78 },
-                { freq: 1174.66, delay: 0.22, duration: 0.26, gain: 0.85 },
-                { freq: 1567.98, delay: 0.34, duration: 0.85, gain: 0.95 }
-            ],
-            partials: [
-                { mult: 1.0, weight: 1.0, type: 'triangle' },
-                { mult: 2.0, weight: 0.45, type: 'sine' },
-                { mult: 3.0, weight: 0.22, type: 'sine' },
-                { mult: 4.02, weight: 0.10, type: 'sine' }
-            ]
+            label: 'Giọng đọc 1 (Nữ Bắc)',
+            src: '/static/audio/order_voice_north.mp3'
         },
         cash_register: {
-            label: 'Ka-ching',
-            notes: [
-                { freq: 987.77, delay: 0.00, duration: 0.12, gain: 0.78 },
-                { freq: 1318.51, delay: 0.09, duration: 0.90, gain: 0.96 },
-                { freq: 1975.53, delay: 0.10, duration: 0.80, gain: 0.55 }
-            ],
-            partials: [
-                { mult: 1.0, weight: 1.0, type: 'triangle' },
-                { mult: 2.01, weight: 0.50, type: 'sine' },
-                { mult: 3.03, weight: 0.28, type: 'sine' }
-            ]
+            label: 'Tiền về (Ka-ching)',
+            src: '/static/audio/order_money_v2.mp3'
         },
         urgent_ring: {
-            label: 'Chuông gấp',
-            notes: [
-                { freq: 1046.50, delay: 0.00, duration: 0.14, gain: 0.90 },
-                { freq: 1318.51, delay: 0.10, duration: 0.14, gain: 0.92 },
-                { freq: 1046.50, delay: 0.20, duration: 0.14, gain: 0.90 },
-                { freq: 1318.51, delay: 0.38, duration: 0.14, gain: 0.94 },
-                { freq: 1567.98, delay: 0.48, duration: 0.55, gain: 1.00 }
-            ],
-            partials: [
-                { mult: 1.0, weight: 1.0, type: 'sawtooth' },
-                { mult: 2.0, weight: 0.42, type: 'triangle' },
-                { mult: 3.0, weight: 0.18, type: 'sine' }
-            ]
+            label: 'Giọng đọc 2 (Nữ Nam)',
+            src: '/static/audio/order_voice_south.mp3'
         },
         gentle_chime: {
-            label: 'Êm dịu',
-            notes: [
-                { freq: 659.25, delay: 0.00, duration: 0.35, gain: 0.65 },
-                { freq: 830.61, delay: 0.14, duration: 0.40, gain: 0.70 },
-                { freq: 987.77, delay: 0.28, duration: 0.45, gain: 0.72 },
-                { freq: 1318.51, delay: 0.42, duration: 0.85, gain: 0.78 }
-            ],
-            partials: [
-                { mult: 1.0, weight: 1.0, type: 'sine' },
-                { mult: 2.0, weight: 0.28, type: 'sine' },
-                { mult: 3.0, weight: 0.10, type: 'triangle' }
-            ]
+            label: 'Giọng đọc 3 (Giọng Nam)',
+            src: '/static/audio/order_voice_male.mp3'
         }
     };
     let audioChimeEnabled = true;
@@ -1199,6 +1159,9 @@
     let lastChimeAtMs = 0;
     let _audioUnlockBound = false;
     let _pendingAudioUnlockReplay = false;
+    let _orderAudioPool = {};
+    let _activeOrderAudio = null;
+    let _orderAudioUnlocked = false;
     let knownPlatformAlertIds = new Set();
     let _platformInitialLoadDone = false;
     let knownHaravanIds = new Set();
@@ -1278,83 +1241,35 @@
         }, 350);
     }
 
-    // Multi-harmonic Web Audio Order Chime Engine (Singleton AudioContext + DynamicsCompressor)
-    function _getOrderAudioOutputNode(ctx, masterGain) {
-        if (typeof ctx.createDynamicsCompressor === 'function') {
-            const comp = ctx.createDynamicsCompressor();
-            comp.threshold.setValueAtTime(-14, ctx.currentTime);
-            comp.knee.setValueAtTime(12, ctx.currentTime);
-            comp.ratio.setValueAtTime(6, ctx.currentTime);
-            comp.attack.setValueAtTime(0.003, ctx.currentTime);
-            comp.release.setValueAtTime(0.15, ctx.currentTime);
-            masterGain.connect(comp);
-            comp.connect(ctx.destination);
-            return comp;
+    // HTML5 MP3 Order Alert Audio Engine (4 bundled audio files under /static/audio)
+    function _getOrderAudioElement(presetId) {
+        const AudioCtor = (typeof window !== 'undefined' && window.Audio) || (typeof Audio !== 'undefined' ? Audio : null);
+        if (!AudioCtor) return null;
+        const resolvedId = (presetId && ORDER_SOUND_PRESETS[presetId]) ? presetId : 'merchant_bell';
+        const preset = ORDER_SOUND_PRESETS[resolvedId] || ORDER_SOUND_PRESETS.merchant_bell;
+        if (!_orderAudioPool[resolvedId]) {
+            const el = new AudioCtor(preset.src);
+            el.preload = 'auto';
+            _orderAudioPool[resolvedId] = el;
         }
-        masterGain.connect(ctx.destination);
-        return masterGain;
+        return _orderAudioPool[resolvedId];
     }
 
-    function _playBellNote(ctx, destination, freq, startTime, duration, peakGain, partials) {
-        const noteGain = ctx.createGain();
-        const peak = Math.max(0.02, peakGain);
-        noteGain.gain.setValueAtTime(0.0001, startTime);
-        noteGain.gain.linearRampToValueAtTime(peak, startTime + 0.008);
-        noteGain.gain.exponentialRampToValueAtTime(0.0008, startTime + duration);
-        noteGain.connect(destination);
-
-        (partials || []).forEach(p => {
-            const osc = ctx.createOscillator();
-            const partialGain = ctx.createGain();
-            osc.type = p.type || 'sine';
-            osc.frequency.setValueAtTime(freq * (p.mult || 1), startTime);
-            partialGain.gain.setValueAtTime(p.weight || 1, startTime);
-            osc.connect(partialGain);
-            partialGain.connect(noteGain);
-            osc.start(startTime);
-            osc.stop(startTime + duration + 0.02);
-        });
-    }
-
-    function _scheduleOrderChimePreset(ctx, presetId, volumeScale) {
-        const preset = ORDER_SOUND_PRESETS[presetId] || ORDER_SOUND_PRESETS.merchant_bell;
-        const now = ctx.currentTime + 0.01;
-        const masterGain = ctx.createGain();
-        masterGain.gain.setValueAtTime(0.45 * volumeScale, now);
-        _getOrderAudioOutputNode(ctx, masterGain);
-
-        preset.notes.forEach(note => {
-            _playBellNote(
-                ctx,
-                masterGain,
-                note.freq,
-                now + (note.delay || 0),
-                note.duration || 0.35,
-                note.gain || 0.8,
-                preset.partials
-            );
-        });
-    }
-
-    async function ensureOrderAudioContext(unlockIfSuspended = true) {
-        const AudioCtx = window.AudioContext || window.webkitAudioContext;
-        if (!AudioCtx) return null;
-        if (!window._orderAudioCtx || window._orderAudioCtx.state === 'closed') {
-            window._orderAudioCtx = new AudioCtx();
+    async function unlockOrderAudioSilently() {
+        const el = _getOrderAudioElement(audioChimePreset);
+        if (!el || typeof el.play !== 'function') return false;
+        try {
+            el.muted = true;
+            await el.play();
+            if (typeof el.pause === 'function') el.pause();
+            try { el.currentTime = 0; } catch (e) {}
+            el.muted = false;
+            _orderAudioUnlocked = true;
+            return true;
+        } catch (e) {
+            el.muted = false;
+            return false;
         }
-        const ctx = window._orderAudioCtx;
-        if (!ctx._umpStateHooked && typeof ctx.addEventListener === 'function') {
-            ctx._umpStateHooked = true;
-            ctx.addEventListener('statechange', () => updateOrderSoundUI());
-        }
-        if (unlockIfSuspended && ctx.state === 'suspended' && typeof ctx.resume === 'function') {
-            try {
-                await ctx.resume();
-            } catch (e) {
-                // Still suspended until direct user gesture
-            }
-        }
-        return ctx;
     }
 
     function bindOrderAudioUnlock() {
@@ -1364,15 +1279,16 @@
         _audioUnlockBound = true;
         const unlockEvents = ['pointerdown', 'keydown', 'touchstart'];
         const handleUnlockGesture = async () => {
-            const ctx = await ensureOrderAudioContext(true);
-            updateOrderSoundUI();
-            if (ctx && ctx.state === 'running') {
-                unlockEvents.forEach(ev => document.removeEventListener(ev, handleUnlockGesture, true));
-                if (_pendingAudioUnlockReplay && audioChimeEnabled) {
-                    _pendingAudioUnlockReplay = false;
-                    await playOrderChime({ force: true, reason: 'unlock_replay' });
-                }
+            let unlocked = false;
+            if (_pendingAudioUnlockReplay && audioChimeEnabled) {
+                unlocked = await playOrderChime({ force: true, reason: 'unlock_replay' });
+            } else {
+                unlocked = await unlockOrderAudioSilently();
             }
+            if (unlocked) {
+                unlockEvents.forEach(ev => document.removeEventListener(ev, handleUnlockGesture, true));
+            }
+            updateOrderSoundUI();
         };
         unlockEvents.forEach(ev => document.addEventListener(ev, handleUnlockGesture, { capture: true, passive: true }));
     }
@@ -1384,23 +1300,32 @@
         const nowMs = Date.now();
         if (!force && nowMs - lastChimeAtMs < 900) return false;
         try {
-            const ctx = await ensureOrderAudioContext(true);
-            if (!ctx || ctx.state !== 'running') {
-                if (!force && audioChimeEnabled && (opts.reason === 'new_order' || opts.reason === 'pending_reminder')) {
-                    _pendingAudioUnlockReplay = true;
-                }
+            const presetId = (opts.preset && ORDER_SOUND_PRESETS[opts.preset]) ? opts.preset : audioChimePreset;
+            const el = _getOrderAudioElement(presetId);
+            if (!el || typeof el.play !== 'function') {
                 updateOrderSoundUI();
                 return false;
             }
+            if (_activeOrderAudio && _activeOrderAudio !== el && typeof _activeOrderAudio.pause === 'function') {
+                _activeOrderAudio.pause();
+                try { _activeOrderAudio.currentTime = 0; } catch (e) {}
+            }
             const volumeScale = Math.max(0.3, Math.min(1.0, (Number(audioChimeVolume) || 90) / 100));
-            const presetId = (opts.preset && ORDER_SOUND_PRESETS[opts.preset]) ? opts.preset : audioChimePreset;
-            _scheduleOrderChimePreset(ctx, presetId, volumeScale);
+            el.muted = false;
+            el.volume = volumeScale;
+            try { el.currentTime = 0; } catch (e) {}
+            await el.play();
+            _activeOrderAudio = el;
+            _orderAudioUnlocked = true;
             _pendingAudioUnlockReplay = false;
             lastChimeAtMs = nowMs;
             updateOrderSoundUI();
             return true;
         } catch (e) {
-            console.warn("Audio Context không khả dụng:", e);
+            if (!force && audioChimeEnabled && (opts.reason === 'new_order' || opts.reason === 'pending_reminder')) {
+                _pendingAudioUnlockReplay = true;
+            }
+            updateOrderSoundUI();
             return false;
         }
     }
@@ -1422,16 +1347,16 @@
         if (toggleBtn) toggleBtn.classList.toggle('is-enabled', audioChimeEnabled);
         if (settingsBtn) settingsBtn.classList.toggle('is-enabled', audioChimeEnabled);
 
-        const ctxRunning = Boolean(window._orderAudioCtx && window._orderAudioCtx.state === 'running');
+        const audioReady = Boolean(_orderAudioUnlocked);
         if (dotEl) {
             dotEl.classList.toggle('is-muted', !audioChimeEnabled);
-            dotEl.classList.toggle('is-locked', audioChimeEnabled && !ctxRunning);
+            dotEl.classList.toggle('is-locked', audioChimeEnabled && !audioReady);
             dotEl.title = !audioChimeEnabled
                 ? 'Chuông đang tắt'
-                : (ctxRunning ? 'Loa sẵn sàng phát âm' : 'Chạm trang hoặc nhấn Nghe thử để mở khóa loa');
+                : (audioReady ? 'Loa sẵn sàng phát âm' : 'Chạm trang hoặc nhấn Nghe thử để mở khóa loa');
         }
         if (hintEl) {
-            hintEl.classList.toggle('hidden', !audioChimeEnabled || ctxRunning);
+            hintEl.classList.toggle('hidden', !audioChimeEnabled || audioReady);
         }
         if (sliderEl) sliderEl.value = String(audioChimeVolume);
         if (volValueEl) volValueEl.textContent = `${audioChimeVolume}%`;
@@ -1448,7 +1373,7 @@
         saveOrderSoundPreferences();
         updateOrderSoundUI();
         syncPendingReminderTimer(pendingReminderCount);
-        const presetLabel = (ORDER_SOUND_PRESETS[audioChimePreset] && ORDER_SOUND_PRESETS[audioChimePreset].label) || 'Chuông quầy';
+        const presetLabel = (ORDER_SOUND_PRESETS[audioChimePreset] && ORDER_SOUND_PRESETS[audioChimePreset].label) || 'Giọng đọc 1 (Nữ Bắc)';
         showToast(audioChimeEnabled ? `Đã bật âm báo (${presetLabel}).` : 'Đã tắt âm báo đơn mới.', 'info');
         if (audioChimeEnabled) playOrderChime({ force: true, reason: 'toggle_on' });
     }
@@ -1497,7 +1422,7 @@
         saveOrderSoundPreferences();
         updateOrderSoundUI();
         if (wasMuted && typeof showToast === 'function') {
-            const presetLabel = (ORDER_SOUND_PRESETS[presetId] && ORDER_SOUND_PRESETS[presetId].label) || 'Chuông quầy';
+            const presetLabel = (ORDER_SOUND_PRESETS[presetId] && ORDER_SOUND_PRESETS[presetId].label) || 'Giọng đọc 1 (Nữ Bắc)';
             showToast(`Đã bật lại chuông (${presetLabel}).`, 'info');
         }
         playOrderChime({ force: true, preset: presetId, reason: 'preview' });
@@ -2160,7 +2085,7 @@
         });
         _haravanInitialLoadDone = true;
         if (hasNew) {
-            playOrderChime();
+            playOrderChime({ reason: 'new_order' });
         }
     }
 
@@ -3332,31 +3257,64 @@
         document.body.removeChild(textArea);
     }
 
-    function getStockForLocation(liveStock, snapshotStock, sku, locCode) {
-        if (!sku) return 0;
-        const cleanCode = locCode.replace(/[AaBb]/g, '');
+    function formatOrderStockQty(val) {
+        const num = Number(val || 0);
+        return Number.isFinite(num) ? Number(num.toFixed(2)).toString() : '0';
+    }
 
-        // 1. Kiểm tra trong dữ liệu tồn kho Arito trực tiếp (Live Stock)
-        if (liveStock && liveStock[sku]) {
-            const itemData = liveStock[sku];
-            if (itemData.raw_locations) {
-                if (typeof itemData.raw_locations[locCode] === 'number') return itemData.raw_locations[locCode];
-                if (typeof itemData.raw_locations[cleanCode] === 'number') return itemData.raw_locations[cleanCode];
+    function _extractStockBreakdownEntry(entry) {
+        if (entry === null || entry === undefined) return null;
+        if (typeof entry === 'number') {
+            const val = Number.isFinite(entry) ? entry : 0;
+            return { total: val, reserved: 0, net: val, safety: 0, available: val };
+        }
+        if (typeof entry === 'object') {
+            const hasTotal = typeof entry.total_stock === 'number';
+            const total = hasTotal ? entry.total_stock : Number(entry.stock || 0);
+            const reserved = typeof entry.reserved_stock === 'number' ? entry.reserved_stock : 0;
+            const safety = typeof entry.safety_stock === 'number' ? entry.safety_stock : 0;
+            const available = typeof entry.available_stock === 'number'
+                ? entry.available_stock
+                : Math.max(0, total - reserved - safety);
+            const net = typeof entry.stock === 'number' && hasTotal
+                ? entry.stock
+                : Math.max(0, total - reserved);
+            return { total, reserved, net, safety, available };
+        }
+        return null;
+    }
+
+    function getStockBreakdownForLocation(liveStock, snapshotStock, sku, locCode) {
+        const empty = { total: 0, reserved: 0, net: 0, safety: 0, available: 0 };
+        if (!sku) return empty;
+        const cleanCode = String(locCode || '').replace(/[AaBb]/g, '');
+
+        const readFromMap = (stockMap) => {
+            if (!stockMap || !stockMap[sku]) return null;
+            const itemData = stockMap[sku];
+            if (itemData.raw_location_details) {
+                const det = _extractStockBreakdownEntry(itemData.raw_location_details[locCode])
+                    || _extractStockBreakdownEntry(itemData.raw_location_details[cleanCode]);
+                if (det) return det;
             }
             if (itemData.branches) {
-                if (itemData.branches[locCode] && typeof itemData.branches[locCode].stock === 'number') return itemData.branches[locCode].stock;
-                if (itemData.branches[cleanCode] && typeof itemData.branches[cleanCode].stock === 'number') return itemData.branches[cleanCode].stock;
+                const br = _extractStockBreakdownEntry(itemData.branches[locCode])
+                    || _extractStockBreakdownEntry(itemData.branches[cleanCode]);
+                if (br) return br;
             }
-        }
+            if (itemData.raw_locations) {
+                const raw = _extractStockBreakdownEntry(itemData.raw_locations[locCode])
+                    || _extractStockBreakdownEntry(itemData.raw_locations[cleanCode]);
+                if (raw) return raw;
+            }
+            return null;
+        };
 
-        // 2. Kiểm tra trong dữ liệu chụp tồn kho khi phân tuyến (Snapshot Stock)
-        if (snapshotStock && snapshotStock[sku]) {
-            const itemData = snapshotStock[sku];
-            if (itemData.branches && itemData.branches[cleanCode] && typeof itemData.branches[cleanCode].stock === 'number') {
-                return itemData.branches[cleanCode].stock;
-            }
-        }
-        return 0;
+        return readFromMap(liveStock) || readFromMap(snapshotStock) || empty;
+    }
+
+    function getStockForLocation(liveStock, snapshotStock, sku, locCode) {
+        return getStockBreakdownForLocation(liveStock, snapshotStock, sku, locCode).net;
     }
 
     // Save Admin Internal Note via POST /api/v1/haravan/orders/{order_id}/admin-note
@@ -3999,21 +3957,29 @@
             const price = Number(item.price || 0);
             const lineTotal = price * reqQty;
 
-            // Generate stock cells for 5 branch locations
+            // Generate stock cells for 5 branch locations (hiển thị Thực-Giữ)
             let stockCellsHtml = '';
             branchLocations.forEach(b => {
                 if (isLoadingLiveStock) {
                     stockCellsHtml += `<td class="py-2.5 px-2 text-center text-slate-500 text-[11px] animate-pulse">...</td>`;
                 } else {
-                    const st = Number(getStockForLocation(liveStock, snapshotStock, item.sku, b.code) || 0);
-                    const stDisplay = Number(st.toFixed(2)).toString();
+                    const stInfo = getStockBreakdownForLocation(liveStock, snapshotStock, item.sku, b.code);
+                    const totalDisp = formatOrderStockQty(stInfo.total);
+                    const reservedDisp = formatOrderStockQty(stInfo.reserved);
+                    const netDisp = formatOrderStockQty(stInfo.net);
+                    const safetyDisp = formatOrderStockQty(stInfo.safety);
+                    const availDisp = formatOrderStockQty(stInfo.available);
+                    const stDisplay = (stInfo.total > 0 || stInfo.reserved > 0) ? `${totalDisp}-${reservedDisp}` : '-';
+                    const tip = `Thực: ${totalDisp} | Giữ: ${reservedDisp} | Còn (Thực−Giữ): ${netDisp} | An toàn: ${safetyDisp} | Khả dụng: ${availDisp}`;
                     let badge = '';
-                    if (st >= reqQty) {
-                        badge = `<span class="inline-block px-1.5 py-0.5 rounded-md text-[11px] font-mono tabular-nums whitespace-nowrap bg-emerald-50 text-emerald-800 border border-emerald-200 font-bold" title="Tồn Arito: ${st}">${stDisplay}</span>`;
-                    } else if (st > 0) {
-                        badge = `<span class="inline-block px-1.5 py-0.5 rounded-md text-[11px] font-mono tabular-nums whitespace-nowrap bg-amber-50 text-amber-800 border border-amber-300 font-bold" title="Tồn Arito: ${st}">${stDisplay}</span>`;
+                    if (stInfo.net >= reqQty) {
+                        badge = `<span class="inline-block px-1.5 py-0.5 rounded-md text-[11px] font-mono tabular-nums whitespace-nowrap bg-emerald-50 text-emerald-800 border border-emerald-200 font-bold" title="${tip}">${stDisplay}</span>`;
+                    } else if (stInfo.net > 0) {
+                        badge = `<span class="inline-block px-1.5 py-0.5 rounded-md text-[11px] font-mono tabular-nums whitespace-nowrap bg-amber-50 text-amber-800 border border-amber-300 font-bold" title="${tip}">${stDisplay}</span>`;
+                    } else if (stInfo.total > 0 || stInfo.reserved > 0) {
+                        badge = `<span class="inline-block px-1.5 py-0.5 rounded-md text-[11px] font-mono tabular-nums whitespace-nowrap bg-rose-50 text-rose-700 border border-rose-200 font-bold" title="${tip}">${stDisplay}</span>`;
                     } else {
-                        badge = `<span class="font-mono text-[11px] text-slate-400 font-semibold">-</span>`;
+                        badge = `<span class="font-mono text-[11px] text-slate-400 font-semibold" title="${tip}">-</span>`;
                     }
                     stockCellsHtml += `<td class="py-2.5 px-2 text-center">${badge}</td>`;
                 }
@@ -4072,7 +4038,8 @@
                             <td class="py-2.5 px-2 text-center font-bold font-mono text-slate-900">${totalItemsQty}</td>
                             <td colspan="2" class="py-2.5 px-3 text-right font-bold font-mono text-slate-900">${formatVND(subtotal)}</td>
                             <td colspan="6" class="py-2.5 px-3 text-[11px] text-slate-600 font-medium">
-                                <span class="inline-flex items-center space-x-1 mr-3"><span class="w-2 h-2 rounded-full bg-emerald-600"></span><span>Đủ hàng (≥ SL đặt)</span></span>
+                                <span class="inline-flex items-center mr-3 font-mono font-semibold text-slate-700">Định dạng: Thực-Giữ</span>
+                                <span class="inline-flex items-center space-x-1 mr-3"><span class="w-2 h-2 rounded-full bg-emerald-600"></span><span>Đủ hàng (Thực−Giữ ≥ SL đặt)</span></span>
                                 <span class="inline-flex items-center space-x-1 mr-3"><span class="w-2 h-2 rounded-full bg-amber-500"></span><span>Thiếu số lượng</span></span>
                                 <span class="inline-flex items-center space-x-1"><span class="w-2 h-2 rounded-full bg-slate-400"></span><span>Hết hàng / Không có</span></span>
                             </td>
@@ -4531,31 +4498,46 @@
             let tbodyHtml = '';
 
             const readBranchStock = (skuStock, code) => {
-                if (skuStock && skuStock.branches && skuStock.branches[code] && typeof skuStock.branches[code].stock === 'number') {
-                    return skuStock.branches[code].stock;
+                if (skuStock && skuStock.branches && skuStock.branches[code]) {
+                    const br = _extractStockBreakdownEntry(skuStock.branches[code]);
+                    if (br) return br;
+                }
+                if (skuStock && skuStock.raw_location_details) {
+                    const det = _extractStockBreakdownEntry(skuStock.raw_location_details[code + 'A'])
+                        || _extractStockBreakdownEntry(skuStock.raw_location_details[code]);
+                    if (det) return det;
                 }
                 if (skuStock && skuStock.raw_locations) {
-                    if (typeof skuStock.raw_locations[code + 'A'] === 'number') return skuStock.raw_locations[code + 'A'];
-                    if (typeof skuStock.raw_locations[code] === 'number') return skuStock.raw_locations[code];
+                    const raw = _extractStockBreakdownEntry(skuStock.raw_locations[code + 'A'])
+                        || _extractStockBreakdownEntry(skuStock.raw_locations[code]);
+                    if (raw) return raw;
                 }
-                return 0;
+                return { total: 0, reserved: 0, net: 0, safety: 0, available: 0 };
             };
 
             lineItems.forEach(it => {
                 const sku = it.sku || '';
                 const reqQty = Number(it.quantity || 1);
                 const skuStock = liveStock[sku] || { branches: {} };
-                const b10001 = Number(readBranchStock(skuStock, '10001'));
-                const b10004 = Number(readBranchStock(skuStock, '10004'));
-                const b10005 = Number(readBranchStock(skuStock, '10005'));
-                const b10006 = Number(readBranchStock(skuStock, '10006'));
-                const b10008 = Number(readBranchStock(skuStock, '10008'));
+                const b10001 = readBranchStock(skuStock, '10001');
+                const b10004 = readBranchStock(skuStock, '10004');
+                const b10005 = readBranchStock(skuStock, '10005');
+                const b10006 = readBranchStock(skuStock, '10006');
+                const b10008 = readBranchStock(skuStock, '10008');
 
-                const getCell = (stk) => {
-                    const numStk = Number(stk || 0);
-                    const ok = numStk >= reqQty;
-                    const displayStk = Number(numStk.toFixed(2)).toString();
-                    return `<td class="px-2 py-1.5 text-center ${ok ? 'text-[#448361] font-semibold bg-[#EDF3EC]/70' : 'text-[#D44C47] font-medium bg-[#FDEBEC]/70'}">${displayStk}</td>`;
+                const getCell = (stkInfo) => {
+                    const info = (stkInfo && typeof stkInfo === 'object')
+                        ? stkInfo
+                        : { total: Number(stkInfo || 0), reserved: 0, net: Number(stkInfo || 0), safety: 0, available: Number(stkInfo || 0) };
+                    const ok = info.net >= reqQty;
+                    const totalDisp = formatOrderStockQty(info.total);
+                    const reservedDisp = formatOrderStockQty(info.reserved);
+                    const netDisp = formatOrderStockQty(info.net);
+                    const safetyDisp = formatOrderStockQty(info.safety);
+                    const availDisp = formatOrderStockQty(info.available);
+                    const displayStk = (info.total > 0 || info.reserved > 0) ? `${totalDisp}-${reservedDisp}` : '-';
+                    const tip = `Thực: ${totalDisp} | Giữ: ${reservedDisp} | Còn (Thực−Giữ): ${netDisp} | An toàn: ${safetyDisp} | Khả dụng: ${availDisp}`;
+                    return `<td class="px-2 py-1.5 text-center whitespace-nowrap ${ok ? 'text-[#448361] font-semibold bg-[#EDF3EC]/70' : 'text-[#D44C47] font-medium bg-[#FDEBEC]/70'}" title="${tip}">${displayStk}</td>`;
                 };
 
                 tbodyHtml += `
@@ -4592,7 +4574,7 @@
                         recBox.innerHTML = `
                             <div class="flex items-center space-x-2">
                                 <span class="text-base">💡</span>
-                                <span>Gợi ý hệ thống: Chi nhánh <strong>${escapeHtml(rec.store_name)} (${safeRecStore})</strong> có đủ <strong>${Number(rec.fulfilled_items_count || 0)}/${Number(rec.total_items_count || 0)}</strong> sản phẩm theo tồn Arito.</span>
+                                <span>Gợi ý hệ thống: Chi nhánh <strong>${escapeHtml(rec.store_name)} (${safeRecStore})</strong> có đủ <strong>${Number(rec.fulfilled_items_count || 0)}/${Number(rec.total_items_count || 0)}</strong> sản phẩm theo tồn Thực − Giữ.</span>
                             </div>
                             <button data-store="${safeRecStore}" onclick="selectAssignStore(this.dataset.store)" class="px-2.5 py-1 rounded-md bg-[#2F3437] hover:bg-[#191919] text-white font-medium text-[11px] shrink-0 transition-colors">
                                 ⚡ Chọn chi nhánh này
