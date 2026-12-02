@@ -470,3 +470,63 @@ async def test_shopeemart_publish_item_to_outlet_shop_enters_cooldown_on_listing
         assert res3["error_count"] == 1
         assert mock_call.await_count == 2
 
+
+@pytest.mark.asyncio
+async def test_shopeemart_push_erp_product_enforces_description_length_bounds():
+    """ShopeeMart add_item requires 100..3000 chars for item description."""
+    sm = ShopeeMartClient()
+    sm.partner_id = "20123"
+    sm.partner_key = "secret"
+    sm.default_shop_id = "1925848521"
+    sm._token_cache = {"1925848521": {"access_token": "tok", "expires_at": 9999999999}}
+
+    captured_descs = []
+
+    async def fake_add_item(shop_id: str, item_data: dict):
+        captured_descs.append(item_data["description"])
+        return {"response": {"item_id": 999001}}
+
+    with (
+        patch.object(sm, "upload_image_from_url", new=AsyncMock(return_value="img-123")),
+        patch.object(sm, "recommend_category", new=AsyncMock(return_value=100844)),
+        patch.object(sm, "get_mandatory_attributes", new=AsyncMock(return_value=[])),
+        patch.object(sm, "get_logistics_channel_list", new=AsyncMock(return_value=[])),
+        patch.object(sm, "add_item", side_effect=fake_add_item),
+    ):
+        short_orig = "ORGANIC SILKIE CHICKEN EGGS KATA FARM 6 EGGS/PACK"
+        assert len(short_orig) == 49
+        await sm.push_erp_product_to_shopee(
+            sku="290031441000",
+            name="Trứng Gà Sâm Hữu Cơ Kata Farm 6 Quả/Hộp",
+            price=109900,
+            stock=5,
+            unit="Hộp",
+            description=short_orig,
+            image_url="https://cdn.hstatic.net/products/1000282430/kata_6.jpg",
+            shop_id="1925848521",
+        )
+        assert 100 <= len(captured_descs[-1]) <= 3000
+        assert short_orig in captured_descs[-1]
+
+        await sm.push_erp_product_to_shopee(
+            sku="290031441000",
+            name="Trứng Gà Sâm Hữu Cơ Kata Farm 6 Quả/Hộp",
+            price=109900,
+            stock=5,
+            description="A" * 3500,
+            shop_id="1925848521",
+        )
+        assert len(captured_descs[-1]) == 3000
+
+        valid_desc = "M" * 150
+        await sm.push_erp_product_to_shopee(
+            sku="290031441000",
+            name="Trứng Gà Sâm Hữu Cơ Kata Farm 6 Quả/Hộp",
+            price=109900,
+            stock=5,
+            description=valid_desc,
+            shop_id="1925848521",
+        )
+        assert captured_descs[-1] == valid_desc
+
+

@@ -1610,19 +1610,24 @@ class ShopeeMartClient:
             clean_name = f"{clean_name} - Nam An Market"
         clean_name = clean_name[:120]
 
-        # Ensure Shopee description length rules (>= 30 chars)
+        # Ensure Shopee description length rules (100..3000 chars)
         clean_desc = (description or "").strip()
-        if len(clean_desc) < 40:
-            details = [
+        if len(clean_desc) < 100:
+            details = []
+            if clean_desc:
+                details.append(clean_desc)
+            details.extend([
                 f"{clean_name} — Phân phối chính hãng bởi hệ thống siêu thị thực phẩm Nam An Market.",
                 f"- Mã sản phẩm (SKU): {sku}",
-            ]
+            ])
             if barcode and str(barcode).strip():
                 details.append(f"- Mã vạch (Barcode): {str(barcode).strip()}")
             if unit and str(unit).strip():
                 details.append(f"- Quy cách / Đơn vị tính: {str(unit).strip()}")
             details.append("- Cam kết chất lượng an toàn thực phẩm, nguồn gốc xuất xứ rõ ràng, bảo quản tiêu chuẩn tại chuỗi cửa hàng Nam An Market.")
             clean_desc = "\n".join(details)
+        if len(clean_desc) > 3000:
+            clean_desc = clean_desc[:3000]
 
         image_id = await self.upload_image_from_url(image_url) if image_url else None
         resolved_category_id = category_id or await self.recommend_category(clean_name, shop_id=target_shop)
