@@ -376,7 +376,7 @@ async def test_daily_audit_all_20_checks_and_auto_resolve(audit_db):
         "90001": {
             "access_token": "tok-valid",
             "refresh_token": "rt-valid",
-            "expires_at": (now + timedelta(hours=3)).timestamp(),  # <24h -> token warning too!
+            "expires_at": (now + timedelta(minutes=20)).timestamp(),  # <30m -> token warning too!
             "unlinked": False,
         },
         "90009": {
@@ -789,3 +789,114 @@ async def test_audit_api_endpoints_rbac_export_and_ui_html(audit_db):
                     assert marker in body
     finally:
         app.dependency_overrides.clear()
+
+
+@pytest.mark.asyncio
+async def test_daily_audit_fixes_token_ttl_delta_sync_disabled_pricing_and_no_duplicates(audit_db):
+    """Verify fixed thresholds (3h Shopee token OK, delta-sync OK, disabled low-price OK) and in-place dedup."""
+    now = datetime.now(timezone.utc)
+    stale_time = now - timedelta(hours=36)
+    recent_time = now - timedelta(minutes=10)
+
+    async with audit_db() as s:
+        st_1 = Store(id="st-1", code="10001", name="21 Thảo Điền", is_active=True)
+        ch_grab = Channel(id="ch-gr", code="GRAB", name="GrabMart", is_active=True, config={"last_snapshot_at": recent_time.isoformat()})
+        ch_sf = Channel(id="ch-sf", code="SHOPEEFOOD", name="ShopeeFood", is_active=True, config={"last_snapshot_at": recent_time.isoformat()})
+        ch_sm = Channel(id="ch-sm", code="SHOPEEMART", name="ShopeeMart", is_active=True, config={"last_snapshot_at": recent_time.isoformat()})
+        s.add_all([st_1, ch_grab, ch_sf, ch_sm])
+        s.add(StoreChannelMapping(id="scm-1", store_id="st-1", channel_id="ch-sm", partner_store_id="90001", is_active=True))
+
+        # Low-price internal ERP product explicitly disabled on GRAB & SHOPEEMART with NO SHOPEEFOOD row -> must NOT trigger PRICING_INVALID_OR_LOW!
+        p_internal = Product(
+            id="p-int",
+            sku="290099990001",
+            name="Bao bì nội bộ",
+            unit="Cái",
+            base_price=0.0,
+            conversion_rate=1.0,
+            image_url="https://cdn.example/box.jpg",
+            description="Bao bì nội bộ chỉ dùng tại quầy không bán online " + ("x" * 60),
+            is_active=True,
+            metadata_json={"shopee_mart_item_id": 7001, "shopee_items_by_shop": {"90001": 7001}},
+        )
+        # Valid active product with 1 recent delta sync row + 3 unchanged >24h rows -> must NOT trigger INVENTORY_STALE_SYNC!
+        p_fresh = Product(
+            id="p-fresh",
+            sku="290099990002",
+            name="Hàng chuẩn bán",
+            unit="Gói",
+            base_price=50000.0,
+            conversion_rate=1.0,
+            image_url="https://cdn.example/good.jpg",
+            description="Sản phẩm bán chuẩn trên các kênh online " + ("y" * 70),
+            is_active=True,
+            metadata_json={"shopee_mart_item_id": 7002, "shopee_items_by_shop": {"90001": 7002}},
+        )
+        s.add_all([p_internal, p_fresh])
+        s.add_all([
+            ChannelProductMapping(id="cpm-int-gr", product_id="p-int", channel_id="ch-gr", is_enabled=False),
+            ChannelProductMapping(id="cpm-int-sm", product_id="p-int", channel_id="ch-sm", is_enabled=False),
+            ChannelProductMapping(id="cpm-fr-gr", product_id="p-fresh", channel_id="ch-gr", is_enabled=True),
+            ChannelProductMapping(id="cpm-fr-sm", product_id="p-fresh", channel_id="ch-sm", is_enabled=True),
+            ChannelProductMapping(id="cpm-fr-sf", product_id="p-fresh", channel_id="ch-sf", is_enabled=False),
+        ])
+        s.add_all([
+            StoreInventory(id="inv-fresh", store_id="st-1", product_id="p-fresh", sku="290099990002", total_stock=5.0, reserved_stock=0.0, available_stock=5.0, last_synced_at=recent_time),
+            StoreInventory(id="inv-delta-1", store_id="st-1", product_id="p-int", sku="290099990001", total_stock=0.0, reserved_stock=0.0, available_stock=0.0, last_synced_at=stale_time),
+        ])
+        await s.commit()
+
+    # Shopee v2 access token lasts 4h: 3h remaining MUST be OK (warning only < 30m)!
+    three_hour_tokens = {
+        "88888": {"access_token": "tok-m", "refresh_token": "rt-m", "expires_at": (now + timedelta(hours=3)).timestamp(), "unlinked": False},
+        "90001": {"access_token": "tok-1", "refresh_token": "rt-1", "expires_at": (now + timedelta(hours=3)).timestamp(), "unlinked": False},
+    }
+
+    # Include 1 real live ShopeeFood duplicate so DAILY_AUDIT_SHOPEEFOOD_LIVE_DUPLICATES fires twice across 2 runs -> must dedup to 1 OPEN log!
+    sf_dup_resp = {
+        "result": "success",
+        "reply": {
+            "dishes": [
+                {"dish_id": 101, "partner_dish_id": "290099990002", "name": "Hàng chuẩn bán", "price": 50000, "is_active": True, "picture": {"url": "https://img/a.jpg"}},
+                {"dish_id": 102, "partner_dish_id": "290099990002", "name": "Hàng chuẩn bán", "price": 50000, "is_active": True, "picture": {"url": "https://img/a.jpg"}},
+            ]
+        },
+    }
+
+    svc = DailyAnomalyAuditService()
+    with (
+        patch("app.services.daily_audit_service.AsyncSessionLocal", audit_db),
+        patch.object(shopeefood_client, "app_id", "10045"),
+        patch.object(shopeefood_client, "get_dishes", AsyncMock(return_value=sf_dup_resp)),
+        patch.object(shopeemart_client, "_token_cache", three_hour_tokens),
+        patch.object(shopeemart_client, "mart_shop_id", "88888"),
+        patch.object(shopeemart_client, "default_shop_id", "88888"),
+        patch("app.modules.shopeemart.service.ShopeeMartClient.is_configured", True),
+        patch.object(shopeemart_client, "get_item_limit", AsyncMock(return_value={"error": "", "response": {"item_count_limit": {"max_limit": 1000}}})),
+        patch.object(shopeemart_client, "get_item_list", AsyncMock(return_value={"error": "", "response": {"total_count": 1, "has_next_page": False, "item": [{"item_id": 7002}]}})),
+        patch.object(shopeemart_client, "get_item_base_info", AsyncMock(return_value={"error": "", "response": {"item_list": [{"item_id": 7002, "item_sku": "290099990002", "has_model": False, "price_info": [{"original_price": 50000}]}]}})),
+    ):
+        with patch("app.services.daily_audit_service.current_audit_date_str", return_value="2026-12-02"):
+            r1 = await svc.run_full_audit(trigger_type="MANUAL", triggered_by="tester", include_live_channels=True)
+        with patch("app.services.daily_audit_service.current_audit_date_str", return_value="2026-12-03"):
+            r2 = await svc.run_full_audit(trigger_type="SCHEDULED", triggered_by="scheduler", include_live_channels=True)
+
+    assert r1["success"] is True and r2["success"] is True
+    async with audit_db() as s:
+        rep2 = (await s.execute(select(DailyAuditReport).where(DailyAuditReport.id == r2["report_id"]))).scalar_one()
+        by_code = {f["check_code"]: f for f in (rep2.findings_json or [])}
+        assert by_code["PRICING_INVALID_OR_LOW"]["severity"] == "OK"
+        assert by_code["INVENTORY_STALE_SYNC"]["severity"] == "OK"
+        assert by_code["SHOPEEMART_TOKEN_HEALTH"]["severity"] == "OK"
+
+        dup_logs = (
+            await s.execute(
+                select(OperationalErrorLog).where(
+                    OperationalErrorLog.error_code == "DAILY_AUDIT_SHOPEEFOOD_LIVE_DUPLICATES",
+                    OperationalErrorLog.resolution_status == ErrorStatus.OPEN.value,
+                )
+            )
+        ).scalars().all()
+        assert len(dup_logs) == 1
+        assert dup_logs[0].occurrence_count == 2
+        assert "[Rà soát 2026-12-03]" in dup_logs[0].message

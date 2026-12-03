@@ -40,6 +40,7 @@ class HaravanSyncWorker:
         self.total_synced_in_session: int = 0
         self.last_error: Optional[str] = None
         self.consecutive_failures: int = 0
+        self._recovery_checked: bool = False
 
     def close(self):
         """No-op kept for clean application shutdown compatibility."""
@@ -321,10 +322,11 @@ class HaravanSyncWorker:
             self.last_sync_count = processed
             self.total_synced_in_session += processed
             self.last_error = None
-            if self.consecutive_failures > 0:
+            if self.consecutive_failures > 0 or not getattr(self, "_recovery_checked", False):
                 from app.services.error_service import error_service
 
                 self.consecutive_failures = 0
+                self._recovery_checked = True
                 await error_service.report_worker_recovery(
                     module="HARAVAN",
                     error_code="HARAVAN_SYNC_FAILED",

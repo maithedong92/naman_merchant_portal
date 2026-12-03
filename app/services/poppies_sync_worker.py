@@ -43,6 +43,7 @@ class PoppiesSyncWorker:
         self.last_summary: Optional[Dict[str, Any]] = None
         self.last_error: Optional[str] = None
         self.consecutive_failures: int = 0
+        self._recovery_checked: bool = False
 
     async def sync_once(self, force_full: bool = False) -> Dict[str, Any]:
         """Run one coordinated sync cycle under PostgreSQL advisory lock across Uvicorn workers."""
@@ -238,10 +239,11 @@ class PoppiesSyncWorker:
 
                 self.last_sync_time = datetime.now(timezone.utc)
                 self.last_error = None
-                if self.consecutive_failures > 0:
+                if self.consecutive_failures > 0 or not getattr(self, "_recovery_checked", False):
                     from app.services.error_service import error_service
 
                     self.consecutive_failures = 0
+                    self._recovery_checked = True
                     await error_service.report_worker_recovery(
                         module="POPPIES",
                         error_code="POPPIES_SYNC_FAILED",

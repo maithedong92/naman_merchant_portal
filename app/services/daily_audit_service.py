@@ -21,6 +21,7 @@ from zoneinfo import ZoneInfo
 from sqlalchemy import delete, desc, func, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import defer
+from sqlalchemy.orm.attributes import flag_modified
 
 from app.core.config import get_settings
 from app.core.database import AsyncSessionLocal
@@ -519,11 +520,14 @@ class DailyAnomalyAuditService:
                     )
                 ).scalars().all()
                 for oi in oi_rows:
-                    sku_val = str(oi.sku or "").strip()
+                    p_obj = prod_by_id.get(str(oi.product_id)) if oi.product_id else None
+                    sku_val = str((p_obj["sku"] if p_obj else None) or oi.sku or "").strip()
                     if sku_val:
                         order_items_by_oid[str(oi.order_id)].append(
                             (sku_val, float(oi.quantity or 0.0))
                         )
+
+            from app.services.order_service import OrderService
 
             open_reserved_by_store_sku: Dict[Tuple[str, str], float] = defaultdict(float)
             stuck_grab_orders: List[Dict[str, Any]] = []
@@ -531,9 +535,28 @@ class DailyAnomalyAuditService:
             for o in open_orders:
                 st_id = str(o.store_id)
                 st_info = stores.get(st_id)
-                if getattr(o, "stock_reservation_status", "NONE") == "RESERVED":
-                    for sku_val, qty in order_items_by_oid.get(str(o.id), []):
-                        open_reserved_by_store_sku[(st_id, sku_val)] += qty
+                if (
+                    getattr(o, "stock_reservation_status", "NONE") == "RESERVED"
+                    and o.status
+                    not in (
+                        UnifiedOrderStatus.PICKED_UP,
+                        UnifiedOrderStatus.DELIVERED,
+                        UnifiedOrderStatus.CANCELLED,
+                    )
+                ):
+                    snap_qmap = OrderService._extract_snapshotted_reserved_qty_map(o)
+                    if snap_qmap is not None:
+                        for sku_val, qty in snap_qmap.items():
+                            open_reserved_by_store_sku[(st_id, sku_val)] += float(qty)
+                    else:
+                        for sku_val, qty in order_items_by_oid.get(str(o.id), []):
+                            p_info = prod_by_sku.get(sku_val)
+                            crate = (
+                                normalize_conversion_rate(p_info["conversion_rate"])
+                                if p_info
+                                else 1.0
+                            )
+                            open_reserved_by_store_sku[(st_id, sku_val)] += float(qty) * crate
                 ch_info = ch_by_id.get(str(o.channel_id))
                 o_time = _as_utc(o.order_time)
                 if (
@@ -624,13 +647,20 @@ class DailyAnomalyAuditService:
             if not p["is_active"]:
                 continue
 
+            active_online_chans = [
+                c for c in ("GRAB", "SHOPEEFOOD", "SHOPEEMART") if channels[c]["is_active"]
+            ]
+            prod_mappings = {c: maps_by_ch[c].get(p["id"]) for c in active_online_chans}
+            any_online_mapping = any(m is not None for m in prod_mappings.values())
+            any_online_enabled = any(
+                m is not None and m["is_enabled"] for m in prod_mappings.values()
+            )
             enabled_channels: List[str] = []
-            for canon in ("GRAB", "SHOPEEFOOD", "SHOPEEMART"):
-                if not channels[canon]["is_active"]:
-                    continue
-                m = maps_by_ch[canon].get(p["id"])
-                if m is None or m["is_enabled"]:
-                    enabled_channels.append(canon)
+            if not any_online_mapping or any_online_enabled:
+                for canon in active_online_chans:
+                    m = prod_mappings[canon]
+                    if m is None or m["is_enabled"]:
+                        enabled_channels.append(canon)
 
             if not enabled_channels:
                 continue
@@ -1503,9 +1533,6 @@ class DailyAnomalyAuditService:
                 continue
             ts_list = [i["last_synced_at"] for i in s_invs if i["last_synced_at"] is not None]
             latest = max(ts_list) if ts_list else None
-            stale_rows = [
-                i for i in s_invs if i["last_synced_at"] is None or i["last_synced_at"] < cutoff
-            ]
             if latest is None or latest < cutoff:
                 stale_crit += 1
                 stale_samples.append({
@@ -1514,16 +1541,6 @@ class DailyAnomalyAuditService:
                     "detail": (
                         f"CN {st_info['code']} đồng bộ tồn gần nhất lúc "
                         f"{latest.isoformat() if latest else 'chưa bao giờ'} (>24h)"
-                    ),
-                })
-            elif len(stale_rows) > (len(s_invs) * 0.5):
-                stale_warn += 1
-                stale_samples.append({
-                    "sku": stale_rows[0]["sku"],
-                    "store_code": st_info["code"],
-                    "detail": (
-                        f"CN {st_info['code']} có {len(stale_rows)}/{len(s_invs)} SKU "
-                        f"chưa cập nhật tồn kho >24h"
                     ),
                 })
 
@@ -1684,14 +1701,19 @@ class DailyAnomalyAuditService:
                             "store_code": label,
                             "detail": f"Access token shop {sid} ({label}) đã hết hạn.",
                         })
-                    elif exp_ts - now_ts < 86400 or not rt_str:
-                        rem_h = round(max(0.0, (exp_ts - now_ts) / 3600.0), 1)
+                    elif (exp_ts - now_ts) < 1800 or not rt_str:
+                        rem_sec = max(0.0, exp_ts - now_ts)
+                        rem_label = (
+                            f"~{int(round(rem_sec / 60.0))} phút"
+                            if rem_sec < 3600
+                            else f"~{round(rem_sec / 3600.0, 1)}h"
+                        )
                         tok_warn += 1
                         token_samples.append({
                             "sku": sid,
                             "store_code": label,
                             "detail": (
-                                f"Token shop {sid} ({label}) còn ~{rem_h}h"
+                                f"Token shop {sid} ({label}) còn {rem_label}"
                                 + (" (thiếu refresh_token)" if not rt_str else "")
                             ),
                         })
@@ -1851,24 +1873,57 @@ class DailyAnomalyAuditService:
                         if f["severity"] == "CRITICAL"
                         else ErrorSeverity.WARNING
                     )
-                    await error_service.log_error(
-                        db=db,
-                        error_code=code,
-                        message=f"[Rà soát {audit_date}] {f['title']}: {f['summary']}",
-                        severity=sev,
-                        module=f["module"],
-                        endpoint="worker:daily_audit_worker",
-                        http_method=trigger_type,
-                        request_payload={
-                            "report_id": report_id,
-                            "audit_date": audit_date,
-                            "check_code": f["check_code"],
-                            "group": f["group"],
-                            "affected_count": f["affected_count"],
-                            "recommendation": f["recommendation"],
-                            "samples": (f.get("samples") or [])[:MAX_INCIDENT_SAMPLES],
-                        },
-                    )
+                    incident_msg = f"[Rà soát {audit_date}] {f['title']}: {f['summary']}"
+                    incident_payload = {
+                        "report_id": report_id,
+                        "audit_date": audit_date,
+                        "check_code": f["check_code"],
+                        "group": f["group"],
+                        "affected_count": f["affected_count"],
+                        "recommendation": f["recommendation"],
+                        "samples": (f.get("samples") or [])[:MAX_INCIDENT_SAMPLES],
+                    }
+                    existing_rows = (
+                        await db.execute(
+                            select(OperationalErrorLog)
+                            .where(
+                                OperationalErrorLog.module == f["module"].upper(),
+                                OperationalErrorLog.error_code == code,
+                                OperationalErrorLog.resolution_status.in_(
+                                    [ErrorStatus.OPEN.value, ErrorStatus.INVESTIGATING.value]
+                                ),
+                            )
+                            .order_by(desc(OperationalErrorLog.last_occurred_at))
+                        )
+                    ).scalars().all()
+                    if existing_rows:
+                        existing = existing_rows[0]
+                        existing.severity = sev.value
+                        existing.message = incident_msg
+                        existing.http_method = trigger_type
+                        existing.request_payload = incident_payload
+                        existing.last_occurred_at = completed_at
+                        existing.occurrence_count = int(existing.occurrence_count or 1) + 1
+                        flag_modified(existing, "request_payload")
+                        for dup in existing_rows[1:]:
+                            dup.resolution_status = ErrorStatus.RESOLVED.value
+                            dup.resolved_by = "AUTO_DEDUP"
+                            dup.resolved_at = completed_at
+                            dup.resolution_notes = (
+                                f"Đã gộp vào sự cố rà soát mới nhất #{str(existing.id)[:8]}."
+                            )
+                        await db.commit()
+                    else:
+                        await error_service.log_error(
+                            db=db,
+                            error_code=code,
+                            message=incident_msg,
+                            severity=sev,
+                            module=f["module"],
+                            endpoint="worker:daily_audit_worker",
+                            http_method=trigger_type,
+                            request_payload=incident_payload,
+                        )
                 else:
                     await error_service.auto_resolve_by_code(
                         db=db,

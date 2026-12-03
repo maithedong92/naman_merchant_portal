@@ -1447,6 +1447,32 @@ class ShopeeMartChannelAdapter(BaseChannelAdapter):
                             f"Đơn ShopeeMart {channel_order_id} đã được xử lý giao hàng trước đó trên sàn (idempotent READY): {ship_ex}"
                         )
                         return True
+                    if "ship_order_not_ready_to_ship" in ship_err_lower or "not_ready_to_ship" in ship_err_lower:
+                        try:
+                            detail_resp = await shopeemart_client.get_order_detail(
+                                order_sn=channel_order_id,
+                                shop_id=partner_store_id,
+                            )
+                            order_list = (
+                                (detail_resp.get("response") or {}).get("order_list") or []
+                                if isinstance(detail_resp, dict)
+                                else []
+                            )
+                            live_status = (
+                                str(order_list[0].get("order_status") or "").strip().upper()
+                                if order_list and isinstance(order_list[0], dict)
+                                else ""
+                            )
+                            if live_status in ("PROCESSED", "SHIPPED", "TO_CONFIRM_RECEIVE", "COMPLETED"):
+                                logger.info(
+                                    f"Đơn ShopeeMart {channel_order_id} đã ở trạng thái '{live_status}' "
+                                    f"trên sàn (idempotent READY): {ship_ex}"
+                                )
+                                return True
+                        except Exception as det_ex:
+                            logger.debug(
+                                f"ShopeeMart get_order_detail check failed for {channel_order_id}: {det_ex}"
+                            )
                     raise
                 logger.info(f"Đã gọi Shopee ship_order cho đơn {channel_order_id} shop {partner_store_id}")
                 return True

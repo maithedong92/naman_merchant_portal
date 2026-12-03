@@ -489,8 +489,16 @@ class OrderService:
                         4,
                     )
 
-            # Reserve virtual inventory for active non-cancelled orders (idempotent via stock_reservation_status)
-            if order.status != UnifiedOrderStatus.CANCELLED and (order.stock_reservation_status or "NONE") == "NONE":
+            # Reserve virtual inventory only for active pre-handover orders (idempotent via stock_reservation_status)
+            if (
+                order.status
+                not in (
+                    UnifiedOrderStatus.PICKED_UP,
+                    UnifiedOrderStatus.DELIVERED,
+                    UnifiedOrderStatus.CANCELLED,
+                )
+                and (order.stock_reservation_status or "NONE") == "NONE"
+            ):
                 actually_reserved_map: Dict[str, float] = {}
                 if sku_qty_map:
                     sorted_skus = sorted(sku_qty_map.keys())
@@ -941,11 +949,7 @@ class OrderService:
         sorted_skus = sorted(sku_qty_map.keys())
 
         # Release virtual reservation on PICKED_UP / DELIVERED (NEVER touch total_stock; Poppies CTTK is sole physical source)
-        if target_status in (UnifiedOrderStatus.PICKED_UP, UnifiedOrderStatus.DELIVERED) and current_status not in (
-            UnifiedOrderStatus.PICKED_UP,
-            UnifiedOrderStatus.DELIVERED,
-            UnifiedOrderStatus.CANCELLED,
-        ):
+        if target_status in (UnifiedOrderStatus.PICKED_UP, UnifiedOrderStatus.DELIVERED) and current_status != UnifiedOrderStatus.CANCELLED:
             if order.stock_reservation_status == "RESERVED":
                 if sorted_skus:
                     inv_by_sku = await OrderService._lock_inventories_sorted(order.store_id, sorted_skus, db)

@@ -9,6 +9,7 @@ import logging
 import math
 from typing import Any, Dict, List, Optional, Set, Tuple
 from sqlalchemy import select
+from sqlalchemy.exc import InvalidRequestError, PendingRollbackError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import defer
 
@@ -193,11 +194,21 @@ async def log_price_anomalies_blocked(
 
 
 async def _safe_execute(db: Any, stmt: Any) -> Any:
-    """Execute a SQLAlchemy select safely, returning None if a unit-test side_effect list is exhausted."""
+    """Execute a SQLAlchemy select safely, recovering once from invalidated transactions."""
     try:
         return await db.execute(stmt)
     except (StopAsyncIteration, StopIteration):
         return None
+    except (PendingRollbackError, InvalidRequestError) as tx_err:
+        err_l = str(tx_err).lower()
+        if "rolled back" in err_l or "invalid transaction" in err_l or isinstance(tx_err, PendingRollbackError):
+            if hasattr(db, "rollback"):
+                try:
+                    await db.rollback()
+                except Exception:
+                    pass
+            return await db.execute(stmt)
+        raise
 
 
 async def _extract_orm_scalars(db_res: Any, expected_type: type) -> List[Any]:
@@ -366,6 +377,9 @@ async def apply_channel_governance_to_stock_items(
         if not is_sku_published:
             item["is_out_of_stock"] = True
             item["available_stock"] = 0
+            item["price"] = None
+            adjusted.append(item)
+            continue
         elif item.get("available_stock") is not None and not already_stock_converted:
             sellable_qty = compute_channel_sellable_stock(item["available_stock"], conv_rate)
             item["available_stock"] = sellable_qty

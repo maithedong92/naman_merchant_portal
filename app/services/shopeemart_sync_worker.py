@@ -37,6 +37,7 @@ class ShopeeMartSyncWorker:
         self.last_summary: Optional[Dict[str, Any]] = None
         self.last_error: Optional[str] = None
         self.consecutive_failures: int = 0
+        self._recovery_checked: bool = False
 
     async def sync_once(self, hours_back: int = 24) -> Dict[str, Any]:
         """Execute one ShopeeMart token-refresh + order-poll cycle under a PG advisory lock."""
@@ -126,10 +127,11 @@ class ShopeeMartSyncWorker:
 
                 self.last_sync_time = datetime.now(timezone.utc)
                 self.last_error = None
-                if self.consecutive_failures > 0 and not refresh_errors:
+                if (self.consecutive_failures > 0 or not getattr(self, "_recovery_checked", False)) and not refresh_errors:
                     from app.services.error_service import error_service
 
                     self.consecutive_failures = 0
+                    self._recovery_checked = True
                     await error_service.report_worker_recovery(
                         module="SHOPEEMART",
                         error_code="SHOPEEMART_SYNC_FAILED",

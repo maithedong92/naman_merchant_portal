@@ -153,8 +153,9 @@ async def test_shopeemart_poll_no_create_time_retry_on_http_exception_and_worker
              patch("app.services.error_service.error_service.auto_resolve_by_code", new=auto_resolve_mock):
             summary = await worker.sync_once(hours_back=24)
         assert summary["success"] is True
-        auto_resolve_mock.assert_awaited_once()
-        assert auto_resolve_mock.await_args.kwargs["error_code"] == "SHOPEEMART_ORDER_POLL_ERROR"
+        resolved_codes = [c.kwargs["error_code"] for c in auto_resolve_mock.await_args_list]
+        assert "SHOPEEMART_ORDER_POLL_ERROR" in resolved_codes
+        assert "SHOPEEMART_SYNC_FAILED" in resolved_codes
     finally:
         shopeemart_client._token_cache = orig_cache
 

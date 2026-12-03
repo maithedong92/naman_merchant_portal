@@ -55,6 +55,7 @@ class DailyAuditWorker:
         self.last_summary: Optional[Dict[str, Any]] = None
         self.last_error: Optional[str] = None
         self.consecutive_failures: int = 0
+        self._recovery_checked: bool = False
         self.next_run_time: Optional[datetime] = None
 
     async def run_scheduled_once(self) -> Dict[str, Any]:
@@ -72,10 +73,11 @@ class DailyAuditWorker:
         self.last_summary = result
         if result.get("success"):
             self.last_error = None
-            if self.consecutive_failures > 0 and not result.get("skipped"):
+            if not result.get("skipped") and (self.consecutive_failures > 0 or not self._recovery_checked):
                 from app.services.error_service import error_service
 
                 self.consecutive_failures = 0
+                self._recovery_checked = True
                 await error_service.report_worker_recovery(
                     module="SYSTEM",
                     error_code="DAILY_AUDIT_EXECUTION_FAILED",
@@ -100,6 +102,16 @@ class DailyAuditWorker:
             self.last_summary = res
             if res.get("success"):
                 self.last_error = None
+                if not res.get("skipped") and (self.consecutive_failures > 0 or not self._recovery_checked):
+                    from app.services.error_service import error_service
+
+                    self.consecutive_failures = 0
+                    self._recovery_checked = True
+                    await error_service.report_worker_recovery(
+                        module="SYSTEM",
+                        error_code="DAILY_AUDIT_EXECUTION_FAILED",
+                        resolution_notes="Daily Audit Worker đã chạy thành công trở lại.",
+                    )
             else:
                 self.last_error = str(res.get("error") or "Manual audit failed")
 
