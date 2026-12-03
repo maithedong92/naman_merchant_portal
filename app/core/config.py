@@ -123,6 +123,17 @@ class Settings(BaseSettings):
     DAILY_AUDIT_TIMEZONE: str = "Asia/Ho_Chi_Minh"
     DAILY_AUDIT_RETENTION_DAYS: int = 90
 
+    # Promotion Sync Settings
+    PROMOTION_SYNC_ENABLED: bool = True
+    PROMOTION_AUTO_SYNC_ENABLED: bool = False
+    PROMOTION_SYNC_INTERVAL_SECONDS: int = 900
+    PROMOTION_GRAB_MAX_DAYS: int = 59
+    PROMOTION_GRAB_START_BUFFER_MINUTES: int = 10
+    PROMOTION_SHOPEE_MAX_DAYS: int = 179
+    PROMOTION_SHOPEE_START_BUFFER_MINUTES: int = 65
+    PROMOTION_ROLLOVER_THRESHOLD_HOURS: int = 72
+    PROMOTION_CALLBACK_ENABLED: bool = True
+
     def validate_production_security(self) -> None:
         """Fail fast at startup if production configuration uses missing or placeholder secrets."""
         if self.ENVIRONMENT.lower() != "production" or self.DEBUG:

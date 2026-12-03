@@ -2573,5 +2573,183 @@ class ShopeeMartClient:
             "more": bool(data.get("more", False)),
         }
 
+    # ==========================================================================
+    # 9. Shop Discount / Promotion APIs (v2.discount.*)
+    # ==========================================================================
+
+    async def get_discount_list(
+        self,
+        shop_id: str,
+        discount_status: str = "all",
+        page_no: int = 1,
+        page_size: int = 50,
+    ) -> Dict[str, Any]:
+        """
+        Retrieve discounts configured on a ShopeeMart outlet/shop.
+        Endpoint: GET /api/v2/discount/get_discount_list
+        """
+        res = await self.call_api(
+            method="GET",
+            path="/api/v2/discount/get_discount_list",
+            shop_id=str(shop_id),
+            params={
+                "discount_status": str(discount_status or "all"),
+                "page_no": max(1, int(page_no)),
+                "page_size": max(1, min(100, int(page_size))),
+            },
+        )
+        if res.get("response", {}).get("simulated"):
+            res.setdefault("response", {})["discount_list"] = []
+            res["response"]["more"] = False
+        return res
+
+    async def get_discount(
+        self,
+        shop_id: str,
+        discount_id: int,
+        page_no: int = 1,
+        page_size: int = 50,
+    ) -> Dict[str, Any]:
+        """
+        Retrieve items and promotion prices inside a Shopee discount campaign.
+        Endpoint: GET /api/v2/discount/get_discount
+        """
+        res = await self.call_api(
+            method="GET",
+            path="/api/v2/discount/get_discount",
+            shop_id=str(shop_id),
+            params={
+                "discount_id": int(discount_id),
+                "page_no": max(1, int(page_no)),
+                "page_size": max(1, min(100, int(page_size))),
+            },
+        )
+        if res.get("response", {}).get("simulated"):
+            res.setdefault("response", {})["item_list"] = []
+            res["response"]["more"] = False
+        return res
+
+    async def add_discount(
+        self,
+        shop_id: str,
+        discount_name: str,
+        start_time: int,
+        end_time: int,
+    ) -> Dict[str, Any]:
+        """
+        Create a new Shopee shop discount activity (requires start_time > now + 1h, duration < 180d).
+        Endpoint: POST /api/v2/discount/add_discount
+        """
+        res = await self.call_api(
+            method="POST",
+            path="/api/v2/discount/add_discount",
+            shop_id=str(shop_id),
+            body={
+                "discount_name": str(discount_name).strip()[:100],
+                "start_time": int(start_time),
+                "end_time": int(end_time),
+            },
+        )
+        resp_obj = res.get("response")
+        if isinstance(resp_obj, dict) and resp_obj.get("simulated") and not resp_obj.get("discount_id"):
+            resp_obj["discount_id"] = int(time.time() * 1000) % 10**12
+        return res
+
+    async def add_discount_item(
+        self,
+        shop_id: str,
+        discount_id: int,
+        item_list: List[Dict[str, Any]],
+    ) -> Dict[str, Any]:
+        """
+        Add items (or model variations) with promotion prices to an existing Shopee discount.
+        Endpoint: POST /api/v2/discount/add_discount_item
+        """
+        return await self.call_api(
+            method="POST",
+            path="/api/v2/discount/add_discount_item",
+            shop_id=str(shop_id),
+            body={
+                "discount_id": int(discount_id),
+                "item_list": item_list,
+            },
+        )
+
+    async def update_discount_item(
+        self,
+        shop_id: str,
+        discount_id: int,
+        item_list: List[Dict[str, Any]],
+    ) -> Dict[str, Any]:
+        """
+        Update promotion prices for items inside an existing Shopee discount.
+        Endpoint: POST /api/v2/discount/update_discount_item
+        """
+        return await self.call_api(
+            method="POST",
+            path="/api/v2/discount/update_discount_item",
+            shop_id=str(shop_id),
+            body={
+                "discount_id": int(discount_id),
+                "item_list": item_list,
+            },
+        )
+
+    async def delete_discount_item(
+        self,
+        shop_id: str,
+        discount_id: int,
+        item_id: int,
+        model_id: Optional[int] = None,
+    ) -> Dict[str, Any]:
+        """
+        Remove an item (or model) from a Shopee discount campaign.
+        Endpoint: POST /api/v2/discount/delete_discount_item
+        """
+        body: Dict[str, Any] = {
+            "discount_id": int(discount_id),
+            "item_id": int(item_id),
+        }
+        if model_id is not None:
+            body["model_id"] = int(model_id)
+        return await self.call_api(
+            method="POST",
+            path="/api/v2/discount/delete_discount_item",
+            shop_id=str(shop_id),
+            body=body,
+        )
+
+    async def end_discount(
+        self,
+        shop_id: str,
+        discount_id: int,
+    ) -> Dict[str, Any]:
+        """
+        Immediately stop an ongoing Shopee discount campaign.
+        Endpoint: POST /api/v2/discount/end_discount
+        """
+        return await self.call_api(
+            method="POST",
+            path="/api/v2/discount/end_discount",
+            shop_id=str(shop_id),
+            body={"discount_id": int(discount_id)},
+        )
+
+    async def delete_discount(
+        self,
+        shop_id: str,
+        discount_id: int,
+    ) -> Dict[str, Any]:
+        """
+        Delete an upcoming Shopee discount campaign before it starts.
+        Endpoint: POST /api/v2/discount/delete_discount
+        """
+        return await self.call_api(
+            method="POST",
+            path="/api/v2/discount/delete_discount",
+            shop_id=str(shop_id),
+            body={"discount_id": int(discount_id)},
+        )
+
 
 shopeemart_client = ShopeeMartClient()

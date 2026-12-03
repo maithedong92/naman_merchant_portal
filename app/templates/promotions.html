@@ -1,0 +1,678 @@
+{% extends "base.html" %}
+
+{% block title %}Quản Lý Đồng Bộ Khuyến Mãi (CTKM) - Nam An Merchant Portal{% endblock %}
+
+{% block content %}
+<div class="space-y-5">
+
+    <!-- Header Section -->
+    <div class="flex flex-col md:flex-row md:items-center justify-between gap-4 pb-4 border-b border-slate-200">
+        <div class="flex items-center space-x-3.5">
+            <div class="w-12 h-12 rounded-2xl bg-emerald-50 border border-emerald-200 flex items-center justify-center text-emerald-600 shadow-xs shrink-0">
+                <svg class="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M7 7h.01M7 3h5c.512 0 1.024.195 1.414.586l7 7a2 2 0 010 2.828l-7 7a2 2 0 01-2.828 0l-7-7A1.994 1.994 0 013 12V7a4 4 0 014-4z"/>
+                </svg>
+            </div>
+            <div>
+                <h1 class="text-xl sm:text-2xl font-extrabold tracking-tight text-slate-900">
+                    Quản Lý Đồng Bộ Khuyến Mãi (CTKM)
+                </h1>
+                <p class="text-xs sm:text-sm font-medium text-slate-500 mt-0.5">
+                    Nhận CTKM từ <span class="font-semibold text-slate-700">Poppies ERP (SSOT)</span>, kiểm tra xung đột an toàn và đồng bộ giá gạch ngang lên <span class="font-semibold text-slate-700">GrabMart & ShopeeMart</span>.
+                </p>
+            </div>
+        </div>
+
+        <div id="promo-admin-actions" class="hidden flex flex-wrap items-center gap-2.5 text-xs">
+            <button id="btn-pull-promotions" type="button" onclick="triggerPullPromotions()" class="px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold flex items-center space-x-2 transition-all shadow-sm">
+                <svg class="w-4 h-4 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15"/></svg>
+                <span>Kéo CTKM từ Poppies</span>
+            </button>
+            <button id="btn-dry-run-all" type="button" onclick="triggerBatchSync(true)" class="px-3.5 py-2 rounded-xl bg-white border border-slate-200 hover:bg-slate-50 text-slate-700 font-bold flex items-center space-x-2 transition-all shadow-xs">
+                <svg class="w-4 h-4 text-blue-600 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 12l2 2 4-4m6 2a9 9 0 11-18 0 9 9 0 0118 0z"/></svg>
+                <span>Chạy Dry-Run Tất Cả</span>
+            </button>
+            <button id="btn-toggle-auto-sync" type="button" onclick="openAutoSyncConfirmModal()" class="px-3.5 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-white font-bold flex items-center space-x-2 transition-all shadow-sm">
+                <svg class="w-4 h-4 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M13 10V3L4 14h7v7l9-11h-7z"/></svg>
+                <span id="btn-toggle-auto-sync-label">Bật Auto-Sync Live</span>
+            </button>
+        </div>
+    </div>
+
+    <!-- Mode & Guardrail Banner -->
+    <div id="promo-mode-banner" class="rounded-2xl px-4 py-3 border bg-amber-50 border-amber-200 text-amber-900 apple-shadow flex flex-col lg:flex-row lg:items-center lg:justify-between gap-3 text-xs">
+        <div class="flex items-start space-x-2.5">
+            <span id="promo-mode-dot" class="inline-block w-2.5 h-2.5 rounded-full bg-amber-500 mt-1 shrink-0"></span>
+            <div>
+                <div class="flex flex-wrap items-center gap-2">
+                    <span class="font-bold">Chế độ hiện tại:</span>
+                    <span id="promo-mode-badge" class="px-2 py-0.5 rounded-lg font-mono font-bold bg-amber-100 text-amber-800 border border-amber-200">DRY-RUN (AN TOÀN)</span>
+                    <span id="promo-worker-badge" class="px-2 py-0.5 rounded-lg font-mono font-semibold bg-white text-slate-700 border border-slate-200">Worker: --</span>
+                </div>
+                <p id="promo-mode-desc" class="mt-1 text-amber-800 leading-relaxed">
+                    Hệ thống chỉ tạo preview payload và kiểm tra xung đột (chưa tự đẩy live). Bảo toàn 100% campaign của Grab và campaign tạo tay; bỏ qua TIERED_QTY cân ký (conversion_rate != 1).
+                </p>
+            </div>
+        </div>
+        <div class="flex flex-wrap items-center gap-3 shrink-0 font-medium">
+            <span id="flag-grab-status" class="px-2.5 py-1 rounded-xl bg-white border border-slate-200 text-slate-700">GrabMart: --</span>
+            <span id="flag-shopee-status" class="px-2.5 py-1 rounded-xl bg-white border border-slate-200 text-slate-700">ShopeeMart: --</span>
+            <span id="promo-last-pull" class="text-slate-600 font-mono">Kéo cuối: --</span>
+        </div>
+    </div>
+
+    <!-- KPI Cards -->
+    <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5">
+        <div class="bg-white rounded-2xl p-4 border border-slate-200 apple-shadow">
+            <div class="text-xs font-bold text-slate-500 uppercase tracking-wider">Tổng CTKM Poppies</div>
+            <div id="kpi-total-promos" class="mt-2 text-2xl font-extrabold font-mono text-slate-900">0</div>
+            <p class="text-xs text-slate-400 mt-1">Đã lưu bản sao chuẩn hóa</p>
+        </div>
+        <div class="bg-white rounded-2xl p-4 border border-slate-200 apple-shadow cursor-pointer" onclick="quickFilterEligible(true)">
+            <div class="text-xs font-bold text-emerald-700 uppercase tracking-wider">Đủ Điều Kiện Đẩy Sàn</div>
+            <div id="kpi-eligible-promos" class="mt-2 text-2xl font-extrabold font-mono text-emerald-700">0</div>
+            <p class="text-xs text-slate-400 mt-1">DISCOUNT_PERCENT & TIERED_QTY hợp lệ</p>
+        </div>
+        <div class="bg-white rounded-2xl p-4 border border-slate-200 apple-shadow">
+            <div class="text-xs font-bold text-blue-700 uppercase tracking-wider">Đã Preview / Sync Live</div>
+            <div id="kpi-synced-mappings" class="mt-2 text-2xl font-extrabold font-mono text-blue-700">0</div>
+            <p id="kpi-synced-sub" class="text-xs text-slate-400 mt-1">Lượt cửa hàng trên Grab & ShopeeMart</p>
+        </div>
+        <div class="bg-white rounded-2xl p-4 border border-slate-200 apple-shadow cursor-pointer" onclick="quickFilterSyncStatus('SKIPPED_CONFLICT')">
+            <div class="text-xs font-bold text-rose-700 uppercase tracking-wider">Trùng Lịch / Lỗi</div>
+            <div id="kpi-conflict-mappings" class="mt-2 text-2xl font-extrabold font-mono text-rose-700">0</div>
+            <p class="text-xs text-slate-400 mt-1">Bỏ qua an toàn hoặc cần kiểm tra</p>
+        </div>
+    </div>
+
+    <!-- Filters Bar -->
+    <div class="bg-white rounded-2xl p-4 border border-slate-200 apple-shadow space-y-3">
+        <div class="flex flex-wrap items-center gap-2.5 text-xs">
+            <input id="filter-search" type="text" placeholder="Tìm mã KM, tên CTKM hoặc SKU..."
+                   onkeyup="if(event.key==='Enter') loadPromotions(1)"
+                   class="flex-1 min-w-[220px] px-3 py-2 rounded-xl border border-slate-200 bg-slate-50 text-slate-900 focus:outline-none">
+            <select id="filter-eligible" onchange="loadPromotions(1)" class="px-3 py-2 rounded-xl border border-slate-200 bg-white text-slate-700 font-semibold">
+                <option value="">Tất cả điều kiện</option>
+                <option value="true" selected>Chỉ CTKM đủ điều kiện</option>
+                <option value="false">CTKM bị loại / chưa hỗ trợ</option>
+            </select>
+            <select id="filter-type" onchange="loadPromotions(1)" class="px-3 py-2 rounded-xl border border-slate-200 bg-white text-slate-700 font-semibold">
+                <option value="">Tất cả loại CTKM</option>
+                <option value="DISCOUNT_PERCENT">DISCOUNT_PERCENT</option>
+                <option value="TIERED_QTY">TIERED_QTY</option>
+                <option value="BILL_THRESHOLD_PWP">BILL_THRESHOLD_PWP</option>
+                <option value="CATEGORY_DISCOUNT">CATEGORY_DISCOUNT</option>
+                <option value="BOGO_SAME">BOGO_SAME</option>
+                <option value="BOGO_DIFF">BOGO_DIFF</option>
+            </select>
+            <select id="filter-channel" onchange="loadPromotions(1)" class="px-3 py-2 rounded-xl border border-slate-200 bg-white text-slate-700 font-semibold">
+                <option value="">Tất cả kênh sàn</option>
+                <option value="GRAB">GrabMart (GRAB)</option>
+                <option value="SHOPEEMART">ShopeeMart</option>
+            </select>
+            <select id="filter-sync-status" onchange="loadPromotions(1)" class="px-3 py-2 rounded-xl border border-slate-200 bg-white text-slate-700 font-semibold">
+                <option value="">Tất cả trạng thái sàn</option>
+                <option value="DRY_RUN">DRY_RUN</option>
+                <option value="SYNCED">SYNCED</option>
+                <option value="PARTIAL">PARTIAL</option>
+                <option value="SKIPPED_CONFLICT">SKIPPED_CONFLICT</option>
+                <option value="SKIPPED_UNMAPPED">SKIPPED_UNMAPPED</option>
+                <option value="FAILED">FAILED</option>
+                <option value="PAUSED">PAUSED</option>
+                <option value="ENDED">ENDED</option>
+            </select>
+            <button type="button" onclick="loadPromotions(1)" class="px-3.5 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-white font-bold">Lọc</button>
+        </div>
+
+        <!-- Promotions Table -->
+        <div class="overflow-x-auto">
+            <table class="w-full text-left border-collapse text-xs">
+                <thead>
+                    <tr class="border-b border-slate-200 text-slate-500 uppercase tracking-wider">
+                        <th class="py-2.5 px-3 font-bold">Mã & Tên CTKM</th>
+                        <th class="py-2.5 px-3 font-bold">Loại / SKU</th>
+                        <th class="py-2.5 px-3 font-bold">Hiệu lực</th>
+                        <th class="py-2.5 px-3 font-bold">Điều kiện UMP</th>
+                        <th class="py-2.5 px-3 font-bold">GrabMart & ShopeeMart</th>
+                        <th class="py-2.5 px-3 font-bold text-right">Thao tác</th>
+                    </tr>
+                </thead>
+                <tbody id="promotions-tbody" class="divide-y divide-slate-100">
+                    <tr><td colspan="6" class="py-8 text-center text-slate-400">Đang tải danh sách khuyến mãi...</td></tr>
+                </tbody>
+            </table>
+        </div>
+
+        <!-- Pagination -->
+        <div class="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-slate-100 text-xs text-slate-500">
+            <span id="promo-pagination-info">--</span>
+            <div class="flex items-center space-x-2">
+                <button id="btn-prev-page" type="button" onclick="changePage(-1)" class="px-3 py-1.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 font-semibold text-slate-700">Trước</button>
+                <button id="btn-next-page" type="button" onclick="changePage(1)" class="px-3 py-1.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 font-semibold text-slate-700">Sau</button>
+            </div>
+        </div>
+    </div>
+
+</div>
+
+<!-- Detail & Dry-Run Preview Modal -->
+<div id="promo-detail-modal" class="hidden fixed inset-0 z-50 overflow-y-auto bg-slate-950/40 flex items-center justify-center p-4">
+    <div class="bg-white rounded-3xl max-w-5xl w-full p-6 border border-slate-200 shadow-2xl space-y-4 relative text-slate-900">
+        <div class="flex items-start justify-between border-b border-slate-100 pb-3.5 gap-4">
+            <div>
+                <div class="flex flex-wrap items-center gap-2">
+                    <span id="modal-promo-code" class="font-mono text-xs font-bold px-2.5 py-1 rounded-lg bg-slate-100 text-slate-900">--</span>
+                    <span id="modal-promo-type" class="font-mono text-xs font-bold px-2 py-0.5 rounded-lg bg-blue-50 text-blue-700 border border-blue-200">--</span>
+                    <span id="modal-promo-eligible" class="text-xs font-bold px-2 py-0.5 rounded-lg">--</span>
+                </div>
+                <h2 id="modal-promo-name" class="text-base font-extrabold text-slate-900 mt-1.5">--</h2>
+                <p id="modal-promo-meta" class="text-xs text-slate-500 mt-0.5">--</p>
+            </div>
+            <button type="button" onclick="closeDetailModal()" class="p-1.5 rounded-xl text-slate-400 hover:text-slate-700 hover:bg-slate-100 font-bold">✕</button>
+        </div>
+
+        <div id="modal-ineligible-box" class="hidden rounded-xl px-3.5 py-2.5 bg-rose-50 border border-rose-200 text-xs text-rose-700 font-semibold"></div>
+
+        <!-- Resolved SKU Prices -->
+        <div>
+            <h3 class="text-xs font-bold text-slate-700 uppercase tracking-wider mb-2">Chi tiết SKU & Giá sau quy đổi kênh</h3>
+            <div class="overflow-x-auto border border-slate-200 rounded-xl">
+                <table class="w-full text-left border-collapse text-xs">
+                    <thead>
+                        <tr class="bg-slate-50 border-b border-slate-200 text-slate-500">
+                            <th class="py-2 px-3 font-bold">SKU</th>
+                            <th class="py-2 px-3 font-bold">Tên sản phẩm</th>
+                            <th class="py-2 px-3 font-bold">Tỷ lệ CR</th>
+                            <th class="py-2 px-3 font-bold text-right">Giá niêm yết kênh</th>
+                            <th class="py-2 px-3 font-bold text-right">Giá KM kênh</th>
+                            <th class="py-2 px-3 font-bold text-right">Giảm</th>
+                            <th class="py-2 px-3 font-bold">Ghi chú</th>
+                        </tr>
+                    </thead>
+                    <tbody id="modal-items-tbody" class="divide-y divide-slate-100"></tbody>
+                </table>
+            </div>
+        </div>
+
+        <!-- Per-store Mappings & Conflicts -->
+        <div>
+            <h3 class="text-xs font-bold text-slate-700 uppercase tracking-wider mb-2">Trạng thái theo Cửa hàng / Outlet Sàn</h3>
+            <div class="overflow-x-auto border border-slate-200 rounded-xl">
+                <table class="w-full text-left border-collapse text-xs">
+                    <thead>
+                        <tr class="bg-slate-50 border-b border-slate-200 text-slate-500">
+                            <th class="py-2 px-3 font-bold">Kênh / CN</th>
+                            <th class="py-2 px-3 font-bold">Trạng thái</th>
+                            <th class="py-2 px-3 font-bold">Campaign / Discount ID</th>
+                            <th class="py-2 px-3 font-bold">Hiệu lực đẩy sàn</th>
+                            <th class="py-2 px-3 font-bold">Xung đột / Lỗi / Callback Poppies</th>
+                            <th class="py-2 px-3 font-bold text-right">Payload</th>
+                        </tr>
+                    </thead>
+                    <tbody id="modal-mappings-tbody" class="divide-y divide-slate-100"></tbody>
+                </table>
+            </div>
+        </div>
+
+        <!-- Dry-Run Payload Inspector -->
+        <div id="modal-payload-wrap" class="hidden">
+            <div class="flex items-center justify-between mb-1">
+                <h3 class="text-xs font-bold text-slate-700 uppercase tracking-wider">Dry-Run / Outbound JSON Payload</h3>
+                <button type="button" onclick="document.getElementById('modal-payload-wrap').classList.add('hidden')" class="text-xs text-slate-500 hover:underline">Ẩn JSON</button>
+            </div>
+            <pre id="modal-payload-pre" class="bg-slate-900 text-slate-100 rounded-xl p-3 text-xs font-mono overflow-x-auto max-h-60"></pre>
+        </div>
+
+        <!-- Modal Footer Actions -->
+        <div class="flex flex-wrap items-center justify-between gap-3 pt-3 border-t border-slate-100 text-xs">
+            <div id="modal-action-buttons" class="hidden flex flex-wrap items-center gap-2">
+                <button type="button" onclick="syncModalPromo(true)" class="px-3.5 py-2 rounded-xl bg-white border border-slate-200 hover:bg-slate-50 text-slate-700 font-bold">Chạy Dry-Run lại</button>
+                <button id="btn-modal-sync-live" type="button" onclick="syncModalPromo(false)" class="px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold">Đẩy Live CTKM này</button>
+                <button type="button" onclick="stopModalPromo('PAUSED')" class="px-3.5 py-2 rounded-xl bg-rose-50 border border-rose-200 hover:bg-rose-100 text-rose-700 font-bold">Dừng chiến dịch UMP</button>
+            </div>
+            <button type="button" onclick="closeDetailModal()" class="ml-auto px-4 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold">Đóng</button>
+        </div>
+    </div>
+</div>
+
+<!-- Confirmation Modal for Auto-Sync Live Toggle -->
+<div id="promo-autosync-confirm-modal" class="hidden fixed inset-0 z-50 overflow-y-auto bg-black/40 flex items-center justify-center p-4">
+    <div class="bg-white rounded-2xl max-w-md w-full p-5 shadow-xl border border-slate-200 space-y-4 text-xs text-slate-900">
+        <div class="flex items-center justify-between border-b border-slate-100 pb-3">
+            <h3 id="confirm-modal-title" class="text-sm font-extrabold text-slate-900">Xác nhận chuyển chế độ Auto-Sync</h3>
+            <button type="button" onclick="closeAutoSyncConfirmModal()" class="text-slate-400 hover:text-slate-700 font-bold">✕</button>
+        </div>
+        <p id="confirm-modal-body" class="text-slate-600 leading-relaxed">--</p>
+        <div class="flex items-center justify-end gap-2 pt-2">
+            <button type="button" onclick="closeAutoSyncConfirmModal()" class="px-3.5 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold">Hủy</button>
+            <button id="btn-confirm-autosync" type="button" onclick="confirmToggleAutoSync()" class="px-4 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-white font-bold">Xác nhận</button>
+        </div>
+    </div>
+</div>
+{% endblock %}
+
+{% block extra_scripts %}
+<script>
+    let _promoPage = 1;
+    const _promoPageSize = 20;
+    let _promoTotalPages = 1;
+    let _promoSettings = { auto_sync_enabled: false, grab_enabled: true, shopeemart_enabled: true, callback_enabled: true };
+    let _currentDetailPromoCode = null;
+    let _modalMappingsSnapshot = [];
+
+    function isHeadOfficeManager() {
+        const u = window.currentUser || TokenManager.getUser() || {};
+        return u.role === 'SUPER_ADMIN' || Boolean(u.is_superuser) || (u.role === 'STORE_MANAGER' && !u.store_id);
+    }
+
+    function applyPromoActionPermissions() {
+        const canMutate = isHeadOfficeManager();
+        const headerBtns = document.getElementById('promo-admin-actions');
+        const modalBtns = document.getElementById('modal-action-buttons');
+        if (headerBtns) headerBtns.classList.toggle('hidden', !canMutate);
+        if (modalBtns) modalBtns.classList.toggle('hidden', !canMutate);
+    }
+
+    function fmtVnd(val) {
+        if (val === null || val === undefined || isNaN(Number(val))) return '--';
+        return Number(val).toLocaleString('vi-VN') + 'đ';
+    }
+
+    function fmtDt(iso) {
+        if (!iso) return '--';
+        try {
+            return new Date(iso).toLocaleString('vi-VN', { timeZone: 'Asia/Ho_Chi_Minh' });
+        } catch (e) {
+            return String(iso);
+        }
+    }
+
+    function badgeForSyncStatus(status) {
+        const st = String(status || 'PENDING').toUpperCase();
+        if (st === 'SYNCED') return 'bg-emerald-50 text-emerald-700 border-emerald-200';
+        if (st === 'PARTIAL') return 'bg-amber-50 text-amber-800 border-amber-200';
+        if (st === 'DRY_RUN') return 'bg-blue-50 text-blue-700 border-blue-200';
+        if (st === 'SKIPPED_CONFLICT' || st === 'FAILED') return 'bg-rose-50 text-rose-700 border-rose-200';
+        return 'bg-slate-100 text-slate-600 border-slate-200';
+    }
+
+    async function loadSummary() {
+        try {
+            const res = await authFetch('/api/v1/promotions/summary');
+            if (!res.ok) return;
+            const json = await res.json();
+            const d = json.data || {};
+            _promoSettings = d.settings || _promoSettings;
+
+            document.getElementById('kpi-total-promos').textContent = d.total_promotions ?? 0;
+            document.getElementById('kpi-eligible-promos').textContent = d.eligible_promotions ?? 0;
+
+            const mc = d.mapping_counts || {};
+            const liveOrDry = (mc.SYNCED || 0) + (mc.PARTIAL || 0) + (mc.DRY_RUN || 0);
+            const conflictOrFail = (mc.SKIPPED_CONFLICT || 0) + (mc.FAILED || 0);
+            document.getElementById('kpi-synced-mappings').textContent = liveOrDry;
+            document.getElementById('kpi-synced-sub').textContent =
+                `SYNCED: ${mc.SYNCED || 0} · PARTIAL: ${mc.PARTIAL || 0} · DRY_RUN: ${mc.DRY_RUN || 0}`;
+            document.getElementById('kpi-conflict-mappings').textContent = conflictOrFail;
+
+            const isLive = Boolean(_promoSettings.auto_sync_enabled);
+            const banner = document.getElementById('promo-mode-banner');
+            const dot = document.getElementById('promo-mode-dot');
+            const badge = document.getElementById('promo-mode-badge');
+            const desc = document.getElementById('promo-mode-desc');
+            const toggleLabel = document.getElementById('btn-toggle-auto-sync-label');
+
+            if (isLive) {
+                banner.className = 'rounded-2xl px-4 py-3 border bg-emerald-50 border-emerald-200 text-slate-900 apple-shadow flex flex-col lg:flex-row lg:items-center lg:justify-between gap-3 text-xs';
+                dot.className = 'inline-block w-2.5 h-2.5 rounded-full bg-emerald-600 mt-1 shrink-0';
+                badge.className = 'px-2 py-0.5 rounded-lg font-mono font-bold bg-emerald-100 text-emerald-800 border border-emerald-200';
+                badge.textContent = 'AUTO-SYNC LIVE';
+                desc.className = 'mt-1 text-emerald-800 leading-relaxed';
+                desc.textContent = 'Hệ thống đang tự động đẩy CTKM hợp lệ từ Poppies lên GrabMart & ShopeeMart. Mọi campaign của Grab và campaign tạo tay luôn được giữ nguyên (SKIPPED_CONFLICT khi trùng SKU).';
+                if (toggleLabel) toggleLabel.textContent = 'Chuyển về Dry-Run (An toàn)';
+            } else {
+                banner.className = 'rounded-2xl px-4 py-3 border bg-amber-50 border-amber-200 text-amber-900 apple-shadow flex flex-col lg:flex-row lg:items-center lg:justify-between gap-3 text-xs';
+                dot.className = 'inline-block w-2.5 h-2.5 rounded-full bg-amber-500 mt-1 shrink-0';
+                badge.className = 'px-2 py-0.5 rounded-lg font-mono font-bold bg-amber-100 text-amber-800 border border-amber-200';
+                badge.textContent = 'DRY-RUN (AN TOÀN)';
+                desc.className = 'mt-1 text-amber-800 leading-relaxed';
+                desc.textContent = 'Hệ thống chỉ tạo preview payload và kiểm tra xung đột (chưa tự đẩy live). Bảo toàn 100% campaign của Grab và campaign tạo tay; bỏ qua TIERED_QTY cân ký (conversion_rate != 1).';
+                if (toggleLabel) toggleLabel.textContent = 'Bật Auto-Sync Live';
+            }
+
+            document.getElementById('promo-worker-badge').textContent =
+                _promoSettings.worker_running ? 'Worker: Đang chạy' : 'Worker: Tạm nghỉ';
+            document.getElementById('flag-grab-status').textContent =
+                `GrabMart: ${_promoSettings.grab_enabled ? 'BẬT' : 'TẮT'}`;
+            document.getElementById('flag-shopee-status').textContent =
+                `ShopeeMart: ${_promoSettings.shopeemart_enabled ? 'BẬT' : 'TẮT'}`;
+            document.getElementById('promo-last-pull').textContent =
+                `Kéo cuối: ${fmtDt(_promoSettings.last_pull_at)}`;
+        } catch (e) {
+            console.error('loadSummary failed', e);
+        }
+    }
+
+    async function loadPromotions(page) {
+        if (page) _promoPage = page;
+        const params = new URLSearchParams({ page: String(_promoPage), page_size: String(_promoPageSize) });
+        const search = document.getElementById('filter-search').value.trim();
+        const eligible = document.getElementById('filter-eligible').value;
+        const dType = document.getElementById('filter-type').value;
+        const ch = document.getElementById('filter-channel').value;
+        const syncSt = document.getElementById('filter-sync-status').value;
+
+        if (search) params.set('search', search);
+        if (eligible !== '') params.set('eligible_only', eligible);
+        if (dType) params.set('discount_type', dType);
+        if (ch) params.set('channel_code', ch);
+        if (syncSt) params.set('sync_status', syncSt);
+
+        try {
+            const res = await authFetch('/api/v1/promotions?' + params.toString());
+            if (!res.ok) return;
+            const json = await res.json();
+            const items = (json.data && json.data.items) || [];
+            const meta = (json.data && json.data.meta) || {};
+            _promoTotalPages = Math.max(1, meta.total_pages || 1);
+
+            const tbody = document.getElementById('promotions-tbody');
+            if (!items.length) {
+                tbody.innerHTML = '<tr><td colspan="6" class="py-8 text-center text-slate-400">Không có CTKM nào khớp bộ lọc. Hãy nhấn "Kéo CTKM từ Poppies" để đồng bộ danh sách mới nhất.</td></tr>';
+            } else {
+                const canMutate = isHeadOfficeManager();
+                tbody.innerHTML = items.map((p) => {
+                    const chBadges = (p.mappings || []).length
+                        ? p.mappings.map((m) => `
+                            <span class="inline-flex items-center px-2 py-0.5 rounded-lg border text-[11px] font-mono font-semibold ${badgeForSyncStatus(m.sync_status)}" title="${escapeHtml(m.last_error || m.sync_status)}">
+                                ${escapeHtml(m.channel_code)}/${escapeHtml(m.store_code)}: ${escapeHtml(m.sync_status)}
+                            </span>`).join(' ')
+                        : '<span class="text-slate-400">Chưa chạy preview/sync</span>';
+
+                    const eligBadge = p.is_eligible
+                        ? '<span class="inline-flex px-2 py-0.5 rounded-lg border bg-emerald-50 text-emerald-700 border-emerald-200 font-bold">Đủ điều kiện</span>'
+                        : `<span class="inline-flex px-2 py-0.5 rounded-lg border bg-slate-100 text-slate-600 border-slate-200 font-semibold" title="${escapeHtml(p.ineligible_reason || '')}">Bỏ qua</span>
+                           <div class="text-[11px] text-rose-700 mt-0.5 max-w-xs">${escapeHtml(p.ineligible_reason || '')}</div>`;
+
+                    const skusTxt = (p.skus_preview || []).join(', ') || '--';
+                    const quickLiveBtn = (canMutate && p.is_eligible)
+                        ? `<button type="button" onclick="quickSyncPromo('${escapeHtml(p.promotion_code)}', true)" class="px-2.5 py-1 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 font-semibold">Dry-Run</button>`
+                        : '';
+
+                    return `
+                        <tr class="hover:bg-slate-50">
+                            <td class="py-3 px-3 align-top">
+                                <div class="font-mono font-bold text-slate-900">${escapeHtml(p.promotion_code)}</div>
+                                <div class="font-semibold text-slate-700 mt-0.5">${escapeHtml(p.name)}</div>
+                                <div class="text-[11px] text-slate-400 mt-0.5">Kênh Poppies: ${escapeHtml((p.channel_codes || []).join(', '))} · Poppies status: <span class="font-mono">${escapeHtml(p.status)}</span></div>
+                            </td>
+                            <td class="py-3 px-3 align-top">
+                                <span class="inline-flex px-2 py-0.5 rounded-lg border bg-blue-50 text-blue-700 border-blue-200 font-mono font-semibold">${escapeHtml(p.discount_type)}</span>
+                                <div class="font-mono text-slate-600 mt-1">SKU: ${escapeHtml(skusTxt)} (${p.items_count || 0})</div>
+                            </td>
+                            <td class="py-3 px-3 align-top font-mono text-slate-600">
+                                <div>Từ: ${escapeHtml(fmtDt(p.start_at))}</div>
+                                <div>Đến: ${escapeHtml(fmtDt(p.end_at))}</div>
+                            </td>
+                            <td class="py-3 px-3 align-top">${eligBadge}</td>
+                            <td class="py-3 px-3 align-top"><div class="flex flex-wrap gap-1 max-w-md">${chBadges}</div></td>
+                            <td class="py-3 px-3 align-top text-right whitespace-nowrap space-x-1.5">
+                                ${quickLiveBtn}
+                                <button type="button" onclick="openDetailModal('${escapeHtml(p.promotion_code)}')" class="px-2.5 py-1 rounded-lg bg-slate-900 hover:bg-slate-800 text-white font-semibold">Chi tiết</button>
+                            </td>
+                        </tr>`;
+                }).join('');
+            }
+
+            document.getElementById('promo-pagination-info').textContent =
+                `Trang ${meta.page || 1} / ${_promoTotalPages} · Tổng ${meta.total_items || 0} CTKM`;
+            document.getElementById('btn-prev-page').disabled = (meta.page || 1) <= 1;
+            document.getElementById('btn-next-page').disabled = !meta.has_next;
+        } catch (e) {
+            showToast('Lỗi tải danh sách CTKM: ' + e.message, 'error');
+        }
+    }
+
+    function changePage(delta) {
+        const next = Math.max(1, Math.min(_promoTotalPages, _promoPage + delta));
+        if (next !== _promoPage) loadPromotions(next);
+    }
+
+    function quickFilterEligible(val) {
+        document.getElementById('filter-eligible').value = val ? 'true' : 'false';
+        document.getElementById('filter-sync-status').value = '';
+        loadPromotions(1);
+    }
+
+    function quickFilterSyncStatus(st) {
+        document.getElementById('filter-eligible').value = '';
+        document.getElementById('filter-sync-status').value = st;
+        loadPromotions(1);
+    }
+
+    async function triggerPullPromotions() {
+        const btn = document.getElementById('btn-pull-promotions');
+        if (btn) btn.disabled = true;
+        try {
+            const res = await authFetch('/api/v1/promotions/pull?status=active', { method: 'POST' });
+            const json = await res.json();
+            if (!res.ok || !json.success) {
+                showToast(json.message || 'Không thể kéo CTKM từ Poppies', 'error');
+                return;
+            }
+            showToast(json.message || 'Đã kéo CTKM từ Poppies', 'success');
+            await loadSummary();
+            await loadPromotions(1);
+        } catch (e) {
+            showToast('Lỗi kéo CTKM: ' + e.message, 'error');
+        } finally {
+            if (btn) btn.disabled = false;
+        }
+    }
+
+    async function triggerBatchSync(dryRun) {
+        const btn = document.getElementById('btn-dry-run-all');
+        if (btn) btn.disabled = true;
+        try {
+            const res = await authFetch('/api/v1/promotions/sync-all', {
+                method: 'POST',
+                body: JSON.stringify({ dry_run: dryRun }),
+            });
+            const json = await res.json();
+            if (!res.ok || !json.success) {
+                showToast(json.message || 'Lỗi chạy đồng bộ hàng loạt', 'error');
+                return;
+            }
+            showToast(json.message || 'Đã hoàn tất Dry-Run hàng loạt', 'success');
+            await loadSummary();
+            await loadPromotions(_promoPage);
+        } catch (e) {
+            showToast('Lỗi đồng bộ hàng loạt: ' + e.message, 'error');
+        } finally {
+            if (btn) btn.disabled = false;
+        }
+    }
+
+    async function quickSyncPromo(code, dryRun) {
+        try {
+            const res = await authFetch(`/api/v1/promotions/${encodeURIComponent(code)}/sync`, {
+                method: 'POST',
+                body: JSON.stringify({ dry_run: dryRun, force: true }),
+            });
+            const json = await res.json();
+            if (!res.ok || !json.success) {
+                showToast(json.message || 'Lỗi đồng bộ CTKM', 'error');
+                return;
+            }
+            showToast(json.message || 'Đã hoàn tất', 'success');
+            await loadSummary();
+            await loadPromotions(_promoPage);
+        } catch (e) {
+            showToast('Lỗi: ' + e.message, 'error');
+        }
+    }
+
+    function openAutoSyncConfirmModal() {
+        const targetNext = !Boolean(_promoSettings.auto_sync_enabled);
+        document.getElementById('confirm-modal-title').textContent =
+            targetNext ? 'Bật Auto-Sync Live CTKM lên sàn?' : 'Chuyển về chế độ Dry-Run (An toàn)?';
+        document.getElementById('confirm-modal-body').textContent = targetNext
+            ? 'Khi bật AUTO-SYNC LIVE, hệ thống sẽ tự động gọi API GrabMart & ShopeeMart tạo chiến dịch giảm giá cho các CTKM Poppies hợp lệ (vẫn giữ nguyên tuyệt đối campaign của Grab & campaign tạo tay). Bạn chắc chắn muốn kích hoạt?'
+            : 'Hệ thống sẽ dừng tự động đẩy campaign mới và quay về chế độ Dry-Run (chỉ tính preview payload & kiểm tra xung đột). Các campaign đã chạy live trước đó vẫn giữ nguyên trừ khi dừng thủ công.';
+        document.getElementById('promo-autosync-confirm-modal').classList.remove('hidden');
+    }
+
+    function closeAutoSyncConfirmModal() {
+        document.getElementById('promo-autosync-confirm-modal').classList.add('hidden');
+    }
+
+    async function confirmToggleAutoSync() {
+        const targetNext = !Boolean(_promoSettings.auto_sync_enabled);
+        try {
+            const res = await authFetch('/api/v1/promotions/settings', {
+                method: 'PUT',
+                body: JSON.stringify({ auto_sync_enabled: targetNext }),
+            });
+            const json = await res.json();
+            if (!res.ok || !json.success) {
+                showToast(json.message || 'Không thể cập nhật cài đặt', 'error');
+                return;
+            }
+            closeAutoSyncConfirmModal();
+            showToast(json.message || 'Đã cập nhật chế độ đồng bộ', 'success');
+            await loadSummary();
+        } catch (e) {
+            showToast('Lỗi cập nhật cài đặt: ' + e.message, 'error');
+        }
+    }
+
+    async function openDetailModal(code) {
+        _currentDetailPromoCode = code;
+        document.getElementById('modal-payload-wrap').classList.add('hidden');
+        try {
+            const res = await authFetch(`/api/v1/promotions/${encodeURIComponent(code)}`);
+            const json = await res.json();
+            if (!res.ok || !json.success || !json.data) {
+                showToast(json.message || 'Không thể tải chi tiết CTKM', 'error');
+                return;
+            }
+            const d = json.data;
+            _modalMappingsSnapshot = d.mappings || [];
+
+            document.getElementById('modal-promo-code').textContent = d.promotion_code;
+            document.getElementById('modal-promo-type').textContent = d.discount_type;
+            document.getElementById('modal-promo-name').textContent = d.name;
+            document.getElementById('modal-promo-meta').textContent =
+                `Trạng thái Poppies: ${d.status} · Kênh: ${(d.channel_codes || []).join(', ')} · Hiệu lực: ${fmtDt(d.start_at)} -> ${fmtDt(d.end_at)}`;
+
+            const eligEl = document.getElementById('modal-promo-eligible');
+            const ineligBox = document.getElementById('modal-ineligible-box');
+            if (d.is_eligible) {
+                eligEl.className = 'text-xs font-bold px-2 py-0.5 rounded-lg bg-emerald-50 text-emerald-700 border border-emerald-200';
+                eligEl.textContent = 'Đủ điều kiện đẩy sàn';
+                ineligBox.classList.add('hidden');
+            } else {
+                eligEl.className = 'text-xs font-bold px-2 py-0.5 rounded-lg bg-rose-50 text-rose-700 border border-rose-200';
+                eligEl.textContent = 'Không đẩy sàn';
+                ineligBox.textContent = 'Lý do loại: ' + (d.ineligible_reason || 'Chưa hỗ trợ');
+                ineligBox.classList.remove('hidden');
+            }
+
+            const btnLive = document.getElementById('btn-modal-sync-live');
+            if (btnLive) btnLive.disabled = !d.is_eligible;
+
+            const itemsTbody = document.getElementById('modal-items-tbody');
+            const rItems = d.resolved_items || [];
+            itemsTbody.innerHTML = rItems.length
+                ? rItems.map((it) => `
+                    <tr>
+                        <td class="py-2 px-3 font-mono font-bold text-slate-900">${escapeHtml(it.sku)}</td>
+                        <td class="py-2 px-3 text-slate-700">${escapeHtml(it.product_name || '--')}</td>
+                        <td class="py-2 px-3 font-mono">${escapeHtml(it.conversion_rate)}</td>
+                        <td class="py-2 px-3 text-right font-mono">${fmtVnd(it.channel_normal_price_vnd)}</td>
+                        <td class="py-2 px-3 text-right font-mono font-bold text-emerald-700">${fmtVnd(it.channel_promo_price_vnd)}</td>
+                        <td class="py-2 px-3 text-right font-mono text-rose-700">${fmtVnd(it.discount_amount_vnd)}</td>
+                        <td class="py-2 px-3 text-rose-700">${escapeHtml(it.error || 'Hợp lệ')}</td>
+                    </tr>`).join('')
+                : '<tr><td colspan="7" class="py-4 text-center text-slate-400">Không có item SKU cụ thể</td></tr>';
+
+            const mapTbody = document.getElementById('modal-mappings-tbody');
+            mapTbody.innerHTML = _modalMappingsSnapshot.length
+                ? _modalMappingsSnapshot.map((m, idx) => {
+                    const confHtml = (m.conflict_details || []).map((c) =>
+                        `<div class="text-rose-700">Trùng ${escapeHtml(c.created_by || 'Sàn')}: ${escapeHtml(c.existing_campaign_name || c.existing_discount_name || '')} (${escapeHtml(c.existing_campaign_id || c.existing_discount_id || '')})</div>`
+                    ).join('');
+                    const errHtml = m.last_error ? `<div class="text-slate-600">${escapeHtml(m.last_error)}</div>` : '';
+                    const cbHtml = m.callback_status ? `<div class="text-[11px] font-mono text-slate-400">Callback Poppies: ${escapeHtml(m.callback_status)}</div>` : '';
+                    const payloadBtn = m.dry_run_payload
+                        ? `<button type="button" onclick="showMappingPayload(${idx})" class="px-2 py-1 rounded border border-slate-200 bg-white hover:bg-slate-50 font-semibold">Xem JSON</button>`
+                        : '<span class="text-slate-400">--</span>';
+                    return `
+                        <tr>
+                            <td class="py-2 px-3 font-mono font-bold">${escapeHtml(m.channel_code)} / CN ${escapeHtml(m.store_code)}<div class="text-[11px] text-slate-400 font-normal">${escapeHtml(m.partner_store_id)}</div></td>
+                            <td class="py-2 px-3"><span class="px-2 py-0.5 rounded-lg border font-mono font-semibold ${badgeForSyncStatus(m.sync_status)}">${escapeHtml(m.sync_status)}</span></td>
+                            <td class="py-2 px-3 font-mono">${escapeHtml(m.external_campaign_id || '--')}</td>
+                            <td class="py-2 px-3 font-mono">${escapeHtml(fmtDt(m.effective_start_at))}<br/>-> ${escapeHtml(fmtDt(m.effective_end_at))}</td>
+                            <td class="py-2 px-3">${confHtml}${errHtml}${cbHtml}</td>
+                            <td class="py-2 px-3 text-right">${payloadBtn}</td>
+                        </tr>`;
+                }).join('')
+                : '<tr><td colspan="6" class="py-4 text-center text-slate-400">Chưa chạy Dry-Run hoặc Sync Live cho CTKM này</td></tr>';
+
+            applyPromoActionPermissions();
+            document.getElementById('promo-detail-modal').classList.remove('hidden');
+        } catch (e) {
+            showToast('Lỗi mở chi tiết CTKM: ' + e.message, 'error');
+        }
+    }
+
+    function showMappingPayload(idx) {
+        const m = _modalMappingsSnapshot[idx];
+        if (!m || !m.dry_run_payload) return;
+        document.getElementById('modal-payload-pre').textContent = JSON.stringify(m.dry_run_payload, null, 2);
+        document.getElementById('modal-payload-wrap').classList.remove('hidden');
+    }
+
+    function closeDetailModal() {
+        document.getElementById('promo-detail-modal').classList.add('hidden');
+        _currentDetailPromoCode = null;
+    }
+
+    async function syncModalPromo(dryRun) {
+        if (!_currentDetailPromoCode) return;
+        await quickSyncPromo(_currentDetailPromoCode, dryRun);
+        await openDetailModal(_currentDetailPromoCode);
+    }
+
+    async function stopModalPromo(targetStatus) {
+        if (!_currentDetailPromoCode) return;
+        try {
+            const res = await authFetch(`/api/v1/promotions/${encodeURIComponent(_currentDetailPromoCode)}/stop`, {
+                method: 'POST',
+                body: JSON.stringify({ target_status: targetStatus, pause_manually: true }),
+            });
+            const json = await res.json();
+            if (!res.ok || !json.success) {
+                showToast(json.message || 'Không thể dừng chiến dịch UMP', 'error');
+                return;
+            }
+            showToast(json.message || 'Đã dừng chiến dịch UMP trên sàn', 'success');
+            await loadSummary();
+            await loadPromotions(_promoPage);
+            await openDetailModal(_currentDetailPromoCode);
+        } catch (e) {
+            showToast('Lỗi dừng chiến dịch: ' + e.message, 'error');
+        }
+    }
+
+    document.addEventListener('DOMContentLoaded', async () => {
+        applyPromoActionPermissions();
+        await Promise.all([loadSummary(), loadPromotions(1)]);
+    });
+
+    window.addEventListener('currentUserLoaded', () => {
+        applyPromoActionPermissions();
+        loadPromotions(_promoPage);
+    });
+</script>
+{% endblock %}

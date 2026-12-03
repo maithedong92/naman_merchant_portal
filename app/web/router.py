@@ -182,6 +182,21 @@ async def inventory_page(
     return _render_protected_page(request, "inventory.html", "inventory")
 
 
+@web_router.get("/promotions", response_class=HTMLResponse)
+@web_router.get("/admin/promotions", response_class=HTMLResponse)
+async def promotions_page(
+    request: Request,
+    db: Optional[AsyncSession] = Depends(get_optional_db),
+):
+    """Serve Poppies -> GrabMart & ShopeeMart Promotion Synchronization page."""
+    user = await _get_authenticated_web_user(request, db)
+    if not user:
+        return _login_redirect(request)
+    if not (_is_super_admin(user) or user.role == UserRole.STORE_MANAGER.value):
+        return RedirectResponse(url="/admin/orders", status_code=302, headers=NO_STORE_HEADERS)
+    return _render_protected_page(request, "promotions.html", "promotions")
+
+
 @web_router.get("/users", response_class=HTMLResponse)
 @web_router.get("/admin/users", response_class=HTMLResponse)
 async def users_management_page(

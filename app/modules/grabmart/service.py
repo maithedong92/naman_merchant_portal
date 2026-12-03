@@ -1,6 +1,7 @@
+import asyncio
 import logging
 import time
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 from urllib.parse import quote
 import httpx
 
@@ -43,6 +44,20 @@ class GrabMartClient:
         self._cached_token: Optional[str] = None
         self._token_expires_at: float = 0
         self._http_client: Optional[httpx.AsyncClient] = None
+        self._campaign_locks: Dict[Tuple[int, str], asyncio.Lock] = {}
+
+    def _get_campaign_lock(self, merchant_id: str) -> asyncio.Lock:
+        """Serialize campaign mutations per (running_loop, merchantID) as required by GrabMart."""
+        try:
+            loop_id = id(asyncio.get_running_loop())
+        except RuntimeError:
+            loop_id = 0
+        key = (loop_id, str(merchant_id or "_global").strip() or "_global")
+        lock = self._campaign_locks.get(key)
+        if lock is None:
+            lock = asyncio.Lock()
+            self._campaign_locks[key] = lock
+        return lock
 
     def _get_http_client(self) -> httpx.AsyncClient:
         if self._http_client is None or self._http_client.is_closed:
@@ -340,6 +355,60 @@ class GrabMartClient:
                 channel="GRABMART",
                 message=f"Lỗi kết nối GrabMart khi chỉnh sửa đơn ({status_code}): {raw_msg}",
             )
+
+    # ==========================================================================
+    # 3. Campaign / Promotion Management (POS -> GrabMart)
+    # ==========================================================================
+
+    async def list_campaigns(self, merchant_id: str) -> Dict[str, Any]:
+        """
+        Retrieve ongoing and upcoming campaigns for a GrabMart store.
+        Endpoint: GET /partner/v1/campaigns?merchantID={merchant_id}
+        """
+        mid = str(merchant_id or "").strip()
+        resp = await self.call_api("GET", "/partner/v1/campaigns", params={"merchantID": mid})
+        if isinstance(resp, dict) and resp.get("simulated") and "ongoing" not in resp:
+            return {"ongoing": [], "upcoming": [], "simulated": True}
+        return resp
+
+    async def create_campaign(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        """
+        Create a GrabMart promotion campaign (serialized per merchantID).
+        Endpoint: POST /partner/v1/campaigns
+        """
+        mid = str(payload.get("merchantID") or "").strip()
+        async with self._get_campaign_lock(mid):
+            resp = await self.call_api("POST", "/partner/v1/campaigns", body=payload)
+            if isinstance(resp, dict) and resp.get("simulated") and not resp.get("id"):
+                return {
+                    "id": f"sim-grab-{mid or 'merchant'}-{int(time.time() * 1000)}",
+                    "simulated": True,
+                }
+            return resp
+
+    async def update_campaign(self, campaign_id: str, payload: Dict[str, Any]) -> Dict[str, Any]:
+        """
+        Update an upcoming GrabMart campaign (allowed only when startTime > now + 1h).
+        Endpoint: PUT /partner/v1/campaigns/{campaign_id}
+        """
+        safe_id = quote(str(campaign_id or "").strip(), safe="-_")
+        mid = str(payload.get("merchantID") or "").strip()
+        async with self._get_campaign_lock(mid):
+            return await self.call_api("PUT", f"/partner/v1/campaigns/{safe_id}", body=payload)
+
+    async def delete_campaign(
+        self,
+        campaign_id: str,
+        merchant_id: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """
+        Delete/terminate a GrabMart campaign by ID (serialized per merchantID when given).
+        Endpoint: DELETE /partner/v1/campaigns/{campaign_id}
+        """
+        safe_id = quote(str(campaign_id or "").strip(), safe="-_")
+        lock_mid = str(merchant_id or "_global").strip() or "_global"
+        async with self._get_campaign_lock(lock_mid):
+            return await self.call_api("DELETE", f"/partner/v1/campaigns/{safe_id}")
 
 
 grabmart_client = GrabMartClient()

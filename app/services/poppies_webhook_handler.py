@@ -54,6 +54,13 @@ def _safe_flag_modified(instance: Any, attr_name: str) -> None:
 
 _SKU_REMOTE_CACHE: Dict[str, Tuple[float, Dict[str, Any]]] = {}
 _SKU_REMOTE_CACHE_TTL_SEC = 5.0
+_PROMO_WEBHOOK_TYPES = frozenset({
+    "PROMOTION_CREATED",
+    "PROMOTION_ACTIVATED",
+    "PROMOTION_UPDATED",
+    "PROMOTION_DEACTIVATED",
+    "PROMOTION_ENDED",
+})
 
 
 class PoppiesOutboxWebhookMixin:
@@ -473,6 +480,70 @@ class PoppiesOutboxWebhookMixin:
             "message": f"Đã cập nhật {updated_count} tên sản phẩm theo kênh ({reset_count} reset về erpName) từ Poppies.",
         }
 
+    async def _handle_promotion_webhook(
+        self,
+        db: AsyncSession,
+        *,
+        payload: Dict[str, Any],
+        event_id: str,
+        event_type: str,
+        headers: Dict[str, str],
+    ) -> Dict[str, Any]:
+        """Handle real-time Poppies Outbox `PROMOTION_*` lifecycle webhooks idempotently."""
+        ev_upper = event_type.strip().upper()
+        if ev_upper not in _PROMO_WEBHOOK_TYPES:
+            act_upper = str(payload.get("action") or "").strip().upper()
+            if act_upper in _PROMO_WEBHOOK_TYPES:
+                ev_upper = act_upper
+            else:
+                p_status = str(
+                    payload.get("promo_status") or payload.get("status") or ""
+                ).strip().lower()
+                if p_status in ("paused", "inactive", "deactivated"):
+                    ev_upper = "PROMOTION_DEACTIVATED"
+                elif p_status in ("ended", "expired", "cancelled", "revoked"):
+                    ev_upper = "PROMOTION_ENDED"
+                else:
+                    ev_upper = "PROMOTION_UPDATED"
+
+        if event_id:
+            db.add(
+                WebhookAuditLog(
+                    channel_code="POPPIES_ERP",
+                    event_type=ev_upper,
+                    idempotency_key=event_id,
+                    headers=headers,
+                    payload=payload,
+                    response_status=200,
+                )
+            )
+            try:
+                await db.commit()
+            except IntegrityError:
+                await db.rollback()
+                return {
+                    "success": True,
+                    "event_id": event_id,
+                    "event_type": ev_upper,
+                    "duplicate": True,
+                    "processed_count": 0,
+                    "message": f"Sự kiện {event_id} đã được xử lý đồng thời (Idempotent).",
+                }
+
+        from app.services.promotion_sync_service import promotion_sync_service
+
+        promo_res = await promotion_sync_service.handle_promotion_webhook(
+            db=db,
+            event_type=ev_upper,
+            payload=payload,
+        )
+        return {
+            "event_id": event_id or None,
+            "channel_code": "PROMOTIONS",
+            "processed_count": 1 if promo_res.get("success") else 0,
+            **promo_res,
+        }
+
     async def process_price_change_webhook(
         self,
         db: AsyncSession,
@@ -530,6 +601,19 @@ class PoppiesOutboxWebhookMixin:
                     "processed_count": 0,
                     "message": f"Sự kiện {event_id} đã được xử lý trước đó (Idempotent).",
                 }
+
+        is_promo_event = (
+            event_type.upper() in _PROMO_WEBHOOK_TYPES
+            or str(payload.get("event") or "").strip().lower() == "promotion_changed"
+        )
+        if is_promo_event:
+            return await self._handle_promotion_webhook(
+                db=db,
+                payload=payload,
+                event_id=event_id,
+                event_type=event_type,
+                headers=headers,
+            )
 
         poppies_channel_code = (
             "ALL" if channel_raw.upper() == "ALL" else normalize_channel_code(channel_raw)

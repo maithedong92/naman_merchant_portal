@@ -9,6 +9,11 @@ from app.models.user import User, UserRole, RefreshToken, AuditSecurityLog
 from app.models.operational_error import OperationalErrorLog, ErrorSeverity, ErrorStatus
 from app.models.haravan_order import HaravanOrder
 from app.models.daily_audit import DailyAuditReport
+from app.models.promotion import (
+    ChannelPromotionMapping,
+    PoppiesPromotion,
+    PromotionSyncSetting,
+)
 
 __all__ = [
     "TimestampMixin",
@@ -36,5 +41,8 @@ __all__ = [
     "ErrorStatus",
     "HaravanOrder",
     "DailyAuditReport",
+    "PromotionSyncSetting",
+    "PoppiesPromotion",
+    "ChannelPromotionMapping",
 ]
 

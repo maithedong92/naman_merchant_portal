@@ -89,6 +89,11 @@
                             <span>Kho & Tồn ERP</span>
                         </a>
 
+                        <a href="/admin/promotions" id="nav-promotions-link" class="hidden px-3.5 py-2 rounded-xl text-xs font-semibold transition-all flex items-center space-x-1.5 {% if active_page == 'promotions' %}bg-slate-900 text-white shadow-sm{% else %}text-slate-600 hover:text-slate-900 hover:bg-slate-100/80{% endif %}">
+                            <svg class="w-4 h-4 opacity-75" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M7 7h.01M7 3h5c.512 0 1.024.195 1.414.586l7 7a2 2 0 010 2.828l-7 7a2 2 0 01-2.828 0l-7-7A1.994 1.994 0 013 12V7a4 4 0 014-4z"/></svg>
+                            <span>Khuyến mãi</span>
+                        </a>
+
                         <a href="/admin/reports" class="px-3.5 py-2 rounded-xl text-xs font-semibold transition-all flex items-center space-x-1.5 {% if active_page == 'reports' %}bg-slate-900 text-white shadow-sm{% else %}text-slate-600 hover:text-slate-900 hover:bg-slate-100/80{% endif %}">
                             <svg class="w-4 h-4 opacity-75" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 19v-6a2 2 0 00-2-2H5a2 2 0 00-2 2v6a2 2 0 002 2h2a2 2 0 002-2zm0 0V9a2 2 0 012-2h2a2 2 0 012 2v10m-6 0a2 2 0 002 2h2a2 2 0 002-2m0 0V5a2 2 0 012-2h2a2 2 0 012 2v14a2 2 0 01-2 2h-2a2 2 0 01-2-2z"/></svg>
                             <span>Báo cáo</span>
@@ -164,6 +169,10 @@
                 <a href="/admin/inventory" class="flex items-center space-x-2.5 px-3 py-2.5 rounded-xl text-xs font-semibold transition-all {% if active_page == 'inventory' %}bg-slate-900 text-white shadow-sm{% else %}text-slate-600 hover:text-slate-900 hover:bg-slate-100{% endif %}">
                     <svg class="w-4 h-4 opacity-75" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M20 7l-8-4-8 4m16 0l-8 4m8-4v10l-8 4m0-10L4 7m8 4v10M4 7v10l8 4"/></svg>
                     <span>Kho & Tồn ERP</span>
+                </a>
+                <a href="/admin/promotions" id="mobile-nav-promotions-link" class="hidden flex items-center space-x-2.5 px-3 py-2.5 rounded-xl text-xs font-semibold transition-all {% if active_page == 'promotions' %}bg-slate-900 text-white shadow-sm{% else %}text-slate-600 hover:text-slate-900 hover:bg-slate-100{% endif %}">
+                    <svg class="w-4 h-4 opacity-75" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M7 7h.01M7 3h5c.512 0 1.024.195 1.414.586l7 7a2 2 0 010 2.828l-7 7a2 2 0 01-2.828 0l-7-7A1.994 1.994 0 013 12V7a4 4 0 014-4z"/></svg>
+                    <span>Khuyến mãi</span>
                 </a>
                 <a href="/admin/reports" class="flex items-center space-x-2.5 px-3 py-2.5 rounded-xl text-xs font-semibold transition-all {% if active_page == 'reports' %}bg-slate-900 text-white shadow-sm{% else %}text-slate-600 hover:text-slate-900 hover:bg-slate-100{% endif %}">
                     <svg class="w-4 h-4 opacity-75" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 19v-6a2 2 0 00-2-2H5a2 2 0 00-2 2v6a2 2 0 002 2h2a2 2 0 002-2zm0 0V9a2 2 0 012-2h2a2 2 0 012 2v10m-6 0a2 2 0 002 2h2a2 2 0 002-2m0 0V5a2 2 0 012-2h2a2 2 0 012 2v14a2 2 0 01-2 2h-2a2 2 0 01-2-2z"/></svg>
@@ -370,8 +379,10 @@
             const storeEl = document.getElementById('user-store-badge');
             const navUsersLink = document.getElementById('nav-users-link');
             const navSystemStatusLink = document.getElementById('nav-system-status-link');
+            const navPromotionsLink = document.getElementById('nav-promotions-link');
             const mobileNavUsersLink = document.getElementById('mobile-nav-users-link');
             const mobileNavSystemStatusLink = document.getElementById('mobile-nav-system-status-link');
+            const mobileNavPromotionsLink = document.getElementById('mobile-nav-promotions-link');
 
             if (nameEl && user.full_name) nameEl.textContent = user.full_name;
             if (roleEl && user.role) roleEl.textContent = user.role;
@@ -386,9 +397,18 @@
                 }
             }
             const isSuperAdmin = user.role === 'SUPER_ADMIN' || Boolean(user.is_superuser);
+            const isPromoViewer = isSuperAdmin || user.role === 'STORE_MANAGER';
             [navUsersLink, navSystemStatusLink, mobileNavUsersLink, mobileNavSystemStatusLink].forEach((el) => {
                 if (!el) return;
                 if (isSuperAdmin) {
+                    el.classList.remove('hidden');
+                } else {
+                    el.classList.add('hidden');
+                }
+            });
+            [navPromotionsLink, mobileNavPromotionsLink].forEach((el) => {
+                if (!el) return;
+                if (isPromoViewer) {
                     el.classList.remove('hidden');
                 } else {
                     el.classList.add('hidden');

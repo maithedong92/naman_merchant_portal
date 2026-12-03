@@ -846,3 +846,164 @@ class PoppiesClient:
         if last_err:
             raise last_err
         raise PoppiesUpstreamError("Không thể kết nối Poppies CTTK Records.")
+
+    @staticmethod
+    def _validate_promotion_code(promotion_code: str) -> str:
+        code = str(promotion_code or "").strip()
+        if not code or ".." in code or not re.fullmatch(r"[A-Za-z0-9._-]+", code):
+            raise ValueError("Invalid promotion_code")
+        return code
+
+    async def get_promotions(
+        self,
+        *,
+        channel_code: Optional[str] = None,
+        branch_code: Optional[str] = None,
+        status: str = "active",
+        updated_since: Optional[str] = None,
+        limit: int = 100,
+        offset: int = 0,
+    ) -> Dict[str, Any]:
+        """
+        Fetch promotions list from Poppies UMP endpoint:
+        GET /api/v1/ump/promotions
+        """
+        params: Dict[str, Any] = {
+            "status": str(status or "active").strip(),
+            "limit": max(1, min(500, int(limit))),
+            "offset": max(0, int(offset)),
+        }
+        if channel_code and str(channel_code).strip().upper() != "ALL":
+            params["channel_code"] = str(channel_code).strip().upper()
+        if branch_code and str(branch_code).strip().upper() != "ALL":
+            params["branch_code"] = str(branch_code).strip()
+        if updated_since:
+            params["updated_since"] = str(updated_since).strip()
+
+        last_status = 503
+        last_err: Optional[Exception] = None
+        client = self._get_client()
+        for url in self._get_ump_urls("promotions"):
+            try:
+                resp = await client.get(url, params=params, headers=self._get_headers())
+                if resp.status_code == 200:
+                    return resp.json()
+                elif resp.status_code == 404:
+                    continue
+                if resp.status_code >= 500:
+                    last_status = resp.status_code
+                resp.raise_for_status()
+            except httpx.TimeoutException as tex:
+                last_status = 504
+                last_err = tex
+            except Exception as ex:
+                last_err = ex
+
+        raise PoppiesUpstreamError(
+            f"Không thể kết nối Poppies UMP Promotions API ({last_err or 'HTTP error'}).",
+            status_code=last_status if last_status >= 500 else 503,
+        )
+
+    async def get_promotion_detail(
+        self,
+        promotion_code: str,
+        channel_code: Optional[str] = None,
+    ) -> Optional[Dict[str, Any]]:
+        """
+        Fetch single promotion detail from Poppies UMP endpoint:
+        GET /api/v1/ump/promotions/{promotion_code}
+        Returns None on HTTP 404.
+        """
+        code = self._validate_promotion_code(promotion_code)
+        encoded_code = quote(code, safe="")
+        params: Dict[str, Any] = {}
+        if channel_code and str(channel_code).strip().upper() != "ALL":
+            params["channel_code"] = str(channel_code).strip().upper()
+
+        last_status = 503
+        last_err: Optional[Exception] = None
+        saw_404 = False
+        client = self._get_client()
+        for url in self._get_ump_urls(f"promotions/{encoded_code}"):
+            try:
+                resp = await client.get(url, params=params or None, headers=self._get_headers())
+                if resp.status_code == 200:
+                    return resp.json()
+                elif resp.status_code == 404:
+                    saw_404 = True
+                    last_err = None
+                    continue
+                if resp.status_code >= 500:
+                    last_status = resp.status_code
+                resp.raise_for_status()
+            except httpx.TimeoutException as tex:
+                last_status = 504
+                last_err = tex
+            except Exception as ex:
+                last_err = ex
+
+        if saw_404 and last_err is None:
+            return None
+        raise PoppiesUpstreamError(
+            f"Không thể lấy chi tiết CTKM {code} từ Poppies ({last_err or 'HTTP error'}).",
+            status_code=last_status if last_status >= 500 else 503,
+        )
+
+    async def report_promotion_sync_status(
+        self,
+        promotion_code: str,
+        *,
+        channel_code: str,
+        branch_code: str,
+        sync_status: str,
+        channel_campaign_id: Optional[str] = None,
+        error_message: Optional[str] = None,
+        synced_at: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """
+        Report channel promotion sync result back to Poppies ERP:
+        POST /api/v1/ump/promotions/{promotion_code}/sync-status
+        Never raises fatal errors so upstream callback hiccups do not revert local sync state.
+        """
+        code = self._validate_promotion_code(promotion_code)
+        encoded_code = quote(code, safe="")
+        payload: Dict[str, Any] = {
+            "channel_code": str(channel_code or "").strip().upper(),
+            "branch_code": str(branch_code or "").strip(),
+            "sync_status": str(sync_status or "").strip().upper(),
+        }
+        if channel_campaign_id is not None:
+            payload["channel_campaign_id"] = str(channel_campaign_id)
+        if error_message is not None:
+            payload["error_message"] = str(error_message)[:1000]
+        if synced_at is not None:
+            payload["synced_at"] = str(synced_at)
+
+        headers = self._get_headers()
+        headers["Content-Type"] = "application/json"
+
+        last_err: Optional[Exception] = None
+        client = self._get_client()
+        for url in self._get_ump_urls(f"promotions/{encoded_code}/sync-status"):
+            try:
+                resp = await client.post(url, json=payload, headers=headers)
+                if resp.status_code in (200, 201):
+                    data = resp.json() if resp.content else {}
+                    if isinstance(data, dict):
+                        data.setdefault("success", True)
+                        return data
+                    return {"success": True, "response": data}
+                elif resp.status_code == 404:
+                    continue
+                resp.raise_for_status()
+            except Exception as ex:
+                last_err = ex
+
+        logger.warning(
+            f"Poppies promotion sync-status callback failed for {code} "
+            f"({payload['channel_code']}/{payload['branch_code']}): {last_err}"
+        )
+        return {"success": False, "error": str(last_err or "Callback failed")}
+
+
+poppies_client = PoppiesClient()

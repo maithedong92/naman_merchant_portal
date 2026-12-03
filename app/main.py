@@ -165,16 +165,19 @@ async def lifespan(app: FastAPI):
     from app.services.haravan_order_service import haravan_order_service
     from app.services.poppies_service import poppies_service
     from app.services.poppies_sync_worker import poppies_sync_worker
+    from app.services.promotion_sync_worker import promotion_sync_worker
     from app.services.shopeemart_sync_worker import shopeemart_sync_worker
     haravan_sync_worker.start_background_worker()
     poppies_sync_worker.start_background_worker()
     shopeemart_sync_worker.start_background_worker()
     grabmart_sync_worker.start_background_worker()
     daily_audit_worker.start_background_worker()
+    promotion_sync_worker.start_background_worker()
 
     yield
     
     logger.info("=== Đang tắt hệ thống Nam An Merchant Portal ===")
+    await _stop_worker(promotion_sync_worker)
     await _stop_worker(daily_audit_worker)
     await _stop_worker(grabmart_sync_worker)
     await _stop_worker(shopeemart_sync_worker)
@@ -191,7 +194,9 @@ async def lifespan(app: FastAPI):
     auth_service.close()
     haravan_order_service.close()
     arito_service.close()
+    from app.services.poppies_client import poppies_client as shared_poppies_client
     await poppies_service.client.close()
+    await shared_poppies_client.close()
     await file_service.close()
     await engine.dispose()
 

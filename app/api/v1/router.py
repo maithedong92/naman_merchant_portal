@@ -10,6 +10,7 @@ from app.api.v1.pricing import (
     router as pricing_router,
 )
 from app.api.v1.products import router as products_router
+from app.api.v1.promotions import router as promotions_router
 from app.api.v1.reports import router as reports_router
 from app.api.v1.stores import router as stores_router
 from app.api.v1.system import router as system_router
@@ -26,6 +27,7 @@ api_v1_router.include_router(users_router)
 api_v1_router.include_router(stores_router)
 api_v1_router.include_router(channels_router)
 api_v1_router.include_router(products_router)
+api_v1_router.include_router(promotions_router)
 api_v1_router.include_router(pricing_router)
 api_v1_router.include_router(poppies_webhook_alias_router)
 api_v1_router.include_router(inventory_router)
