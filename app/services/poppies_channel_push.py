@@ -275,6 +275,9 @@ async def load_channel_governance_for_products(
 
     has_partner_pricing = bool(ch_cfg.get("has_partner_pricing", default_hpp))
 
+    if product_ids is not None and len(product_ids) == 0:
+        return is_channel_active, has_partner_pricing, {}
+
     map_stmt = (
         select(ChannelProductMapping)
         .options(defer(ChannelProductMapping.channel_sync_payload))

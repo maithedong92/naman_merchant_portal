@@ -50,51 +50,57 @@ class PromotionSyncWorker:
             except Exception:
                 is_postgres = False
 
-            acquired = True
-            if is_postgres:
-                lock_res = await db.execute(
+            async def _run_cycle() -> Dict[str, Any]:
+                try:
+                    pull_res = await promotion_sync_service.pull_promotions_from_poppies(
+                        db=db,
+                        status="active",
+                    )
+                    sync_res = await promotion_sync_service.sync_all_eligible(
+                        db=db,
+                        dry_run=None,
+                    )
+                    summary = {
+                        "success": True,
+                        "pulled": pull_res,
+                        "synced": sync_res,
+                    }
+                    self.last_sync_time = datetime.now(timezone.utc)
+                    self.last_summary = summary
+                    self.last_error = None
+                    self.consecutive_failures = 0
+                    return summary
+                except Exception as ex:
+                    self.last_sync_time = datetime.now(timezone.utc)
+                    self.last_error = str(ex)
+                    self.consecutive_failures += 1
+                    logger.error(f"PromotionSyncWorker cycle failed: {ex}")
+                    return {"success": False, "error": str(ex)}
+                finally:
+                    with suppress(Exception):
+                        db.expunge_all()
+                    gc.collect()
+
+            if not is_postgres:
+                return await _run_cycle()
+
+            async with db.bind.connect() as raw_conn:
+                lock_conn = await raw_conn.execution_options(isolation_level="AUTOCOMMIT")
+                lock_res = await lock_conn.execute(
                     text("SELECT pg_try_advisory_lock(:key)"),
                     {"key": PROMOTION_SYNC_ADVISORY_LOCK_KEY},
                 )
                 acquired = bool(lock_res.scalar())
-            if not acquired:
-                return {"success": True, "skipped": True, "reason": "another_worker_running"}
-
-            try:
-                pull_res = await promotion_sync_service.pull_promotions_from_poppies(
-                    db=db,
-                    status="active",
-                )
-                sync_res = await promotion_sync_service.sync_all_eligible(
-                    db=db,
-                    dry_run=None,
-                )
-                summary = {
-                    "success": True,
-                    "pulled": pull_res,
-                    "synced": sync_res,
-                }
-                self.last_sync_time = datetime.now(timezone.utc)
-                self.last_summary = summary
-                self.last_error = None
-                self.consecutive_failures = 0
-                return summary
-            except Exception as ex:
-                self.last_sync_time = datetime.now(timezone.utc)
-                self.last_error = str(ex)
-                self.consecutive_failures += 1
-                logger.error(f"PromotionSyncWorker cycle failed: {ex}")
-                return {"success": False, "error": str(ex)}
-            finally:
-                if is_postgres:
+                if not acquired:
+                    return {"success": True, "skipped": True, "reason": "another_worker_running"}
+                try:
+                    return await _run_cycle()
+                finally:
                     with suppress(Exception):
-                        await db.execute(
+                        await lock_conn.execute(
                             text("SELECT pg_advisory_unlock(:key)"),
                             {"key": PROMOTION_SYNC_ADVISORY_LOCK_KEY},
                         )
-                with suppress(Exception):
-                    db.expunge_all()
-                gc.collect()
 
     async def _background_loop(self) -> None:
         assert self._stop_event is not None

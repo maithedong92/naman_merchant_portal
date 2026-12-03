@@ -23,6 +23,7 @@ from app.models.store import Store, StoreChannelMapping
 from app.models.user import User, UserRole
 from app.modules.grabmart.service import grabmart_client
 from app.modules.shopeemart.service import shopeemart_client
+from app.services.poppies_channel_push import load_channel_governance_for_products
 from app.services.poppies_client import PoppiesClient, poppies_client
 from app.services.promotion_sync_service import (
     clamp_grab_window,
@@ -1040,3 +1041,58 @@ async def test_upsert_channel_mapping_recovers_on_integrity_error(promo_db):
             assert recovered.partner_store_id == "NEW-PARTNER"
             assert recovered.sync_status == "DRY_RUN"
             await db.commit()
+
+
+@pytest.mark.asyncio
+async def test_missing_sku_promotion_skips_channel_governance_scan(promo_db):
+    """Promotion whose SKUs are absent from products must NEVER trigger load_channel_governance_for_products(..., product_ids=None)."""
+    promo_data = _sample_discount_percent_promo(code="KM_MISSING_SKU", sku="MISSING_SKU_999999", pct=15.0)
+    async with promo_db() as db:
+        p = PoppiesPromotion(
+            promotion_code="KM_MISSING_SKU",
+            name=promo_data["name"],
+            status="active",
+            discount_type="DISCOUNT_PERCENT",
+            discount_value=15.0,
+            is_consumer_promo=True,
+            channel_scope="ALL",
+            customer_scope="ALL",
+            channel_codes=["ALL"],
+            branch_codes=["10001", "10004"],
+            start_at=datetime.now(timezone.utc) - timedelta(days=1),
+            end_at=datetime.now(timezone.utc) + timedelta(days=15),
+            items_json=promo_data["items"],
+            conditions_json=promo_data["conditions"],
+            rewards_json=promo_data["rewards"],
+            payload_hash="hash-missing",
+            is_eligible=True,
+        )
+        db.add(p)
+        await db.commit()
+
+    mock_load_gov = AsyncMock(side_effect=AssertionError("Must not scan channel_product_mappings for unmapped SKU"))
+    with patch("app.services.promotion_sync_service.load_channel_governance_for_products", mock_load_gov):
+        async with promo_db() as db:
+            res = await promotion_sync_service.sync_promotion(db, "KM_MISSING_SKU", dry_run=True)
+            assert mock_load_gov.await_count == 0
+            assert res["eligible"] is True
+            assert len(res["results"]) == 4  # 2 Grab stores + 2 ShopeeMart stores
+            assert all(r["status"] == "SKIPPED_UNMAPPED" for r in res["results"])
+
+
+@pytest.mark.asyncio
+async def test_load_channel_governance_empty_product_ids_returns_empty_without_scan(promo_db):
+    """Explicit empty product_ids=[] must short-circuit to empty dict instead of scanning the full table."""
+    async with promo_db() as db:
+        is_active_empty, has_hpp_empty, map_empty = await load_channel_governance_for_products(
+            db=db, raw_channel_code="GRAB", product_ids=[]
+        )
+        assert is_active_empty is True
+        assert has_hpp_empty is True
+        assert map_empty == {}
+
+        # Contrast: product_ids=None preserves full-catalog loading for legitimate catalog-wide callers.
+        _, _, map_all = await load_channel_governance_for_products(
+            db=db, raw_channel_code="GRAB", product_ids=None
+        )
+        assert len(map_all) == 3

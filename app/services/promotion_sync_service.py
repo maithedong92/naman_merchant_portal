@@ -1002,6 +1002,9 @@ class PromotionSyncService:
         rollover_only: bool,
         now_utc: datetime,
         live_cache: Dict[Tuple[str, str], Any],
+        prod_by_sku: Optional[Dict[str, Product]] = None,
+        is_ch_active: Optional[bool] = None,
+        map_by_pid: Optional[Dict[str, Any]] = None,
     ) -> Dict[str, Any]:
         cfg = get_settings()
         mapping = await self._upsert_channel_mapping(
@@ -1019,16 +1022,23 @@ class PromotionSyncService:
         if rollover_only and not rollover_due:
             return {"channel": "GRAB", "store": store_code, "status": mapping.sync_status, "skipped": True}
 
-        # Filter SKUs that exist & are enabled on GRAB in UMP DB.
-        skus_wanted = [item["sku"] for item in resolved_items]
-        prod_rows = (
-            await db.execute(select(Product).where(Product.sku.in_(skus_wanted)))
-        ).scalars().all()
-        prod_by_sku = {str(p.sku): p for p in prod_rows}
-        prod_ids = [str(p.id) for p in prod_rows]
-        is_ch_active, _, map_by_pid = await load_channel_governance_for_products(
-            db=db, raw_channel_code="GRAB", product_ids=prod_ids or None
-        )
+        # Filter SKUs that exist & are enabled on GRAB in UMP DB without scanning 170k+ rows when unmapped.
+        if prod_by_sku is None:
+            skus_wanted = [item["sku"] for item in resolved_items]
+            prod_rows = (
+                (await db.execute(select(Product).where(Product.sku.in_(skus_wanted)))).scalars().all()
+                if skus_wanted
+                else []
+            )
+            prod_by_sku = {str(p.sku): p for p in prod_rows}
+        if is_ch_active is None or map_by_pid is None:
+            prod_ids = [str(p.id) for p in prod_by_sku.values()]
+            if prod_ids:
+                is_ch_active, _, map_by_pid = await load_channel_governance_for_products(
+                    db=db, raw_channel_code="GRAB", product_ids=prod_ids
+                )
+            else:
+                is_ch_active, map_by_pid = False, {}
 
         enabled_items: List[Dict[str, Any]] = []
         skipped_unmapped: List[str] = []
@@ -1290,6 +1300,9 @@ class PromotionSyncService:
         rollover_only: bool,
         now_utc: datetime,
         live_cache: Dict[Tuple[str, str], Any],
+        prod_by_sku: Optional[Dict[str, Product]] = None,
+        is_ch_active: Optional[bool] = None,
+        map_by_pid: Optional[Dict[str, Any]] = None,
     ) -> Dict[str, Any]:
         cfg = get_settings()
         mapping = await self._upsert_channel_mapping(
@@ -1306,15 +1319,22 @@ class PromotionSyncService:
         if rollover_only and not rollover_due:
             return {"channel": "SHOPEEMART", "store": store_code, "status": mapping.sync_status, "skipped": True}
 
-        skus_wanted = [item["sku"] for item in resolved_items]
-        prod_rows = (
-            await db.execute(select(Product).where(Product.sku.in_(skus_wanted)))
-        ).scalars().all()
-        prod_by_sku = {str(p.sku): p for p in prod_rows}
-        prod_ids = [str(p.id) for p in prod_rows]
-        is_ch_active, _, map_by_pid = await load_channel_governance_for_products(
-            db=db, raw_channel_code="SHOPEEMART", product_ids=prod_ids or None
-        )
+        if prod_by_sku is None:
+            skus_wanted = [item["sku"] for item in resolved_items]
+            prod_rows = (
+                (await db.execute(select(Product).where(Product.sku.in_(skus_wanted)))).scalars().all()
+                if skus_wanted
+                else []
+            )
+            prod_by_sku = {str(p.sku): p for p in prod_rows}
+        if is_ch_active is None or map_by_pid is None:
+            prod_ids = [str(p.id) for p in prod_by_sku.values()]
+            if prod_ids:
+                is_ch_active, _, map_by_pid = await load_channel_governance_for_products(
+                    db=db, raw_channel_code="SHOPEEMART", product_ids=prod_ids
+                )
+            else:
+                is_ch_active, map_by_pid = False, {}
 
         mapped_candidates: List[Dict[str, Any]] = []
         skipped_unmapped: List[str] = []
@@ -1669,6 +1689,15 @@ class PromotionSyncService:
             req_channels = {str(c).strip().upper() for c in channel_codes if str(c).strip()}
             applicable_channels &= req_channels
 
+        skus_wanted = [item["sku"] for item in resolved_items]
+        prod_rows = (
+            (await db.execute(select(Product).where(Product.sku.in_(skus_wanted)))).scalars().all()
+            if skus_wanted
+            else []
+        )
+        prod_by_sku: Dict[str, Product] = {str(p.sku): p for p in prod_rows}
+        prod_ids = [str(p.id) for p in prod_rows]
+
         results: List[Dict[str, Any]] = []
         if "GRAB" in applicable_channels and settings_row.grab_enabled:
             grab_targets = await self._load_store_targets(
@@ -1677,21 +1706,31 @@ class PromotionSyncService:
                 branch_codes=list(promo.branch_codes or []),
                 store_filter=store_codes,
             )
-            for scode, merchant_id in grab_targets:
-                res = await self._sync_grab_store(
-                    db,
-                    promo=promo,
-                    settings_row=settings_row,
-                    resolved_items=resolved_items,
-                    store_code=scode,
-                    merchant_id=merchant_id,
-                    dry_run=effective_dry_run,
-                    force=force,
-                    rollover_only=rollover_only,
-                    now_utc=now_utc,
-                    live_cache=live_cache,
-                )
-                results.append(res)
+            if grab_targets:
+                if prod_ids:
+                    grab_ch_active, _, grab_map_by_pid = await load_channel_governance_for_products(
+                        db=db, raw_channel_code="GRAB", product_ids=prod_ids
+                    )
+                else:
+                    grab_ch_active, grab_map_by_pid = False, {}
+                for scode, merchant_id in grab_targets:
+                    res = await self._sync_grab_store(
+                        db,
+                        promo=promo,
+                        settings_row=settings_row,
+                        resolved_items=resolved_items,
+                        store_code=scode,
+                        merchant_id=merchant_id,
+                        dry_run=effective_dry_run,
+                        force=force,
+                        rollover_only=rollover_only,
+                        now_utc=now_utc,
+                        live_cache=live_cache,
+                        prod_by_sku=prod_by_sku,
+                        is_ch_active=grab_ch_active,
+                        map_by_pid=grab_map_by_pid,
+                    )
+                    results.append(res)
 
         if "SHOPEEMART" in applicable_channels and settings_row.shopeemart_enabled:
             shopee_targets = await self._load_store_targets(
@@ -1700,21 +1739,31 @@ class PromotionSyncService:
                 branch_codes=list(promo.branch_codes or []),
                 store_filter=store_codes,
             )
-            for scode, shop_id in shopee_targets:
-                res = await self._sync_shopeemart_store(
-                    db,
-                    promo=promo,
-                    settings_row=settings_row,
-                    resolved_items=resolved_items,
-                    store_code=scode,
-                    shop_id=shop_id,
-                    dry_run=effective_dry_run,
-                    force=force,
-                    rollover_only=rollover_only,
-                    now_utc=now_utc,
-                    live_cache=live_cache,
-                )
-                results.append(res)
+            if shopee_targets:
+                if prod_ids:
+                    shopee_ch_active, _, shopee_map_by_pid = await load_channel_governance_for_products(
+                        db=db, raw_channel_code="SHOPEEMART", product_ids=prod_ids
+                    )
+                else:
+                    shopee_ch_active, shopee_map_by_pid = False, {}
+                for scode, shop_id in shopee_targets:
+                    res = await self._sync_shopeemart_store(
+                        db,
+                        promo=promo,
+                        settings_row=settings_row,
+                        resolved_items=resolved_items,
+                        store_code=scode,
+                        shop_id=shop_id,
+                        dry_run=effective_dry_run,
+                        force=force,
+                        rollover_only=rollover_only,
+                        now_utc=now_utc,
+                        live_cache=live_cache,
+                        prod_by_sku=prod_by_sku,
+                        is_ch_active=shopee_ch_active,
+                        map_by_pid=shopee_map_by_pid,
+                    )
+                    results.append(res)
 
         if not effective_dry_run and promo.sync_paused_manually and force:
             promo.sync_paused_manually = False
@@ -1932,9 +1981,9 @@ class PromotionSyncService:
             stop_res = await self.stop_promotion_on_channels(db, pcode, target_status=t_status)
             stopped_stale += int(stop_res.get("stopped_count") or 0)
 
-        promos = (
+        promo_codes = (
             await db.execute(
-                select(PoppiesPromotion)
+                select(PoppiesPromotion.promotion_code)
                 .where(
                     PoppiesPromotion.is_eligible == True,
                     PoppiesPromotion.status == "active",
@@ -1943,14 +1992,15 @@ class PromotionSyncService:
                 .order_by(PoppiesPromotion.promotion_code)
             )
         ).scalars().all()
+        promo_codes = [str(c) for c in promo_codes]
 
         ch_filter = [str(channel_code).strip().upper()] if channel_code else None
         processed = 0
         counts_by_status: Dict[str, int] = {}
-        for promo in promos:
+        for promo_code in promo_codes:
             res = await self.sync_promotion(
                 db,
-                promo.promotion_code,
+                promo_code,
                 dry_run=effective_dry_run,
                 channel_codes=ch_filter,
                 rollover_only=rollover_only,
@@ -1962,11 +2012,12 @@ class PromotionSyncService:
                     continue
                 st = str(item_res.get("status") or "UNKNOWN")
                 counts_by_status[st] = counts_by_status.get(st, 0) + 1
+            db.expunge_all()
 
         return {
             "success": True,
             "dry_run": effective_dry_run,
-            "eligible_promotions": len(promos),
+            "eligible_promotions": len(promo_codes),
             "processed_promotions": processed,
             "stopped_stale_campaigns": stopped_stale,
             "mapping_results": counts_by_status,
