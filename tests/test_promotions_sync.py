@@ -962,3 +962,81 @@ async def test_promotions_api_rbac_and_web_routes(promo_db):
                 assert (await ac.post("/api/v1/promotions/NOT_EXISTS/stop", json={"target_status": "PAUSED"})).status_code == 404
     finally:
         app.dependency_overrides.clear()
+
+
+@pytest.mark.asyncio
+async def test_pull_handles_post_filtered_short_pages(promo_db):
+    """Poppies slices LIMIT/OFFSET before Python filtering so len(batch) < limit must still advance offset += limit."""
+    calls = []
+
+    async def fake_post_filtered_get_promos(**kwargs):
+        off = int(kwargs.get("offset", 0))
+        calls.append(off)
+        if off == 0:
+            items = [_sample_discount_percent_promo(code=f"KM_P0_{i}") for i in range(89)]
+        elif off == 100:
+            items = [_sample_discount_percent_promo(code=f"KM_P1_{i}") for i in range(82)]
+        elif off == 200:
+            items = [_sample_discount_percent_promo(code=f"KM_P2_{i}") for i in range(36)]
+        else:
+            items = []
+        return {"total": 250, "watermark": "wm-pf", "promotions": items}
+
+    with patch.object(poppies_client, "get_promotions", side_effect=fake_post_filtered_get_promos):
+        async with promo_db() as db:
+            res = await promotion_sync_service.pull_promotions_from_poppies(db, status="active")
+            assert calls == [0, 100, 200]
+            assert res["fetched_raw"] == 207
+            assert res["unique_count"] == 207
+
+
+@pytest.mark.asyncio
+async def test_upsert_channel_mapping_recovers_on_integrity_error(promo_db):
+    """Concurrent unique constraint collision in _upsert_channel_mapping recovers cleanly via savepoint rollback."""
+    async with promo_db() as db:
+        promo = PoppiesPromotion(
+            promotion_code="KM_RACE_1",
+            name="CTKM Race",
+            status="active",
+            discount_type="DISCOUNT_PERCENT",
+            is_eligible=True,
+        )
+        db.add(promo)
+        await db.flush()
+        existing = ChannelPromotionMapping(
+            promotion_id=promo.id,
+            promotion_code="KM_RACE_1",
+            channel_code="GRAB",
+            store_code="10001",
+            partner_store_id="OLD-PARTNER",
+            sync_status="DRY_RUN",
+        )
+        db.add(existing)
+        await db.commit()
+
+        # Simulate stale first read returning None right before a concurrent worker commits the row.
+        real_execute = db.execute
+        select_calls = {"n": 0}
+
+        async def racing_execute(stmt, *args, **kwargs):
+            res = await real_execute(stmt, *args, **kwargs)
+            if "channel_promotion_mappings" in str(stmt):
+                select_calls["n"] += 1
+                if select_calls["n"] == 1:
+                    fake_empty = MagicMock()
+                    fake_empty.scalar_one_or_none.return_value = None
+                    return fake_empty
+            return res
+
+        with patch.object(db, "execute", side_effect=racing_execute):
+            recovered = await promotion_sync_service._upsert_channel_mapping(
+                db,
+                promo=promo,
+                channel_code="GRAB",
+                store_code="10001",
+                partner_store_id="NEW-PARTNER",
+            )
+            assert str(recovered.id) == str(existing.id)
+            assert recovered.partner_store_id == "NEW-PARTNER"
+            assert recovered.sync_status == "DRY_RUN"
+            await db.commit()

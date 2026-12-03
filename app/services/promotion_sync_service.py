@@ -14,7 +14,9 @@ import hashlib
 import json
 import logging
 from typing import Any, Dict, List, Optional, Set, Tuple
-from sqlalchemy import func, select
+import zlib
+from sqlalchemy import func, select, text
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import get_settings
@@ -436,6 +438,21 @@ def _build_grab_working_hour(working_hours: Any) -> Optional[Dict[str, Any]]:
 class PromotionSyncService:
     """Coordinator for Poppies promotion ingestion, dry-run simulation, and channel execution."""
 
+    @staticmethod
+    async def _acquire_promo_xact_lock(db: AsyncSession, promotion_code: str) -> None:
+        """Serialize same-promotion DB & channel mutations across Uvicorn workers on PostgreSQL."""
+        try:
+            is_pg = bool(db.bind and db.bind.dialect.name == "postgresql")
+        except Exception:
+            is_pg = False
+        if not is_pg:
+            return
+        code_key = zlib.crc32(str(promotion_code or "").encode("utf-8")) & 0x7FFFFFFF
+        await db.execute(
+            text("SELECT pg_advisory_xact_lock(:k1, :k2)"),
+            {"k1": PROMOTION_SYNC_ADVISORY_LOCK_KEY, "k2": code_key},
+        )
+
     async def get_or_create_settings(self, db: AsyncSession) -> PromotionSyncSetting:
         """Return singleton runtime promotion sync settings, seeding defaults from app config."""
         row = (
@@ -455,9 +472,17 @@ class PromotionSyncService:
             callback_enabled=bool(getattr(cfg, "PROMOTION_CALLBACK_ENABLED", True)),
         )
         db.add(row)
-        await db.commit()
-        await db.refresh(row)
-        return row
+        try:
+            await db.commit()
+            await db.refresh(row)
+            return row
+        except IntegrityError:
+            await db.rollback()
+            return (
+                await db.execute(
+                    select(PromotionSyncSetting).where(PromotionSyncSetting.id == "default")
+                )
+            ).scalar_one()
 
     async def update_settings(
         self,
@@ -573,7 +598,7 @@ class PromotionSyncService:
         limit = 100
         watermark: Optional[str] = None
 
-        for _ in range(50):
+        for _ in range(200):
             resp = await poppies_client.get_promotions(
                 channel_code=channel_code,
                 status=status,
@@ -582,8 +607,8 @@ class PromotionSyncService:
                 offset=offset,
             )
             batch = resp.get("promotions") or resp.get("items") or []
-            if not isinstance(batch, list) or not batch:
-                break
+            if not isinstance(batch, list):
+                batch = []
             watermark = resp.get("watermark") or resp.get("server_time") or watermark
             total = int(resp.get("total") or 0)
             raw_total += len(batch)
@@ -593,8 +618,11 @@ class PromotionSyncService:
                 code = str(row.get("code") or row.get("promotion_code") or "").strip()
                 if code:
                     deduped_by_code[code] = row
-            offset += len(batch)
-            if len(batch) < limit or (total > 0 and offset >= total):
+            offset += limit
+            if total > 0:
+                if offset >= total:
+                    break
+            elif not batch or len(batch) < limit:
                 break
 
         existing_rows = (
@@ -616,9 +644,22 @@ class PromotionSyncService:
                     discount_type=str(raw.get("discount_type") or "UNKNOWN").upper(),
                 )
                 self._upsert_promotion_fields(promo, raw, now_utc)
-                db.add(promo)
-                existing_by_code[code] = promo
-                created_count += 1
+                try:
+                    async with db.begin_nested():
+                        db.add(promo)
+                        await db.flush()
+                    existing_by_code[code] = promo
+                    created_count += 1
+                except IntegrityError:
+                    existing = (
+                        await db.execute(
+                            select(PoppiesPromotion).where(PoppiesPromotion.promotion_code == code)
+                        )
+                    ).scalar_one()
+                    self._upsert_promotion_fields(existing, raw, now_utc)
+                    promo = existing
+                    existing_by_code[code] = promo
+                    updated_count += 1
             else:
                 self._upsert_promotion_fields(promo, raw, now_utc)
                 updated_count += 1
@@ -927,7 +968,7 @@ class PromotionSyncService:
         )
         mapping = (await db.execute(stmt)).scalar_one_or_none()
         if mapping is None:
-            mapping = ChannelPromotionMapping(
+            new_mapping = ChannelPromotionMapping(
                 promotion_id=promo.id,
                 promotion_code=promo.promotion_code,
                 channel_code=channel_code,
@@ -935,9 +976,16 @@ class PromotionSyncService:
                 partner_store_id=partner_store_id,
                 sync_status="PENDING",
             )
-            db.add(mapping)
-        else:
-            mapping.partner_store_id = partner_store_id
+            try:
+                async with db.begin_nested():
+                    db.add(new_mapping)
+                    await db.flush()
+                return new_mapping
+            except IntegrityError:
+                mapping = (await db.execute(stmt)).scalar_one()
+                mapping.partner_store_id = partner_store_id
+                return mapping
+        mapping.partner_store_id = partner_store_id
         return mapping
 
     async def _sync_grab_store(
@@ -1584,8 +1632,13 @@ class PromotionSyncService:
     ) -> Dict[str, Any]:
         """Synchronize 1 promotion (or generate Dry-Run preview) across GrabMart and ShopeeMart."""
         code = str(promotion_code or "").strip()
+        await self._acquire_promo_xact_lock(db, code)
         promo = (
-            await db.execute(select(PoppiesPromotion).where(PoppiesPromotion.promotion_code == code))
+            await db.execute(
+                select(PoppiesPromotion)
+                .where(PoppiesPromotion.promotion_code == code)
+                .execution_options(populate_existing=True)
+            )
         ).scalar_one_or_none()
         if promo is None:
             return {"success": False, "promotion_code": code, "error": "Không tìm thấy CTKM trong hệ thống"}
@@ -1687,8 +1740,13 @@ class PromotionSyncService:
     ) -> Dict[str, Any]:
         """Stop/delete UMP-owned external campaigns for 1 promotion while preserving non-UMP campaigns."""
         code = str(promotion_code or "").strip()
+        await self._acquire_promo_xact_lock(db, code)
         promo = (
-            await db.execute(select(PoppiesPromotion).where(PoppiesPromotion.promotion_code == code))
+            await db.execute(
+                select(PoppiesPromotion)
+                .where(PoppiesPromotion.promotion_code == code)
+                .execution_options(populate_existing=True)
+            )
         ).scalar_one_or_none()
         if promo is None:
             return {"success": False, "promotion_code": code, "stopped_count": 0, "error": "Không tìm thấy CTKM"}
