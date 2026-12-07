@@ -62,6 +62,53 @@
         </div>
     </div>
 
+    <!-- Haravan Website Direct Inventory Sync Banner -->
+    <div id="haravan-inventory-banner" class="bg-white rounded-2xl px-4 py-3.5 border border-slate-200/80 shadow-xs space-y-2.5 text-xs text-slate-600">
+        <div class="flex flex-wrap items-center justify-between gap-3">
+            <div class="flex flex-wrap items-center gap-2.5">
+                <span id="haravan-arito-dot" class="inline-block w-2.5 h-2.5 rounded-full bg-slate-400 shrink-0"></span>
+                <span class="font-bold text-slate-800">Đồng Bộ Tồn Kho Haravan (Website — Arito Trực Tiếp)</span>
+                <span id="haravan-inv-mode-badge" class="inline-flex items-center px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-amber-50 text-amber-800 border border-amber-200">CHẾ ĐỘ THỬ NGHIỆM (DRY-RUN)</span>
+            </div>
+            <div class="flex flex-wrap items-center gap-2">
+                <div id="hv-auto-sync-wrap" class="hidden flex items-center space-x-2 px-2.5 py-1 rounded-xl bg-slate-50 border border-slate-200">
+                    <span class="text-[11px] font-bold text-slate-700">Tự Động Đồng Bộ LIVE</span>
+                    <label class="relative inline-flex items-center cursor-pointer">
+                        <input type="checkbox" id="toggle-hv-auto-sync" disabled class="sr-only peer">
+                        <div class="w-8 h-4 bg-slate-200 rounded-full peer peer-checked:after:translate-x-full after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:rounded-full after:h-3 after:w-3 after:transition-all peer-checked:bg-emerald-600"></div>
+                    </label>
+                </div>
+                <button type="button" id="btn-hv-catalog-sync" class="px-3 py-1.5 rounded-xl bg-white border border-slate-200 hover:bg-slate-50 text-slate-700 font-bold flex items-center space-x-1.5 transition-all shadow-2xs disabled:opacity-50">
+                    <svg id="hv-catalog-spinner" class="w-3.5 h-3.5 text-slate-500 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15"/></svg>
+                    <span>Đồng Bộ Catalog</span>
+                </button>
+                <button type="button" id="btn-hv-preview" class="px-3 py-1.5 rounded-xl bg-sky-50 border border-sky-200 hover:bg-sky-100 text-sky-800 font-bold flex items-center space-x-1.5 transition-all shadow-2xs">
+                    <svg class="w-3.5 h-3.5 text-sky-700 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15 12a3 3 0 11-6 0 3 3 0 016 0z"/><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M2.458 12C3.732 7.943 7.523 5 12 5c4.478 0 8.268 2.943 9.542 7-1.274 4.057-5.064 7-9.542 7-4.477 0-8.268-2.943-9.542-7z"/></svg>
+                    <span>Xem Trước (Dry-Run)</span>
+                </button>
+                <button type="button" id="btn-hv-canary" class="px-3 py-1.5 rounded-xl bg-amber-50 border border-amber-200 hover:bg-amber-100 text-amber-800 font-bold flex items-center space-x-1.5 transition-all shadow-2xs disabled:opacity-50">
+                    <svg class="w-3.5 h-3.5 text-amber-700 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M13 10V3L4 14h7v7l9-11h-7z"/></svg>
+                    <span>Đẩy Thử Canary (1–5 SKU)</span>
+                </button>
+            </div>
+        </div>
+        <div class="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-100">
+            <div id="haravan-arito-text" class="text-slate-500 font-medium">Đang kiểm tra kết nối Arito SQL...</div>
+            <div class="flex flex-wrap items-center gap-3 text-xs">
+                <span>Kho Haravan: <strong id="haravan-inv-location" class="font-mono font-bold text-slate-900">--</strong></span>
+                <span class="text-slate-200">|</span>
+                <span>Biến thể đủ ĐK: <strong id="haravan-inv-eligible" class="font-mono font-bold text-emerald-700">-- / --</strong></span>
+                <span class="text-slate-200">|</span>
+                <span>SKU song ngữ VI+EN: <strong id="haravan-inv-bilingual" class="font-mono font-bold text-slate-900">--</strong></span>
+                <span class="text-slate-200">|</span>
+                <span>Đồng bộ gần nhất: <strong id="haravan-inv-last-sync" class="font-mono font-bold text-slate-900">--</strong></span>
+                <span class="text-slate-200">|</span>
+                <button type="button" id="btn-hv-refresh-status" class="text-emerald-600 hover:text-emerald-700 font-bold hover:underline">Làm mới</button>
+            </div>
+        </div>
+        <div id="haravan-inv-last-error" class="hidden px-3 py-2 rounded-xl bg-rose-50 border border-rose-200 text-rose-700 font-medium"></div>
+    </div>
+
     <!-- Store Branch Selector Tabs -->
     <div class="bg-slate-100/80 p-1.5 rounded-2xl border border-slate-200/60 flex flex-wrap items-center gap-1.5 text-xs">
         <span class="text-xs font-bold text-slate-500 px-3 hidden sm:inline uppercase tracking-wider">Chi Nhánh:</span>
@@ -294,6 +341,122 @@
         <div id="match-result-body" class="space-y-3 text-xs"></div>
         <div class="flex justify-end pt-3 border-t border-slate-100">
             <button onclick="document.getElementById('modal-poppies-match-result').classList.add('hidden')" class="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs transition-all">Hoàn Tất</button>
+        </div>
+    </div>
+</div>
+
+<!-- Haravan Inventory Preview (Dry-Run) Modal -->
+<div id="modal-haravan-preview" class="hidden fixed inset-0 z-[10000] overflow-y-auto bg-slate-950/40 backdrop-blur-xs flex items-center justify-center p-4">
+    <div class="bg-white rounded-3xl max-w-5xl w-full max-h-[90vh] flex flex-col border border-slate-200 shadow-2xl text-slate-900 overflow-hidden">
+        <div class="flex items-center justify-between px-6 py-4 border-b border-slate-100">
+            <div>
+                <h3 class="text-base font-bold text-slate-900">Xem Trước Đối Chiếu Tồn Kho Haravan (Dry-Run)</h3>
+                <p id="hv-preview-subtitle" class="text-xs text-slate-500 font-medium mt-0.5">Đối chiếu tồn kho Arito/UMP với Haravan Website mà chưa đẩy ghi đè</p>
+            </div>
+            <button type="button" id="btn-hv-preview-close" class="w-8 h-8 rounded-xl flex items-center justify-center text-slate-400 hover:text-slate-700 hover:bg-slate-100 transition-colors" aria-label="Đóng">✕</button>
+        </div>
+
+        <div class="px-6 py-3 bg-slate-50 border-b border-slate-100 space-y-2.5 text-xs">
+            <div class="flex flex-wrap items-center gap-2.5">
+                <input type="text" id="hv-preview-sku-input" placeholder="Lọc theo mã SKU gửi API (VD: 001020, 001021 — để trống = lấy mẫu)" class="flex-1 min-w-[220px] px-3 py-2 rounded-xl bg-white text-xs font-medium text-slate-900 placeholder-slate-400 border border-slate-200 focus:outline-none focus:ring-2 focus:ring-emerald-500/20 focus:border-emerald-600 transition-all">
+                <input type="text" id="hv-preview-search-input" placeholder="Tìm nhanh trong bảng (SKU / Tên SP)..." class="flex-1 min-w-[220px] px-3 py-2 rounded-xl bg-white text-xs font-medium text-slate-900 placeholder-slate-400 border border-slate-200 focus:outline-none focus:ring-2 focus:ring-emerald-500/20 focus:border-emerald-600 transition-all">
+                <select id="hv-preview-limit" class="px-3 py-2 rounded-xl bg-white text-xs font-semibold text-slate-800 border border-slate-200 focus:outline-none focus:border-emerald-600">
+                    <option value="20">20 SKU</option>
+                    <option value="50" selected>50 SKU</option>
+                    <option value="100">100 SKU</option>
+                    <option value="200">200 SKU</option>
+                </select>
+                <button type="button" id="btn-hv-preview-refresh" class="px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold flex items-center space-x-1.5 transition-all shadow-xs disabled:opacity-50">
+                    <span>Làm Mới</span>
+                </button>
+            </div>
+            <div class="flex flex-wrap items-center justify-between gap-3">
+                <div class="flex flex-wrap items-center gap-4">
+                    <label class="inline-flex items-center space-x-2 cursor-pointer font-semibold text-slate-700">
+                        <input type="checkbox" id="hv-preview-only-changed" class="rounded text-emerald-600 focus:ring-emerald-500">
+                        <span>Chỉ hiện SKU có thay đổi (Delta &ne; 0)</span>
+                    </label>
+                    <label class="inline-flex items-center space-x-2 cursor-pointer font-semibold text-slate-700">
+                        <input type="checkbox" id="hv-preview-fetch-live" checked class="rounded text-emerald-600 focus:ring-emerald-500">
+                        <span>Đọc tồn live từ Haravan</span>
+                    </label>
+                </div>
+                <div id="hv-preview-summary" class="font-mono font-bold text-slate-700">Chưa có dữ liệu</div>
+            </div>
+        </div>
+
+        <div class="p-5 overflow-y-auto overflow-x-auto flex-1">
+            <table class="w-full text-left text-xs">
+                <thead>
+                    <tr class="text-[11px] font-bold text-slate-500 uppercase tracking-wider border-b border-slate-200">
+                        <th class="py-2 pr-3">SKU / Sản Phẩm</th>
+                        <th class="py-2 px-3">Tồn Kho Nguồn (Chi Nhánh)</th>
+                        <th class="py-2 px-3 text-center">Quy Đổi / ĐK</th>
+                        <th class="py-2 px-3 text-right">Haravan Hiện Tại</th>
+                        <th class="py-2 px-3 text-right">Mục Tiêu Đẩy</th>
+                        <th class="py-2 pl-3 text-right">Delta</th>
+                    </tr>
+                </thead>
+                <tbody id="hv-preview-tbody" class="divide-y divide-slate-100">
+                    <tr><td colspan="6" class="py-8 text-center text-slate-400">Nhấn "Làm Mới" để tải dữ liệu đối chiếu.</td></tr>
+                </tbody>
+            </table>
+        </div>
+
+        <div class="px-6 py-3 bg-slate-50 border-t border-slate-100 flex items-center justify-between text-xs text-slate-500">
+            <span>Chế độ Dry-Run chỉ tính toán &amp; đối chiếu, không thay đổi tồn kho trên Website Haravan.</span>
+            <button type="button" id="btn-hv-preview-footer-close" class="px-4 py-1.5 rounded-xl bg-white border border-slate-200 text-slate-700 font-bold hover:bg-slate-100 transition-colors">Đóng</button>
+        </div>
+    </div>
+</div>
+
+<!-- Haravan Canary Live Sync (1-5 SKUs) Modal -->
+<div id="modal-haravan-canary" class="hidden fixed inset-0 z-[10000] overflow-y-auto bg-slate-950/40 backdrop-blur-xs flex items-center justify-center p-4">
+    <div class="bg-white rounded-3xl max-w-xl w-full max-h-[90vh] flex flex-col border border-slate-200 shadow-2xl text-slate-900 overflow-hidden">
+        <div class="flex items-center justify-between px-6 py-4 border-b border-slate-100">
+            <div>
+                <h3 class="text-base font-bold text-slate-900">Đẩy Thử Canary Lên Haravan (1–5 SKU)</h3>
+                <p class="text-xs text-slate-500 font-medium mt-0.5">Đẩy tồn kho thực tế (<span class="font-mono font-bold">dry_run = false</span>) cho tối đa 5 SKU kiểm chứng.</p>
+            </div>
+            <button type="button" id="btn-hv-canary-close" class="w-8 h-8 rounded-xl flex items-center justify-center text-slate-400 hover:text-slate-700 hover:bg-slate-100 transition-colors" aria-label="Đóng">✕</button>
+        </div>
+
+        <div class="p-6 overflow-y-auto space-y-4 text-xs">
+            <div>
+                <div class="flex items-center justify-between mb-1.5">
+                    <label for="hv-canary-skus" class="font-bold text-slate-700 uppercase tracking-wider text-[11px]">Danh sách SKU Canary (1–5 SKU)</label>
+                    <span id="hv-canary-sku-count" class="font-mono font-bold text-slate-500">0 / 5 SKU</span>
+                </div>
+                <textarea id="hv-canary-skus" rows="3" placeholder="Nhập 1–5 mã SKU, cách nhau bởi dấu phẩy hoặc xuống dòng (VD: 001020, 001021)" class="w-full px-3 py-2 rounded-xl bg-slate-50 text-xs font-mono text-slate-900 placeholder-slate-400 border border-slate-200 focus:outline-none focus:bg-white focus:ring-2 focus:ring-emerald-500/20 focus:border-emerald-600 transition-all"></textarea>
+            </div>
+
+            <div class="space-y-2">
+                <label class="inline-flex items-center space-x-2 cursor-pointer font-semibold text-slate-700">
+                    <input type="checkbox" id="hv-canary-fetch-live" checked class="rounded text-emerald-600 focus:ring-emerald-500">
+                    <span>Đọc tồn kho live trên Haravan trước khi đẩy (<span class="font-mono">fetch_live_haravan</span>)</span>
+                </label>
+                <div>
+                    <label class="inline-flex items-center space-x-2 cursor-pointer font-semibold text-slate-700">
+                        <input type="checkbox" id="hv-canary-force-all" class="rounded text-emerald-600 focus:ring-emerald-500">
+                        <span>Ép đẩy lại kể cả khi bằng tồn kho cache (<span class="font-mono">force_all</span>)</span>
+                    </label>
+                </div>
+            </div>
+
+            <div class="p-3 rounded-xl bg-amber-50 border border-amber-200 text-amber-900 space-y-2">
+                <div class="font-bold">Xác nhận ghi dữ liệu LIVE lên Haravan Website</div>
+                <label class="flex items-start space-x-2 cursor-pointer font-semibold">
+                    <input type="checkbox" id="hv-canary-confirm" class="mt-0.5 rounded text-emerald-600 focus:ring-emerald-500">
+                    <span>Tôi xác nhận đã kiểm tra Dry-Run và đồng ý đẩy tồn kho LIVE cho tối đa 5 SKU ở trên.</span>
+                </label>
+            </div>
+
+            <div id="hv-canary-result" class="hidden space-y-2"></div>
+        </div>
+
+        <div class="px-6 py-3.5 bg-slate-50 border-t border-slate-100 flex items-center justify-end space-x-2.5">
+            <button type="button" id="btn-hv-canary-cancel" class="px-4 py-2 rounded-xl border border-slate-200 bg-white text-slate-700 font-bold hover:bg-slate-100 transition-colors">Đóng</button>
+            <button type="button" id="btn-hv-canary-submit" class="px-4 py-2 rounded-xl bg-amber-100 hover:bg-amber-200 text-amber-900 border border-amber-300 font-bold transition-all shadow-sm disabled:opacity-50">Xác Nhận Đẩy Live Canary</button>
         </div>
     </div>
 </div>
@@ -1045,6 +1208,600 @@
         }
     }
 
+    // =========================================================================
+    // HARAVAN WEBSITE DIRECT INVENTORY SYNC PANEL & MODALS
+    // =========================================================================
+    let haravanPreviewItems = [];
+    let haravanStatusLoaded = false;
+
+    function getPortalCurrentUser(userArg) {
+        return userArg || (typeof TokenManager !== 'undefined' ? TokenManager.getUser() : {}) || {};
+    }
+
+    function isHaravanSuperAdmin(userArg) {
+        const user = getPortalCurrentUser(userArg);
+        if (!user || !user.role) return false;
+        return Boolean(user.is_superuser) || user.role === 'SUPER_ADMIN';
+    }
+
+    function canAccessHaravanInventoryPanel(userArg) {
+        const user = getPortalCurrentUser(userArg);
+        if (!user || !user.role) return false;
+        return Boolean(user.is_superuser) || ['SUPER_ADMIN', 'STORE_MANAGER', 'CS'].includes(user.role);
+    }
+
+    function setupHaravanInventoryPermissions(userArg) {
+        const user = getPortalCurrentUser(userArg);
+        const banner = document.getElementById('haravan-inventory-banner');
+        const autoWrap = document.getElementById('hv-auto-sync-wrap');
+        const autoToggle = document.getElementById('toggle-hv-auto-sync');
+        const catalogBtn = document.getElementById('btn-hv-catalog-sync');
+        const canaryBtn = document.getElementById('btn-hv-canary');
+
+        if (!user || !user.role) {
+            if (autoWrap) autoWrap.classList.add('hidden');
+            if (autoToggle) autoToggle.disabled = true;
+            return;
+        }
+
+        const canView = canAccessHaravanInventoryPanel(user);
+        const isSuper = isHaravanSuperAdmin(user);
+
+        if (banner) {
+            banner.classList.toggle('hidden', !canView);
+        }
+        if (autoWrap) {
+            autoWrap.classList.toggle('hidden', !isSuper);
+        }
+        if (autoToggle) {
+            autoToggle.disabled = !isSuper;
+        }
+        if (catalogBtn) {
+            catalogBtn.classList.toggle('hidden', !isSuper);
+            catalogBtn.disabled = !isSuper;
+        }
+        if (canaryBtn) {
+            canaryBtn.classList.toggle('hidden', !isSuper);
+            canaryBtn.disabled = !isSuper;
+        }
+    }
+
+    function formatHaravanTimestamp(isoStr) {
+        if (!isoStr) return 'Chưa đồng bộ';
+        const d = new Date(isoStr);
+        if (Number.isNaN(d.getTime())) return String(isoStr);
+        return d.toLocaleString('vi-VN', {
+            day: '2-digit',
+            month: '2-digit',
+            hour: '2-digit',
+            minute: '2-digit',
+            second: '2-digit',
+        });
+    }
+
+    function renderHaravanInventoryStatus(data) {
+        const setting = (data && data.setting) || {};
+        const arito = (data && data.arito_sql) || {};
+        const mappings = (data && data.mappings) || {};
+
+        const modeBadge = document.getElementById('haravan-inv-mode-badge');
+        const autoToggle = document.getElementById('toggle-hv-auto-sync');
+        const aritoDot = document.getElementById('haravan-arito-dot');
+        const aritoText = document.getElementById('haravan-arito-text');
+        const locEl = document.getElementById('haravan-inv-location');
+        const eligEl = document.getElementById('haravan-inv-eligible');
+        const bilEl = document.getElementById('haravan-inv-bilingual');
+        const lastSyncEl = document.getElementById('haravan-inv-last-sync');
+        const errBox = document.getElementById('haravan-inv-last-error');
+
+        const isLive = Boolean(setting.auto_sync_enabled);
+        if (modeBadge) {
+            if (isLive) {
+                modeBadge.textContent = 'ĐANG BẬT ĐỒNG BỘ LIVE';
+                modeBadge.className = 'inline-flex items-center px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-emerald-50 text-emerald-800 border border-emerald-200';
+            } else {
+                modeBadge.textContent = 'CHẾ ĐỘ THỬ NGHIỆM (DRY-RUN)';
+                modeBadge.className = 'inline-flex items-center px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-amber-50 text-amber-800 border border-amber-200';
+            }
+        }
+        if (autoToggle) {
+            autoToggle.checked = isLive;
+        }
+
+        if (aritoDot && aritoText) {
+            if (arito.connected) {
+                aritoDot.className = 'inline-block w-2.5 h-2.5 rounded-full bg-emerald-500 shrink-0';
+                const rowText = arito.cttk_rows !== undefined && arito.cttk_rows !== null
+                    ? ` • ${Number(arito.cttk_rows).toLocaleString()} dòng CTTK`
+                    : '';
+                aritoText.textContent = `Arito SQL: Đã kết nối (${arito.database || 'Arito'}${rowText})`;
+            } else if (arito.configured === false || arito.enabled === false) {
+                aritoDot.className = 'inline-block w-2.5 h-2.5 rounded-full bg-amber-500 shrink-0';
+                aritoText.textContent = arito.message || 'Arito SQL: Chưa bật cấu hình kết nối trực tiếp';
+            } else {
+                aritoDot.className = 'inline-block w-2.5 h-2.5 rounded-full bg-rose-500 shrink-0';
+                aritoText.textContent = arito.message || 'Arito SQL: Mất kết nối';
+            }
+        }
+
+        if (locEl) {
+            const locId = setting.location_id ? `#${setting.location_id}` : '';
+            const locName = setting.location_name || 'Haravan';
+            locEl.textContent = locId ? `${locId} ${locName}` : locName;
+        }
+        if (eligEl) {
+            const eligible = Number(mappings.eligible_variants || 0).toLocaleString();
+            const total = Number(mappings.total_variants || 0).toLocaleString();
+            eligEl.textContent = `${eligible} / ${total}`;
+        }
+        if (bilEl) {
+            bilEl.textContent = Number(mappings.bilingual_skus || 0).toLocaleString();
+        }
+        if (lastSyncEl) {
+            lastSyncEl.textContent = formatHaravanTimestamp(setting.last_stock_sync_at || setting.last_catalog_sync_at);
+        }
+        if (errBox) {
+            if (setting.last_error) {
+                errBox.textContent = `Lỗi đồng bộ gần nhất: ${setting.last_error}`;
+                errBox.classList.remove('hidden');
+            } else {
+                errBox.textContent = '';
+                errBox.classList.add('hidden');
+            }
+        }
+    }
+
+    async function loadHaravanInventoryStatus(silentOnForbidden = true) {
+        const user = getPortalCurrentUser();
+        if (user && user.role && !canAccessHaravanInventoryPanel(user)) {
+            return;
+        }
+
+        const aritoDot = document.getElementById('haravan-arito-dot');
+        const aritoText = document.getElementById('haravan-arito-text');
+        if (aritoDot) aritoDot.className = 'inline-block w-2.5 h-2.5 rounded-full bg-amber-500 animate-pulse shrink-0';
+        if (aritoText) aritoText.textContent = 'Đang kiểm tra trạng thái Haravan & Arito SQL...';
+
+        try {
+            const res = await authFetch('/api/v1/haravan/inventory/status?include_arito_check=true');
+            if (res.status === 403 && silentOnForbidden) {
+                return;
+            }
+            const json = await res.json().catch(() => ({}));
+            if (res.ok && json.success && json.data) {
+                haravanStatusLoaded = true;
+                renderHaravanInventoryStatus(json.data);
+            } else {
+                if (aritoDot) aritoDot.className = 'inline-block w-2.5 h-2.5 rounded-full bg-rose-500 shrink-0';
+                if (aritoText) aritoText.textContent = json.message || 'Không thể tải trạng thái đồng bộ Haravan';
+            }
+        } catch (e) {
+            if (aritoDot) aritoDot.className = 'inline-block w-2.5 h-2.5 rounded-full bg-rose-500 shrink-0';
+            if (aritoText) aritoText.textContent = 'Lỗi kết nối khi kiểm tra Haravan Inventory';
+        }
+    }
+
+    async function triggerHaravanCatalogSync() {
+        if (!isHaravanSuperAdmin()) {
+            showToast('Chỉ SuperAdmin mới có quyền đồng bộ catalog Haravan.', 'error');
+            return;
+        }
+        if (!confirm('Quét và đồng bộ lại mapping SKU / biến thể sản phẩm từ Haravan Website?')) {
+            return;
+        }
+
+        const btn = document.getElementById('btn-hv-catalog-sync');
+        const spinner = document.getElementById('hv-catalog-spinner');
+        if (btn) btn.disabled = true;
+        if (spinner) spinner.classList.add('animate-spin');
+
+        try {
+            showToast('Đang đồng bộ catalog & mapping biến thể Haravan...', 'info');
+            const res = await authFetch('/api/v1/haravan/inventory/catalog/sync', { method: 'POST' });
+            const json = await res.json().catch(() => ({}));
+            if (res.ok && json.success && json.data) {
+                const d = json.data;
+                showToast(
+                    `Đồng bộ Catalog xong: ${Number(d.products_scanned || 0)} SP, ${Number(d.variants_eligible || 0)} biến thể đủ ĐK (${Number(d.bilingual_skus || 0)} SKU song ngữ VI+EN).`,
+                    'success'
+                );
+                loadHaravanInventoryStatus();
+            } else {
+                showToast(json.message || 'Đồng bộ catalog Haravan thất bại.', 'error');
+            }
+        } catch (e) {
+            showToast('Lỗi kết nối khi đồng bộ catalog Haravan.', 'error');
+        } finally {
+            if (btn) btn.disabled = false;
+            if (spinner) spinner.classList.remove('animate-spin');
+        }
+    }
+
+    async function handleHaravanAutoSyncToggle(toggleEl) {
+        if (!toggleEl) return;
+        const nextEnabled = Boolean(toggleEl.checked);
+        if (!isHaravanSuperAdmin()) {
+            toggleEl.checked = !nextEnabled;
+            showToast('Chỉ SuperAdmin mới có quyền thay đổi chế độ Tự Động Đồng Bộ LIVE.', 'error');
+            return;
+        }
+
+        const warningText = nextEnabled
+            ? 'CẢNH BÁO: Bật "Tự Động Đồng Bộ LIVE" sẽ cho phép hệ thống tự động đẩy số lượng tồn kho từ Arito/UMP lên Haravan Website theo lịch định kỳ.\n\nBạn có chắc chắn muốn BẬT chế độ LIVE không?'
+            : 'Tắt "Tự Động Đồng Bộ LIVE" và đưa hệ thống về chế độ thử nghiệm (Dry-Run)?';
+
+        if (!confirm(warningText)) {
+            toggleEl.checked = !nextEnabled;
+            return;
+        }
+
+        toggleEl.disabled = true;
+        try {
+            const res = await authFetch('/api/v1/haravan/inventory/settings', {
+                method: 'PATCH',
+                body: JSON.stringify({ auto_sync_enabled: nextEnabled }),
+            });
+            const json = await res.json().catch(() => ({}));
+            if (res.ok && json.success) {
+                showToast(
+                    nextEnabled ? 'Đã BẬT chế độ Tự Động Đồng Bộ LIVE Haravan.' : 'Đã chuyển Haravan sang chế độ Thử Nghiệm (Dry-Run).',
+                    'success'
+                );
+                loadHaravanInventoryStatus();
+            } else {
+                toggleEl.checked = !nextEnabled;
+                showToast(json.message || 'Không thể cập nhật cấu hình đồng bộ Haravan.', 'error');
+            }
+        } catch (e) {
+            toggleEl.checked = !nextEnabled;
+            showToast('Lỗi kết nối khi cập nhật cấu hình Haravan.', 'error');
+        } finally {
+            toggleEl.disabled = !isHaravanSuperAdmin();
+        }
+    }
+
+    function openHaravanPreviewModal() {
+        const modal = document.getElementById('modal-haravan-preview');
+        if (!modal) return;
+        modal.classList.remove('hidden');
+        loadHaravanPreview();
+    }
+
+    function closeHaravanPreviewModal() {
+        const modal = document.getElementById('modal-haravan-preview');
+        if (modal) modal.classList.add('hidden');
+    }
+
+    function renderHaravanPreviewRows() {
+        const tbody = document.getElementById('hv-preview-tbody');
+        const searchInput = document.getElementById('hv-preview-search-input');
+        if (!tbody) return;
+
+        const keyword = (searchInput ? searchInput.value : '').trim().toLowerCase();
+        const filtered = haravanPreviewItems.filter((item) => {
+            if (!keyword) return true;
+            const skuMatch = String(item.sku || '').toLowerCase().includes(keyword);
+            const nameMatch = String(item.product_name || '').toLowerCase().includes(keyword);
+            const variantMatch = (item.variants || []).some((v) =>
+                String(v.product_title || '').toLowerCase().includes(keyword) ||
+                String(v.variant_title || '').toLowerCase().includes(keyword)
+            );
+            return skuMatch || nameMatch || variantMatch;
+        });
+
+        if (filtered.length === 0) {
+            tbody.innerHTML = '<tr><td colspan="6" class="py-8 text-center text-slate-400 font-medium">Không có SKU nào khớp điều kiện lọc.</td></tr>';
+            return;
+        }
+
+        let html = '';
+        filtered.forEach((item) => {
+            const safeSku = escapeHtml(item.sku || '—');
+            const safeName = escapeHtml(item.product_name || '—');
+            const safeReason = escapeHtml(item.reason || '');
+            const conv = item.conversion_rate !== undefined && item.conversion_rate !== null ? Number(item.conversion_rate) : 1;
+            const targetQty = item.target_qty !== undefined && item.target_qty !== null ? Number(item.target_qty) : 0;
+
+            const branches = item.branches || {};
+            const branchChips = Object.keys(branches).map((code) => {
+                const b = branches[code] || {};
+                const avail = Number(b.available ?? b.packs ?? b.arito_total ?? 0);
+                return `<span class="inline-block px-1.5 py-0.5 rounded bg-slate-100 text-slate-700 font-mono text-[10px] mr-1 mb-1">${escapeHtml(code)}: ${escapeHtml(avail)}</span>`;
+            }).join('');
+
+            const variants = item.variants || [];
+            let currentQtyHtml = '<span class="text-slate-400">--</span>';
+            let deltaHtml = '<span class="text-slate-400">0</span>';
+
+            if (variants.length > 0) {
+                currentQtyHtml = variants.map((v) => {
+                    const cur = v.current_haravan_qty !== undefined && v.current_haravan_qty !== null
+                        ? Number(v.current_haravan_qty)
+                        : (v.last_pushed_qty !== undefined && v.last_pushed_qty !== null ? Number(v.last_pushed_qty) : '--');
+                    const vLabel = v.variant_title ? `${escapeHtml(v.variant_title)}: ` : '';
+                    return `<div class="font-mono text-[11px] text-slate-700">${vLabel}<strong>${escapeHtml(cur)}</strong></div>`;
+                }).join('');
+
+                deltaHtml = variants.map((v) => {
+                    const deltaNum = Number(v.delta || 0);
+                    let cls = 'text-slate-500';
+                    let prefix = '';
+                    if (deltaNum > 0) {
+                        cls = 'text-emerald-700 font-bold';
+                        prefix = '+';
+                    } else if (deltaNum < 0) {
+                        cls = 'text-rose-600 font-bold';
+                    }
+                    return `<div class="font-mono text-[11px] ${cls}">${prefix}${escapeHtml(deltaNum)}</div>`;
+                }).join('');
+            }
+
+            const statusTags = [];
+            if (item.web_published === false) {
+                statusTags.push('<span class="inline-block px-1.5 py-0.5 rounded bg-amber-50 text-amber-800 border border-amber-200 text-[10px] font-bold">Chưa bật Web</span>');
+            }
+            if (item.is_active === false) {
+                statusTags.push('<span class="inline-block px-1.5 py-0.5 rounded bg-rose-50 text-rose-700 border border-rose-200 text-[10px] font-bold">Ngưng KD</span>');
+            }
+
+            html += `
+                <tr class="hover:bg-slate-50">
+                    <td class="py-2.5 pr-3">
+                        <div class="font-mono font-bold text-slate-900">${safeSku}</div>
+                        <div class="text-slate-700 font-medium">${safeName}</div>
+                        ${safeReason ? `<div class="text-[11px] text-slate-400">${safeReason}</div>` : ''}
+                    </td>
+                    <td class="py-2.5 px-3">${branchChips || '<span class="text-slate-400">—</span>'}</td>
+                    <td class="py-2.5 px-3 text-center">
+                        <div class="font-mono font-bold text-slate-700">x${escapeHtml(conv)}</div>
+                        <div class="mt-0.5 space-x-1">${statusTags.join(' ')}</div>
+                    </td>
+                    <td class="py-2.5 px-3 text-right">${currentQtyHtml}</td>
+                    <td class="py-2.5 px-3 text-right font-mono font-bold text-slate-900">${escapeHtml(targetQty)}</td>
+                    <td class="py-2.5 pl-3 text-right">${deltaHtml}</td>
+                </tr>
+            `;
+        });
+
+        tbody.innerHTML = html;
+    }
+
+    async function loadHaravanPreview() {
+        const tbody = document.getElementById('hv-preview-tbody');
+        const summaryEl = document.getElementById('hv-preview-summary');
+        const subEl = document.getElementById('hv-preview-subtitle');
+        const refreshBtn = document.getElementById('btn-hv-preview-refresh');
+
+        const rawSkus = (document.getElementById('hv-preview-sku-input')?.value || '')
+            .split(/[\s,;]+/)
+            .map((s) => s.trim())
+            .filter(Boolean)
+            .slice(0, 200);
+        const limit = Number(document.getElementById('hv-preview-limit')?.value || 50);
+        const onlyChanged = Boolean(document.getElementById('hv-preview-only-changed')?.checked);
+        const fetchLive = Boolean(document.getElementById('hv-preview-fetch-live')?.checked);
+
+        if (refreshBtn) refreshBtn.disabled = true;
+        if (tbody) {
+            tbody.innerHTML = '<tr><td colspan="6" class="py-8 text-center text-slate-400 font-medium">Đang đối chiếu tồn kho Arito &amp; Haravan...</td></tr>';
+        }
+
+        try {
+            const res = await authFetch('/api/v1/haravan/inventory/preview', {
+                method: 'POST',
+                body: JSON.stringify({
+                    skus: rawSkus.length > 0 ? rawSkus : null,
+                    limit: limit,
+                    only_changed: onlyChanged,
+                    fetch_live_haravan: fetchLive,
+                }),
+            });
+            const json = await res.json().catch(() => ({}));
+            if (res.ok && json.success && json.data) {
+                const d = json.data;
+                haravanPreviewItems = Array.isArray(d.items) ? d.items : [];
+                if (subEl) {
+                    subEl.textContent = `Nguồn: ${d.stock_source || 'ARITO_DIRECT'} • Kho Haravan #${d.location_id || '--'}`;
+                }
+                if (summaryEl) {
+                    summaryEl.textContent = `Đã đánh giá: ${Number(d.total_evaluated || 0)} • Chênh lệch: ${Number(d.changed_count || 0)}`;
+                }
+                renderHaravanPreviewRows();
+            } else {
+                const errMsg = json.message || 'Không thể tải dữ liệu xem trước Haravan.';
+                showToast(errMsg, 'error');
+                if (tbody) {
+                    tbody.innerHTML = `<tr><td colspan="6" class="py-8 text-center text-rose-600 font-semibold">${escapeHtml(errMsg)}</td></tr>`;
+                }
+            }
+        } catch (e) {
+            showToast('Lỗi kết nối khi xem trước tồn kho Haravan.', 'error');
+            if (tbody) {
+                tbody.innerHTML = '<tr><td colspan="6" class="py-8 text-center text-rose-600 font-semibold">Lỗi kết nối khi tải dữ liệu đối chiếu.</td></tr>';
+            }
+        } finally {
+            if (refreshBtn) refreshBtn.disabled = false;
+        }
+    }
+
+    function parseCanarySkus() {
+        const raw = document.getElementById('hv-canary-skus')?.value || '';
+        const unique = [];
+        const seen = new Set();
+        raw.split(/[\s,;]+/).forEach((part) => {
+            const sku = part.trim();
+            if (sku && !seen.has(sku)) {
+                seen.add(sku);
+                unique.push(sku);
+            }
+        });
+        return unique;
+    }
+
+    function updateCanarySkuCounter() {
+        const skus = parseCanarySkus();
+        const countEl = document.getElementById('hv-canary-sku-count');
+        if (!countEl) return;
+        countEl.textContent = `${skus.length} / 5 SKU`;
+        if (skus.length > 5) {
+            countEl.className = 'font-mono font-bold text-rose-600';
+        } else if (skus.length >= 1) {
+            countEl.className = 'font-mono font-bold text-emerald-700';
+        } else {
+            countEl.className = 'font-mono font-bold text-slate-500';
+        }
+    }
+
+    function openHaravanCanaryModal() {
+        if (!isHaravanSuperAdmin()) {
+            showToast('Chỉ SuperAdmin mới có quyền đẩy thử Canary lên Haravan.', 'error');
+            return;
+        }
+        const modal = document.getElementById('modal-haravan-canary');
+        const confirmBox = document.getElementById('hv-canary-confirm');
+        const resultBox = document.getElementById('hv-canary-result');
+        if (confirmBox) confirmBox.checked = false;
+        if (resultBox) {
+            resultBox.innerHTML = '';
+            resultBox.classList.add('hidden');
+        }
+        updateCanarySkuCounter();
+        if (modal) modal.classList.remove('hidden');
+    }
+
+    function closeHaravanCanaryModal() {
+        const modal = document.getElementById('modal-haravan-canary');
+        if (modal) modal.classList.add('hidden');
+    }
+
+    async function submitHaravanCanarySync() {
+        if (!isHaravanSuperAdmin()) {
+            showToast('Chỉ SuperAdmin mới có quyền thực hiện thao tác này.', 'error');
+            return;
+        }
+        const skus = parseCanarySkus();
+        if (skus.length < 1 || skus.length > 5) {
+            showToast('Vui lòng nhập từ 1 đến tối đa 5 mã SKU để đẩy thử Canary.', 'error');
+            return;
+        }
+        const confirmed = Boolean(document.getElementById('hv-canary-confirm')?.checked);
+        if (!confirmed) {
+            showToast('Vui lòng tick xác nhận đẩy tồn kho LIVE trước khi thực thi.', 'error');
+            return;
+        }
+
+        const fetchLive = Boolean(document.getElementById('hv-canary-fetch-live')?.checked);
+        const forceAll = Boolean(document.getElementById('hv-canary-force-all')?.checked);
+        const submitBtn = document.getElementById('btn-hv-canary-submit');
+        const resultBox = document.getElementById('hv-canary-result');
+
+        if (submitBtn) {
+            submitBtn.disabled = true;
+            submitBtn.textContent = 'Đang đẩy Live...';
+        }
+
+        try {
+            const res = await authFetch('/api/v1/haravan/inventory/sync', {
+                method: 'POST',
+                body: JSON.stringify({
+                    skus: skus,
+                    dry_run: false,
+                    force_all: forceAll,
+                    fetch_live_haravan: fetchLive,
+                }),
+            });
+            const json = await res.json().catch(() => ({}));
+            if (res.ok && json.success && json.data) {
+                const d = json.data;
+                showToast(
+                    `Canary thành công: Đã đẩy ${Number(d.pushed_variants || 0)} biến thể (${Number(d.failed_variants || 0)} lỗi).`,
+                    Number(d.failed_variants || 0) > 0 ? 'info' : 'success'
+                );
+                if (resultBox) {
+                    const sampleRows = (d.items_sample || []).map((item) => `
+                        <div class="flex items-center justify-between py-1 border-b border-slate-100 last:border-0 font-mono text-[11px]">
+                            <span class="font-bold text-slate-800">${escapeHtml(item.sku || item.haravan_variant_id || '—')}</span>
+                            <span class="text-slate-600">${escapeHtml(item.status || item.action || (item.target_qty !== undefined ? 'Target: ' + item.target_qty : 'OK'))}</span>
+                        </div>
+                    `).join('');
+
+                    resultBox.innerHTML = `
+                        <div class="p-3 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-900 space-y-1">
+                            <div class="font-bold">Kết Quả Đẩy Canary (LIVE)</div>
+                            <div>SKU: <strong>${Number(d.total_skus || skus.length)}</strong> • Biến thể đánh giá: <strong>${Number(d.total_variants_evaluated || 0)}</strong> • Đã đẩy: <strong>${Number(d.pushed_variants || 0)}</strong> • Bỏ qua: <strong>${Number(d.skipped_ineligible || 0)}</strong> • Lỗi: <strong>${Number(d.failed_variants || 0)}</strong></div>
+                        </div>
+                        ${sampleRows ? `<div class="p-3 rounded-xl bg-slate-50 border border-slate-200">${sampleRows}</div>` : ''}
+                    `;
+                    resultBox.classList.remove('hidden');
+                }
+                loadHaravanInventoryStatus();
+            } else {
+                const errMsg = json.message || 'Đẩy thử Canary thất bại.';
+                showToast(errMsg, 'error');
+                if (resultBox) {
+                    resultBox.innerHTML = `<div class="p-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-700 font-semibold">${escapeHtml(errMsg)}</div>`;
+                    resultBox.classList.remove('hidden');
+                }
+            }
+        } catch (e) {
+            showToast('Lỗi kết nối khi đẩy thử Canary lên Haravan.', 'error');
+        } finally {
+            if (submitBtn) {
+                submitBtn.disabled = false;
+                submitBtn.textContent = 'Xác Nhận Đẩy Live Canary';
+            }
+        }
+    }
+
+    function bindHaravanInventoryEvents() {
+        document.getElementById('btn-hv-refresh-status')?.addEventListener('click', () => loadHaravanInventoryStatus(false));
+        document.getElementById('btn-hv-catalog-sync')?.addEventListener('click', triggerHaravanCatalogSync);
+        document.getElementById('btn-hv-preview')?.addEventListener('click', openHaravanPreviewModal);
+        document.getElementById('btn-hv-canary')?.addEventListener('click', openHaravanCanaryModal);
+        document.getElementById('toggle-hv-auto-sync')?.addEventListener('change', (e) => handleHaravanAutoSyncToggle(e.target));
+
+        document.getElementById('btn-hv-preview-close')?.addEventListener('click', closeHaravanPreviewModal);
+        document.getElementById('btn-hv-preview-footer-close')?.addEventListener('click', closeHaravanPreviewModal);
+        document.getElementById('btn-hv-preview-refresh')?.addEventListener('click', loadHaravanPreview);
+        document.getElementById('hv-preview-only-changed')?.addEventListener('change', loadHaravanPreview);
+        document.getElementById('hv-preview-fetch-live')?.addEventListener('change', loadHaravanPreview);
+        document.getElementById('hv-preview-limit')?.addEventListener('change', loadHaravanPreview);
+        document.getElementById('hv-preview-search-input')?.addEventListener('input', renderHaravanPreviewRows);
+        document.getElementById('hv-preview-sku-input')?.addEventListener('keydown', (e) => {
+            if (e.key === 'Enter') {
+                e.preventDefault();
+                loadHaravanPreview();
+            }
+        });
+        document.getElementById('modal-haravan-preview')?.addEventListener('click', (e) => {
+            if (e.target && e.target.id === 'modal-haravan-preview') {
+                closeHaravanPreviewModal();
+            }
+        });
+
+        document.getElementById('btn-hv-canary-close')?.addEventListener('click', closeHaravanCanaryModal);
+        document.getElementById('btn-hv-canary-cancel')?.addEventListener('click', closeHaravanCanaryModal);
+        document.getElementById('btn-hv-canary-submit')?.addEventListener('click', submitHaravanCanarySync);
+        document.getElementById('hv-canary-skus')?.addEventListener('input', updateCanarySkuCounter);
+        document.getElementById('modal-haravan-canary')?.addEventListener('click', (e) => {
+            if (e.target && e.target.id === 'modal-haravan-canary') {
+                closeHaravanCanaryModal();
+            }
+        });
+
+        document.addEventListener('keydown', (e) => {
+            if (e.key !== 'Escape') return;
+            const previewModal = document.getElementById('modal-haravan-preview');
+            if (previewModal && !previewModal.classList.contains('hidden')) {
+                closeHaravanPreviewModal();
+            }
+            const canaryModal = document.getElementById('modal-haravan-canary');
+            if (canaryModal && !canaryModal.classList.contains('hidden')) {
+                closeHaravanCanaryModal();
+            }
+        });
+    }
+
     // React to live user profile changes
     window.addEventListener('currentUserLoaded', (e) => {
         const scopeChanged = setupInventoryStoreScoping(e.detail);
@@ -1052,14 +1809,21 @@
             currentPage = 1;
             loadInventoryOverview();
         }
+        setupHaravanInventoryPermissions(e.detail);
+        if (!haravanStatusLoaded) {
+            loadHaravanInventoryStatus(true);
+        }
     });
 
     // Init
     document.addEventListener('DOMContentLoaded', () => {
         setupInventoryStoreScoping();
+        setupHaravanInventoryPermissions();
+        bindHaravanInventoryEvents();
         loadCategories();
         loadInventoryOverview();
         checkPoppiesHealth();
+        loadHaravanInventoryStatus(true);
     });
 </script>
 {% endblock %}
