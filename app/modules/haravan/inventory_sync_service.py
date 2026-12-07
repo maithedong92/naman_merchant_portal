@@ -197,6 +197,19 @@ class HaravanInventorySyncService:
     # ------------------------------------------------------------------
     # Settings & Status
     # ------------------------------------------------------------------
+    @staticmethod
+    async def _release_idle_tx(db: AsyncSession) -> None:
+        """
+        Close any open read-only implicit transaction before slow Haravan/Arito I/O
+        so PostgreSQL never drops the session via idle_in_transaction_session_timeout.
+        """
+        try:
+            if db.in_transaction():
+                await db.commit()
+        except Exception:
+            with suppress(Exception):
+                await db.rollback()
+
     async def get_or_create_settings(
         self, db: AsyncSession
     ) -> HaravanInventorySyncSetting:
@@ -455,10 +468,16 @@ class HaravanInventorySyncService:
                     "%Y-%m-%dT%H:%M:%SZ"
                 )
 
+        # Release PG transaction before slow multi-page Haravan API pagination
+        await self._release_idle_tx(db)
+
         products = await self.client.fetch_products_catalog(
             published_status="published",
             updated_at_min=updated_at_min,
         )
+
+        # Refresh setting after releasing the pre-HTTP transaction
+        setting = await self.get_or_create_settings(db)
 
         parsed_variants: List[Dict[str, Any]] = []
         seen_variant_ids: Set[int] = set()
@@ -821,8 +840,16 @@ class HaravanInventorySyncService:
                     max(0.0, float(saf_s or 0.0)),
                 )
 
-        # 4. Load physical stock from Arito Direct (FAIL-CLOSED) or UMP PostgreSQL
+        # Capture plain scalar values and close DB transaction before slow Arito SQL / Haravan API I/O
         stock_source = str(setting.stock_source or "ARITO_DIRECT").strip().upper()
+        location_id = int(setting.location_id)
+        vids = [int(m.haravan_variant_id) for m in mappings] if fetch_live_haravan else []
+        cached_haravan_qty_by_vid: Dict[int, Optional[int]] = {
+            int(m.haravan_variant_id): m.last_haravan_qty for m in mappings
+        }
+        await self._release_idle_tx(db)
+
+        # 4. Load physical stock from Arito Direct (FAIL-CLOSED) or UMP PostgreSQL
         if stock_source == "ARITO_DIRECT":
             source_stock_map = await self.arito_client.fetch_stock_by_branches(
                 source_store_codes,
@@ -834,14 +861,10 @@ class HaravanInventorySyncService:
         # 5. Optionally pull live Haravan quantities
         live_qty_by_vid: Dict[int, Optional[int]] = {}
         if fetch_live_haravan:
-            vids = [int(m.haravan_variant_id) for m in mappings]
-            live_rows = await self.client.fetch_inventory_locations(
-                int(setting.location_id), vids
-            )
-            for m in mappings:
-                vid = int(m.haravan_variant_id)
+            live_rows = await self.client.fetch_inventory_locations(location_id, vids)
+            for vid in vids:
                 live_qty_by_vid[vid] = _extract_haravan_qty(
-                    live_rows.get(vid), fallback=m.last_haravan_qty
+                    live_rows.get(vid), fallback=cached_haravan_qty_by_vid.get(vid)
                 )
 
         # 6. Evaluate target quantities per SKU & fan out to variants
@@ -1121,350 +1144,376 @@ class HaravanInventorySyncService:
         stock_source = str(setting.stock_source or "ARITO_DIRECT").strip().upper()
         location_id = int(setting.location_id)
         batch_size = max(1, min(200, int(setting.batch_size or 100)))
+        source_store_codes_snapshot = list(setting.source_store_codes or DEFAULT_SOURCE_STORE_CODES)
 
-        # Transaction-scoped PG advisory lock for full (non-SKU-scoped) syncs
-        if skus is None:
+        async def _execute_sync() -> Dict[str, Any]:
+            nonlocal setting
             try:
-                if db.bind is not None and db.bind.dialect.name == "postgresql":
-                    lock_ok = bool(
-                        (
-                            await db.execute(
-                                text("SELECT pg_try_advisory_xact_lock(:key)"),
-                                {"key": HARAVAN_INVENTORY_ADVISORY_LOCK_KEY + 1},
-                            )
-                        ).scalar()
+                evaluated_items, all_mappings, live_qty_by_vid = (
+                    await self._evaluate_targets(
+                        db,
+                        setting,
+                        skus=skus,
+                        limit_skus=None,
+                        fetch_live_haravan=fetch_live_haravan,
                     )
-                    if not lock_ok:
-                        return {
-                            "success": True,
+                )
+            except AritoSQLError as exc:
+                err_msg = str(exc)
+                logger.error(
+                    "FAIL-CLOSED: Arito SQL query failed during Haravan inventory sync: %s",
+                    err_msg,
+                )
+                duration_ms = int(round((time.perf_counter() - t0) * 1000))
+                setting = await self.get_or_create_settings(db)
+                setting.last_error = err_msg[:2000]
+                db.add(
+                    SyncLog(
+                        channel_code="HARAVAN",
+                        sync_type=HARAVAN_INVENTORY_SYNC_TYPE,
+                        status="FAILED",
+                        total_items=0,
+                        success_items=0,
+                        failed_items=0,
+                        request_payload={
+                            "direction": "OUTBOUND",
                             "dry_run": effective_dry_run,
                             "stock_source": stock_source,
                             "location_id": location_id,
-                            "total_skus": 0,
-                            "total_variants_evaluated": 0,
-                            "changed_variants": 0,
-                            "pushed_variants": 0,
-                            "skipped_ineligible": 0,
-                            "failed_variants": 0,
-                            "auth_stopped": False,
-                            "batches_sent": 0,
-                            "items_sample": [],
-                            "skipped": True,
-                            "reason": "another_sync_running",
+                            "triggered_by": triggered_by,
+                            "reason": reason,
+                            "skus_count": len(skus) if skus else None,
+                        },
+                        response_payload={"fail_closed": True, "error": err_msg[:500]},
+                        error_message=err_msg[:2000],
+                        duration_ms=duration_ms,
+                    )
+                )
+                await db.commit()
+
+                try:
+                    await error_service.log_error(
+                        db=db,
+                        error_code="HARAVAN_ARITO_SQL_ERROR",
+                        message=f"Đồng bộ tồn kho Haravan (Arito Direct) bị dừng an toàn (Fail-Closed): {err_msg}",
+                        severity=ErrorSeverity.ERROR,
+                        module="HARAVAN",
+                        endpoint="arito:dbo.cttk",
+                        http_method="SQL",
+                        request_payload={
+                            "triggered_by": triggered_by,
+                            "reason": reason,
+                            "dry_run": effective_dry_run,
+                            "source_store_codes": source_store_codes_snapshot,
+                        },
+                    )
+                except Exception as log_ex:
+                    logger.warning("Could not log HARAVAN_ARITO_SQL_ERROR: %s", log_ex)
+
+                return {
+                    "success": False,
+                    "dry_run": effective_dry_run,
+                    "stock_source": stock_source,
+                    "location_id": location_id,
+                    "total_skus": 0,
+                    "total_variants_evaluated": 0,
+                    "changed_variants": 0,
+                    "pushed_variants": 0,
+                    "skipped_ineligible": 0,
+                    "failed_variants": 0,
+                    "auth_stopped": False,
+                    "batches_sent": 0,
+                    "items_sample": [],
+                    "error": err_msg,
+                }
+            except HaravanAPIError as exc:
+                err_msg = str(exc)
+                duration_ms = int(round((time.perf_counter() - t0) * 1000))
+                is_auth = exc.status_code in (401, 403)
+                setting = await self.get_or_create_settings(db)
+                setting.last_error = err_msg[:2000]
+                db.add(
+                    SyncLog(
+                        channel_code="HARAVAN",
+                        sync_type=HARAVAN_INVENTORY_SYNC_TYPE,
+                        status="FAILED",
+                        total_items=0,
+                        success_items=0,
+                        failed_items=0,
+                        request_payload={
+                            "direction": "OUTBOUND",
+                            "dry_run": effective_dry_run,
+                            "stock_source": stock_source,
+                            "location_id": location_id,
+                            "triggered_by": triggered_by,
+                            "reason": reason,
+                        },
+                        response_payload={"auth_stopped": is_auth, "error": err_msg[:500]},
+                        error_message=err_msg[:2000],
+                        duration_ms=duration_ms,
+                    )
+                )
+                await db.commit()
+                if is_auth:
+                    try:
+                        await error_service.log_error(
+                            db=db,
+                            error_code="HARAVAN_INVENTORY_AUTH_ERROR",
+                            message=f"Lỗi xác thực Haravan API ({exc.status_code}) khi đọc tồn kho: {err_msg}",
+                            severity=ErrorSeverity.CRITICAL,
+                            module="HARAVAN",
+                            endpoint="haravan:/inventory_locations.json",
+                            http_method="GET",
+                            http_status_code=exc.status_code,
+                        )
+                    except Exception:
+                        pass
+                return {
+                    "success": False,
+                    "dry_run": effective_dry_run,
+                    "stock_source": stock_source,
+                    "location_id": location_id,
+                    "total_skus": 0,
+                    "total_variants_evaluated": 0,
+                    "changed_variants": 0,
+                    "pushed_variants": 0,
+                    "skipped_ineligible": 0,
+                    "failed_variants": 0,
+                    "auth_stopped": is_auth,
+                    "batches_sent": 0,
+                    "items_sample": [],
+                    "error": err_msg,
+                }
+
+            # Determine variants that need to be pushed
+            pending_entries: List[Tuple[HaravanVariantMapping, int]] = []
+            items_sample: List[Dict[str, Any]] = []
+            now_utc = datetime.now(timezone.utc)
+
+            for item in evaluated_items:
+                target_qty = int(item["target_qty"])
+                sku_mappings: List[HaravanVariantMapping] = item["_mappings"]
+                sku_has_change = False
+
+                for m in sku_mappings:
+                    vid = int(m.haravan_variant_id)
+                    if fetch_live_haravan and live_qty_by_vid.get(vid) is not None:
+                        m.last_haravan_qty = live_qty_by_vid[vid]
+                        baseline = live_qty_by_vid[vid]
+                    else:
+                        baseline = (
+                            m.last_pushed_qty
+                            if m.last_pushed_qty is not None
+                            else m.last_haravan_qty
+                        )
+
+                    if force_all or baseline is None or int(baseline) != target_qty:
+                        pending_entries.append((m, target_qty))
+                        sku_has_change = True
+
+                if (sku_has_change or len(items_sample) < 20) and len(items_sample) < 25:
+                    items_sample.append(
+                        {
+                            "sku": item["sku"],
+                            "product_name": item["product_name"],
+                            "target_qty": target_qty,
+                            "reason": item["reason"],
+                            "variants_count": len(sku_mappings),
+                            "changed": sku_has_change,
                         }
-            except Exception as lock_ex:
-                logger.debug("Skip PG xact advisory lock in sync_inventory: %s", lock_ex)
+                    )
 
-        try:
-            evaluated_items, all_mappings, live_qty_by_vid = (
-                await self._evaluate_targets(
-                    db,
-                    setting,
-                    skus=skus,
-                    limit_skus=None,
-                    fetch_live_haravan=fetch_live_haravan,
-                )
-            )
-        except AritoSQLError as exc:
-            err_msg = str(exc)
-            logger.error(
-                "FAIL-CLOSED: Arito SQL query failed during Haravan inventory sync: %s",
-                err_msg,
-            )
-            duration_ms = int(round((time.perf_counter() - t0) * 1000))
-            setting.last_error = err_msg[:2000]
-            db.add(
-                SyncLog(
-                    channel_code="HARAVAN",
-                    sync_type=HARAVAN_INVENTORY_SYNC_TYPE,
-                    status="FAILED",
-                    total_items=0,
-                    success_items=0,
-                    failed_items=0,
-                    request_payload={
-                        "direction": "OUTBOUND",
-                        "dry_run": effective_dry_run,
-                        "stock_source": stock_source,
-                        "location_id": location_id,
-                        "triggered_by": triggered_by,
-                        "reason": reason,
-                        "skus_count": len(skus) if skus else None,
-                    },
-                    response_payload={"fail_closed": True, "error": err_msg[:500]},
-                    error_message=err_msg[:2000],
-                    duration_ms=duration_ms,
-                )
-            )
-            await db.commit()
+            total_skus = len(evaluated_items)
+            total_variants_evaluated = len(all_mappings)
+            changed_variants = len(pending_entries)
 
-            try:
-                await error_service.log_error(
-                    db=db,
-                    error_code="HARAVAN_ARITO_SQL_ERROR",
-                    message=f"Đồng bộ tồn kho Haravan (Arito Direct) bị dừng an toàn (Fail-Closed): {err_msg}",
-                    severity=ErrorSeverity.ERROR,
-                    module="HARAVAN",
-                    endpoint="arito:dbo.cttk",
-                    http_method="SQL",
-                    request_payload={
-                        "triggered_by": triggered_by,
-                        "reason": reason,
-                        "dry_run": effective_dry_run,
-                        "source_store_codes": setting.source_store_codes,
-                    },
-                )
-            except Exception as log_ex:
-                logger.warning("Could not log HARAVAN_ARITO_SQL_ERROR: %s", log_ex)
-
-            return {
-                "success": False,
-                "dry_run": effective_dry_run,
-                "stock_source": stock_source,
-                "location_id": location_id,
-                "total_skus": 0,
-                "total_variants_evaluated": 0,
-                "changed_variants": 0,
+            stats: Dict[str, Any] = {
                 "pushed_variants": 0,
                 "skipped_ineligible": 0,
                 "failed_variants": 0,
                 "auth_stopped": False,
+                "auth_status_code": None,
+                "auth_error": None,
+                "last_batch_error": None,
                 "batches_sent": 0,
-                "items_sample": [],
-                "error": err_msg,
             }
-        except HaravanAPIError as exc:
-            err_msg = str(exc)
+
+            if not effective_dry_run and pending_entries:
+                note = f"UMP {stock_source} ({reason}) by {triggered_by}"[:180]
+                for idx in range(0, len(pending_entries), batch_size):
+                    if stats["auth_stopped"]:
+                        break
+                    chunk = pending_entries[idx : idx + batch_size]
+                    await self._release_idle_tx(db)
+                    await self._push_batch_with_split(
+                        location_id=location_id,
+                        batch_entries=chunk,
+                        note=note,
+                        stats=stats,
+                        now_utc=now_utc,
+                    )
+                    await db.commit()
+
             duration_ms = int(round((time.perf_counter() - t0) * 1000))
-            is_auth = exc.status_code in (401, 403)
-            setting.last_error = err_msg[:2000]
+            setting = await self.get_or_create_settings(db)
+
+            if effective_dry_run:
+                sync_status = "DRY_RUN"
+                is_success = True
+                err_summary: Optional[str] = None
+            elif stats["auth_stopped"]:
+                sync_status = "FAILED"
+                is_success = False
+                err_summary = stats["auth_error"] or "Haravan API authentication failed (401/403)."
+                setting.last_error = err_summary[:2000]
+            elif stats["failed_variants"] > 0 and stats["pushed_variants"] == 0:
+                sync_status = "FAILED"
+                is_success = False
+                err_summary = stats["last_batch_error"] or "Tất cả biến thể đẩy lên Haravan đều thất bại."
+                setting.last_error = err_summary[:2000]
+            elif stats["failed_variants"] > 0:
+                sync_status = "PARTIAL"
+                is_success = True
+                err_summary = stats["last_batch_error"]
+                setting.last_error = (err_summary or "")[:2000] or None
+                setting.last_stock_sync_at = now_utc
+            else:
+                sync_status = "SUCCESS"
+                is_success = True
+                err_summary = None
+                setting.last_stock_sync_at = now_utc
+                setting.last_error = None
+                if reason == "scheduled_full":
+                    setting.last_full_reconcile_at = now_utc
+
             db.add(
                 SyncLog(
                     channel_code="HARAVAN",
                     sync_type=HARAVAN_INVENTORY_SYNC_TYPE,
-                    status="FAILED",
-                    total_items=0,
-                    success_items=0,
-                    failed_items=0,
+                    status=sync_status,
+                    total_items=changed_variants,
+                    success_items=stats["pushed_variants"],
+                    failed_items=stats["failed_variants"],
                     request_payload={
                         "direction": "OUTBOUND",
                         "dry_run": effective_dry_run,
+                        "force_all": bool(force_all),
+                        "fetch_live_haravan": bool(fetch_live_haravan),
                         "stock_source": stock_source,
                         "location_id": location_id,
                         "triggered_by": triggered_by,
                         "reason": reason,
+                        "skus_filter_count": len(skus) if skus else None,
                     },
-                    response_payload={"auth_stopped": is_auth, "error": err_msg[:500]},
-                    error_message=err_msg[:2000],
+                    response_payload={
+                        "total_skus": total_skus,
+                        "total_variants_evaluated": total_variants_evaluated,
+                        "changed_variants": changed_variants,
+                        "pushed_variants": stats["pushed_variants"],
+                        "skipped_ineligible": stats["skipped_ineligible"],
+                        "failed_variants": stats["failed_variants"],
+                        "auth_stopped": stats["auth_stopped"],
+                        "batches_sent": stats["batches_sent"],
+                        "items_sample": items_sample[:10],
+                    },
+                    error_message=err_summary[:2000] if err_summary else None,
                     duration_ms=duration_ms,
                 )
             )
             await db.commit()
-            if is_auth:
+
+            if stats["auth_stopped"]:
                 try:
                     await error_service.log_error(
                         db=db,
                         error_code="HARAVAN_INVENTORY_AUTH_ERROR",
-                        message=f"Lỗi xác thực Haravan API ({exc.status_code}) khi đọc tồn kho: {err_msg}",
+                        message=(
+                            f"Dừng đồng bộ tồn kho Haravan do lỗi xác thực HTTP "
+                            f"{stats['auth_status_code']}: {stats['auth_error']}"
+                        ),
                         severity=ErrorSeverity.CRITICAL,
                         module="HARAVAN",
-                        endpoint="haravan:/inventory_locations.json",
-                        http_method="GET",
-                        http_status_code=exc.status_code,
+                        endpoint="haravan:/inventories/adjustorset.json",
+                        http_method="POST",
+                        http_status_code=stats["auth_status_code"],
+                        request_payload={
+                            "location_id": location_id,
+                            "triggered_by": triggered_by,
+                            "reason": reason,
+                        },
                     )
-                except Exception:
-                    pass
-            return {
-                "success": False,
+                except Exception as log_ex:
+                    logger.warning("Could not log HARAVAN_INVENTORY_AUTH_ERROR: %s", log_ex)
+
+            result: Dict[str, Any] = {
+                "success": is_success,
                 "dry_run": effective_dry_run,
                 "stock_source": stock_source,
                 "location_id": location_id,
-                "total_skus": 0,
-                "total_variants_evaluated": 0,
-                "changed_variants": 0,
-                "pushed_variants": 0,
-                "skipped_ineligible": 0,
-                "failed_variants": 0,
-                "auth_stopped": is_auth,
-                "batches_sent": 0,
-                "items_sample": [],
-                "error": err_msg,
+                "total_skus": total_skus,
+                "total_variants_evaluated": total_variants_evaluated,
+                "changed_variants": changed_variants,
+                "pushed_variants": stats["pushed_variants"],
+                "skipped_ineligible": stats["skipped_ineligible"],
+                "failed_variants": stats["failed_variants"],
+                "auth_stopped": stats["auth_stopped"],
+                "batches_sent": stats["batches_sent"],
+                "items_sample": items_sample,
             }
+            if err_summary:
+                result["error"] = err_summary
+            return result
 
-        # Determine variants that need to be pushed
-        pending_entries: List[Tuple[HaravanVariantMapping, int]] = []
-        items_sample: List[Dict[str, Any]] = []
-        now_utc = datetime.now(timezone.utc)
+        # Session-level AUTOCOMMIT PG advisory lock for full (non-SKU-scoped) syncs
+        is_postgres = False
+        if skus is None:
+            try:
+                is_postgres = bool(
+                    db.bind is not None and db.bind.dialect.name == "postgresql"
+                )
+            except Exception:
+                is_postgres = False
 
-        for item in evaluated_items:
-            target_qty = int(item["target_qty"])
-            sku_mappings: List[HaravanVariantMapping] = item["_mappings"]
-            sku_has_change = False
+        if not is_postgres:
+            return await _execute_sync()
 
-            for m in sku_mappings:
-                vid = int(m.haravan_variant_id)
-                if fetch_live_haravan and live_qty_by_vid.get(vid) is not None:
-                    m.last_haravan_qty = live_qty_by_vid[vid]
-                    baseline = live_qty_by_vid[vid]
-                else:
-                    baseline = (
-                        m.last_pushed_qty
-                        if m.last_pushed_qty is not None
-                        else m.last_haravan_qty
+        lock_key = HARAVAN_INVENTORY_ADVISORY_LOCK_KEY + 1
+        async with db.bind.connect() as raw_conn:
+            lock_conn = await raw_conn.execution_options(isolation_level="AUTOCOMMIT")
+            acquired = bool(
+                (
+                    await lock_conn.execute(
+                        text("SELECT pg_try_advisory_lock(:key)"),
+                        {"key": lock_key},
                     )
-
-                if force_all or baseline is None or int(baseline) != target_qty:
-                    pending_entries.append((m, target_qty))
-                    sku_has_change = True
-
-            if (sku_has_change or len(items_sample) < 20) and len(items_sample) < 25:
-                items_sample.append(
-                    {
-                        "sku": item["sku"],
-                        "product_name": item["product_name"],
-                        "target_qty": target_qty,
-                        "reason": item["reason"],
-                        "variants_count": len(sku_mappings),
-                        "changed": sku_has_change,
-                    }
-                )
-
-        total_skus = len(evaluated_items)
-        total_variants_evaluated = len(all_mappings)
-        changed_variants = len(pending_entries)
-
-        stats: Dict[str, Any] = {
-            "pushed_variants": 0,
-            "skipped_ineligible": 0,
-            "failed_variants": 0,
-            "auth_stopped": False,
-            "auth_status_code": None,
-            "auth_error": None,
-            "last_batch_error": None,
-            "batches_sent": 0,
-        }
-
-        if not effective_dry_run and pending_entries:
-            note = f"UMP {stock_source} ({reason}) by {triggered_by}"[:180]
-            for idx in range(0, len(pending_entries), batch_size):
-                if stats["auth_stopped"]:
-                    break
-                chunk = pending_entries[idx : idx + batch_size]
-                await self._push_batch_with_split(
-                    location_id=location_id,
-                    batch_entries=chunk,
-                    note=note,
-                    stats=stats,
-                    now_utc=now_utc,
-                )
-
-        duration_ms = int(round((time.perf_counter() - t0) * 1000))
-
-        if effective_dry_run:
-            sync_status = "DRY_RUN"
-            is_success = True
-            err_summary: Optional[str] = None
-        elif stats["auth_stopped"]:
-            sync_status = "FAILED"
-            is_success = False
-            err_summary = stats["auth_error"] or "Haravan API authentication failed (401/403)."
-            setting.last_error = err_summary[:2000]
-        elif stats["failed_variants"] > 0 and stats["pushed_variants"] == 0:
-            sync_status = "FAILED"
-            is_success = False
-            err_summary = stats["last_batch_error"] or "Tất cả biến thể đẩy lên Haravan đều thất bại."
-            setting.last_error = err_summary[:2000]
-        elif stats["failed_variants"] > 0:
-            sync_status = "PARTIAL"
-            is_success = True
-            err_summary = stats["last_batch_error"]
-            setting.last_error = (err_summary or "")[:2000] or None
-            setting.last_stock_sync_at = now_utc
-        else:
-            sync_status = "SUCCESS"
-            is_success = True
-            err_summary = None
-            setting.last_stock_sync_at = now_utc
-            setting.last_error = None
-            if reason == "scheduled_full":
-                setting.last_full_reconcile_at = now_utc
-
-        db.add(
-            SyncLog(
-                channel_code="HARAVAN",
-                sync_type=HARAVAN_INVENTORY_SYNC_TYPE,
-                status=sync_status,
-                total_items=changed_variants,
-                success_items=stats["pushed_variants"],
-                failed_items=stats["failed_variants"],
-                request_payload={
-                    "direction": "OUTBOUND",
+                ).scalar()
+            )
+            if not acquired:
+                return {
+                    "success": True,
                     "dry_run": effective_dry_run,
-                    "force_all": bool(force_all),
-                    "fetch_live_haravan": bool(fetch_live_haravan),
                     "stock_source": stock_source,
                     "location_id": location_id,
-                    "triggered_by": triggered_by,
-                    "reason": reason,
-                    "skus_filter_count": len(skus) if skus else None,
-                },
-                response_payload={
-                    "total_skus": total_skus,
-                    "total_variants_evaluated": total_variants_evaluated,
-                    "changed_variants": changed_variants,
-                    "pushed_variants": stats["pushed_variants"],
-                    "skipped_ineligible": stats["skipped_ineligible"],
-                    "failed_variants": stats["failed_variants"],
-                    "auth_stopped": stats["auth_stopped"],
-                    "batches_sent": stats["batches_sent"],
-                    "items_sample": items_sample[:10],
-                },
-                error_message=err_summary[:2000] if err_summary else None,
-                duration_ms=duration_ms,
-            )
-        )
-        await db.commit()
-
-        if stats["auth_stopped"]:
+                    "total_skus": 0,
+                    "total_variants_evaluated": 0,
+                    "changed_variants": 0,
+                    "pushed_variants": 0,
+                    "skipped_ineligible": 0,
+                    "failed_variants": 0,
+                    "auth_stopped": False,
+                    "batches_sent": 0,
+                    "items_sample": [],
+                    "skipped": True,
+                    "reason": "another_sync_running",
+                }
             try:
-                await error_service.log_error(
-                    db=db,
-                    error_code="HARAVAN_INVENTORY_AUTH_ERROR",
-                    message=(
-                        f"Dừng đồng bộ tồn kho Haravan do lỗi xác thực HTTP "
-                        f"{stats['auth_status_code']}: {stats['auth_error']}"
-                    ),
-                    severity=ErrorSeverity.CRITICAL,
-                    module="HARAVAN",
-                    endpoint="haravan:/inventories/adjustorset.json",
-                    http_method="POST",
-                    http_status_code=stats["auth_status_code"],
-                    request_payload={
-                        "location_id": location_id,
-                        "triggered_by": triggered_by,
-                        "reason": reason,
-                    },
-                )
-            except Exception as log_ex:
-                logger.warning("Could not log HARAVAN_INVENTORY_AUTH_ERROR: %s", log_ex)
-
-        result: Dict[str, Any] = {
-            "success": is_success,
-            "dry_run": effective_dry_run,
-            "stock_source": stock_source,
-            "location_id": location_id,
-            "total_skus": total_skus,
-            "total_variants_evaluated": total_variants_evaluated,
-            "changed_variants": changed_variants,
-            "pushed_variants": stats["pushed_variants"],
-            "skipped_ineligible": stats["skipped_ineligible"],
-            "failed_variants": stats["failed_variants"],
-            "auth_stopped": stats["auth_stopped"],
-            "batches_sent": stats["batches_sent"],
-            "items_sample": items_sample,
-        }
-        if err_summary:
-            result["error"] = err_summary
-        return result
+                return await _execute_sync()
+            finally:
+                with suppress(Exception):
+                    await lock_conn.execute(
+                        text("SELECT pg_advisory_unlock(:key)"),
+                        {"key": lock_key},
+                    )
 
     # ------------------------------------------------------------------
     # Mappings Browser

@@ -1541,3 +1541,95 @@ class TestHaravanInventoryHealthAndDailyAudit:
         finally:
             haravan_inventory_sync_worker.last_error = prev_err
             haravan_inventory_sync_worker.consecutive_failures = prev_fails
+
+
+    @pytest.mark.asyncio
+    async def test_no_idle_db_transaction_held_during_slow_haravan_or_arito_io(
+        self, inv_db_factory
+    ):
+        """
+        Regression test: ensure SQLAlchemy session has committed/released any open transaction
+        BEFORE awaiting slow Haravan HTTP pagination, Arito SQL queries, inventory lookups,
+        or Haravan inventory write calls (prevents PG `idle_in_transaction` connection close).
+        """
+        async with inv_db_factory() as db:
+            await _seed_stores_and_web_channel(db)
+            prod = Product(
+                id="prod-idle-1",
+                sku="290099990001",
+                name="Sản phẩm Idle TX",
+                unit="Cái",
+                base_price=50000.0,
+                conversion_rate=1.0,
+                is_active=True,
+            )
+            db.add(prod)
+            await db.commit()
+
+        in_tx_states: Dict[str, bool] = {}
+
+        async def _fake_catalog(*args, **kwargs):
+            in_tx_states["catalog"] = active_db.in_transaction()
+            return [
+                {
+                    "id": 999901,
+                    "title": "Idle TX Product",
+                    "published_scope": "web",
+                    "updated_at": "2026-12-07T00:00:00Z",
+                    "variants": [
+                        {
+                            "id": 888801,
+                            "sku": "290099990001",
+                            "title": "Default Title",
+                            "inventory_management": "haravan",
+                            "inventory_policy": "deny",
+                        }
+                    ],
+                }
+            ]
+
+        async def _fake_arito(branch_codes, skus=None):
+            in_tx_states[f"arito_{len(in_tx_states)}"] = active_db.in_transaction()
+            return {("290099990001", "10001"): 5.0}
+
+        async def _fake_inv_locs(location_id, variant_ids):
+            in_tx_states["inv_locs"] = active_db.in_transaction()
+            return {888801: {"variant_id": 888801, "qty_available": 2}}
+
+        async def _fake_set_qty(**kwargs):
+            in_tx_states["set_qty"] = active_db.in_transaction()
+            return {"inventory_adjustment": {"id": 1}}
+
+        hv_client = MagicMock(spec=HaravanClient)
+        hv_client.fetch_products_catalog = AsyncMock(side_effect=_fake_catalog)
+        hv_client.fetch_inventory_locations = AsyncMock(side_effect=_fake_inv_locs)
+        hv_client.set_inventory_quantities = AsyncMock(side_effect=_fake_set_qty)
+
+        arito_client = MagicMock(spec=AritoSQLClient)
+        arito_client.fetch_stock_by_branches = AsyncMock(side_effect=_fake_arito)
+        arito_client.check_connection = AsyncMock(return_value={"connected": True})
+
+        svc = HaravanInventorySyncService(client=hv_client, arito_client=arito_client)
+
+        async with inv_db_factory() as active_db:
+            cat_res = await svc.sync_catalog_mappings(active_db, full_sync=True)
+            assert cat_res["success"] is True
+            assert in_tx_states["catalog"] is False
+
+            prev_res = await svc.preview_inventory(active_db, limit=10, fetch_live_haravan=True)
+            assert prev_res["success"] is True
+            assert in_tx_states["inv_locs"] is False
+
+            sync_res = await svc.sync_inventory(
+                active_db,
+                skus=["290099990001"],
+                dry_run=False,
+                fetch_live_haravan=False,
+                triggered_by="boss",
+                reason="canary",
+            )
+            assert sync_res["success"] is True
+            assert sync_res["pushed_variants"] == 1
+            assert in_tx_states["set_qty"] is False
+            arito_calls = [v for k, v in in_tx_states.items() if k.startswith("arito_")]
+            assert len(arito_calls) == 2 and all(v is False for v in arito_calls)
