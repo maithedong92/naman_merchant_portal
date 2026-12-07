@@ -392,7 +392,7 @@ class TestHaravanClientInventoryAPIs:
             captured_call["method"] = method
             captured_call["url"] = url
             captured_call["json"] = json
-            return _mock_httpx_response(200, {"inventory_adjustment": {"id": 999}})
+            return _mock_httpx_response(201, {"inventory": {"id": 999}})
 
         mock_http = AsyncMock()
         mock_http.is_closed = False
@@ -412,7 +412,7 @@ class TestHaravanClientInventoryAPIs:
         assert captured_call["method"] == "POST"
         assert captured_call["url"] == "https://apis.haravan.com/com/inventories/adjustorset.json"
         assert captured_call["json"] == {
-            "inventory_adjustment": {
+            "inventory": {
                 "location_id": 476571,
                 "type": "set",
                 "reason": "newproduct",
@@ -1598,7 +1598,7 @@ class TestHaravanInventoryHealthAndDailyAudit:
 
         async def _fake_set_qty(**kwargs):
             in_tx_states["set_qty"] = active_db.in_transaction()
-            return {"inventory_adjustment": {"id": 1}}
+            return {"inventory": {"id": 1}}
 
         hv_client = MagicMock(spec=HaravanClient)
         hv_client.fetch_products_catalog = AsyncMock(side_effect=_fake_catalog)
@@ -1690,3 +1690,67 @@ class TestHaravanInventoryHealthAndDailyAudit:
             assert prev_small["success"] is True
             assert len(arito_calls) == 2
             assert arito_calls[1] == ["290055000001", "290055000002"]
+
+    @pytest.mark.parametrize(
+        "err_body",
+        [
+            '{"errors":"Dữ liệu không hợp lệ"}',
+            '{"errors":"Kho điều chỉnh không hợp lệ"}',
+        ],
+    )
+    @pytest.mark.asyncio
+    async def test_global_422_location_or_schema_error_does_not_quarantine_variants(
+        self, inv_db_factory, err_body
+    ):
+        """Global HTTP 422 errors (schema/location) fail the batch without splitting or quarantining variants."""
+        hv_client = MagicMock(spec=HaravanClient)
+        hv_client.set_inventory_quantities = AsyncMock(
+            side_effect=HaravanAPIError(
+                status_code=422,
+                message=f"Haravan API HTTP 422: {err_body}",
+                response_body=err_body,
+            )
+        )
+        arito_client = MagicMock(spec=AritoSQLClient)
+        arito_client.fetch_stock_by_branches = AsyncMock(
+            return_value={
+                ("SKU-G1", "10001"): 3.0,
+                ("SKU-G2", "10001"): 4.0,
+            }
+        )
+        svc = HaravanInventorySyncService(client=hv_client, arito_client=arito_client)
+
+        async with inv_db_factory() as db:
+            await _seed_stores_and_web_channel(db)
+            for idx, (sku, vid, pid) in enumerate(
+                [("SKU-G1", 80001, 8001), ("SKU-G2", 80002, 8002)], start=1
+            ):
+                p = Product(id=f"p-g-{idx}", sku=sku, name=f"Prod {sku}", base_price=50000.0, is_active=True)
+                db.add(p)
+                db.add(
+                    HaravanVariantMapping(
+                        haravan_variant_id=vid,
+                        haravan_product_id=pid,
+                        sku=sku,
+                        product_id=p.id,
+                        is_published=True,
+                        sync_eligible=True,
+                    )
+                )
+            await db.commit()
+
+            res = await svc.sync_inventory(db, dry_run=False, triggered_by="qa")
+            assert res["success"] is False
+            assert res["pushed_variants"] == 0
+            assert res["skipped_ineligible"] == 0
+            assert res["failed_variants"] == 2
+            hv_client.set_inventory_quantities.assert_awaited_once()
+
+            rows = (
+                await db.execute(
+                    select(HaravanVariantMapping).order_by(HaravanVariantMapping.haravan_variant_id.asc())
+                )
+            ).scalars().all()
+            assert all(r.sync_eligible is True for r in rows)
+            assert all(r.last_sync_status == "ERROR" for r in rows)
+            assert all(err_body in (r.last_sync_error or "") for r in rows)

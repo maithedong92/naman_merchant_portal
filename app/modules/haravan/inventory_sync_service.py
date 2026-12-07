@@ -1078,11 +1078,25 @@ class HaravanInventorySyncService:
                 return
 
             if exc.status_code == 422:
+                raw_err = str(
+                    exc.response_body or exc.message or str(exc)
+                ).strip()
+                lower_err = raw_err.lower()
+                if (
+                    "kho điều chỉnh không hợp lệ" in lower_err
+                    or "dữ liệu không hợp lệ" in lower_err
+                ):
+                    err_msg = raw_err[:500]
+                    for m, _ in batch_entries:
+                        m.last_sync_status = "ERROR"
+                        m.last_sync_error = err_msg
+                        stats["failed_variants"] += 1
+                    if not stats.get("last_batch_error"):
+                        stats["last_batch_error"] = err_msg
+                    return
+
                 if len(batch_entries) == 1:
                     bad_m, _ = batch_entries[0]
-                    raw_err = str(
-                        exc.response_body or exc.message or str(exc)
-                    ).strip()
                     bad_m.sync_eligible = False
                     bad_m.ineligible_reason = f"haravan_422: {raw_err[:180]}"
                     bad_m.last_sync_status = "SKIPPED"

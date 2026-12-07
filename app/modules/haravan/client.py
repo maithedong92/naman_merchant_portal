@@ -503,7 +503,7 @@ class HaravanClient:
             for item in line_items
         ]
         payload = {
-            "inventory_adjustment": {
+            "inventory": {
                 "location_id": int(location_id),
                 "type": "set",
                 "reason": reason,
