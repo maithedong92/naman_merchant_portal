@@ -1,12 +1,22 @@
 import asyncio
 from datetime import datetime, timedelta, timezone
 import logging
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Sequence
 import httpx
 
 from app.core.config import get_settings
 
 logger = logging.getLogger("naman_portal.haravan.client")
+
+
+class HaravanAPIError(Exception):
+    """Raised when Haravan API returns a non-recoverable HTTP or network error."""
+
+    def __init__(self, status_code: int, message: str, response_body: str = ""):
+        super().__init__(message)
+        self.status_code = int(status_code)
+        self.message = str(message)
+        self.response_body = str(response_body or "")
 
 
 class HaravanClient:
@@ -213,3 +223,296 @@ class HaravanClient:
         }
         orders = await self._fetch_orders_page_with_retry(client, params, page_label=f"query:{q}")
         return orders or []
+
+    async def _pace_rate_limit(self, headers: Any) -> None:
+        """
+        Inspect Haravan's `x-haravan-api-call-limit` header (e.g. `12/80`)
+        and pause briefly when approaching the leaky-bucket threshold.
+        """
+        if not headers:
+            return
+        raw_limit = None
+        if hasattr(headers, "get"):
+            raw_limit = headers.get("x-haravan-api-call-limit") or headers.get(
+                "X-Haravan-Api-Call-Limit"
+            )
+            if raw_limit is None and hasattr(headers, "items"):
+                for key, val in headers.items():
+                    if str(key).lower() == "x-haravan-api-call-limit":
+                        raw_limit = val
+                        break
+        if not raw_limit or "/" not in str(raw_limit):
+            return
+        try:
+            used_str, limit_str = str(raw_limit).strip().split("/", 1)
+            used = int(used_str.strip())
+            limit = int(limit_str.strip())
+        except (ValueError, TypeError):
+            return
+        if limit > 0 and used >= limit - 12:
+            logger.debug(
+                "Haravan API rate limit approaching (%s/%s), pacing 1.5s",
+                used,
+                limit,
+            )
+            await asyncio.sleep(1.5)
+
+    async def _request_json_with_retry(
+        self,
+        method: str,
+        path: str,
+        *,
+        params: Optional[Dict[str, Any]] = None,
+        json_body: Optional[Dict[str, Any]] = None,
+        max_retries: int = 3,
+        timeout: Optional[float] = None,
+    ) -> Dict[str, Any]:
+        """
+        Execute an authenticated Haravan JSON API call with proactive rate-limit pacing
+        and bounded retry on 429, 5xx, and transient network errors.
+        Immediately raises `HaravanAPIError` on 401/403/422/other 4xx or exhausted retries.
+        """
+        url = f"{self.base_url}/{path.lstrip('/')}"
+        client = self._get_http_client()
+        req_timeout = timeout if timeout is not None else self.timeout
+        retries_limit = max(0, int(max_retries))
+        attempt = 0
+
+        while True:
+            try:
+                res = await client.request(
+                    method.upper(),
+                    url,
+                    headers=self.headers,
+                    params=params,
+                    json=json_body,
+                    timeout=req_timeout,
+                )
+            except httpx.RequestError as exc:
+                if attempt < retries_limit:
+                    backoff = 2**attempt
+                    logger.warning(
+                        "Haravan %s %s network error (%s), retry %d/%d in %ss",
+                        method.upper(),
+                        path,
+                        exc,
+                        attempt + 1,
+                        retries_limit,
+                        backoff,
+                    )
+                    attempt += 1
+                    await asyncio.sleep(backoff)
+                    continue
+                raise HaravanAPIError(
+                    status_code=503,
+                    message=f"Haravan network error after {retries_limit} retries: {exc}",
+                ) from exc
+
+            await self._pace_rate_limit(res.headers)
+
+            if 200 <= res.status_code < 300:
+                if not res.content:
+                    return {}
+                try:
+                    data = res.json()
+                except ValueError as exc:
+                    raise HaravanAPIError(
+                        status_code=res.status_code,
+                        message=f"Haravan returned invalid JSON for {method.upper()} {path}",
+                        response_body=res.text[:500],
+                    ) from exc
+                return data if isinstance(data, dict) else {"data": data}
+
+            if res.status_code == 429:
+                if attempt < retries_limit:
+                    try:
+                        retry_after = min(30, max(1, int(res.headers.get("Retry-After", 2))))
+                    except (ValueError, TypeError):
+                        retry_after = 2
+                    logger.warning(
+                        "Haravan %s %s rate limited (429), retry %d/%d in %ss",
+                        method.upper(),
+                        path,
+                        attempt + 1,
+                        retries_limit,
+                        retry_after,
+                    )
+                    attempt += 1
+                    await asyncio.sleep(retry_after)
+                    continue
+                raise HaravanAPIError(
+                    status_code=429,
+                    message=f"Haravan API rate limit (429) exceeded after {retries_limit} retries",
+                    response_body=res.text[:500],
+                )
+
+            if res.status_code >= 500:
+                if attempt < retries_limit:
+                    backoff = 2**attempt
+                    logger.warning(
+                        "Haravan %s %s returned HTTP %s, retry %d/%d in %ss",
+                        method.upper(),
+                        path,
+                        res.status_code,
+                        attempt + 1,
+                        retries_limit,
+                        backoff,
+                    )
+                    attempt += 1
+                    await asyncio.sleep(backoff)
+                    continue
+                raise HaravanAPIError(
+                    status_code=res.status_code,
+                    message=f"Haravan API server error HTTP {res.status_code} after {retries_limit} retries",
+                    response_body=res.text[:500],
+                )
+
+            raise HaravanAPIError(
+                status_code=res.status_code,
+                message=f"Haravan API HTTP {res.status_code}: {res.text[:200]}",
+                response_body=res.text[:500],
+            )
+
+    async def fetch_locations(self) -> List[Dict[str, Any]]:
+        """Fetch all Haravan store/warehouse locations (`GET /locations.json`)."""
+        data = await self._request_json_with_retry("GET", "/locations.json")
+        locations = data.get("locations")
+        return locations if isinstance(locations, list) else []
+
+    async def fetch_products_catalog(
+        self,
+        published_status: str = "published",
+        updated_at_min: Optional[str] = None,
+        page_size: int = 50,
+        max_pages: int = 1000,
+    ) -> List[Dict[str, Any]]:
+        """
+        Fetch Haravan products & variants using `since_id` cursor pagination (`order=id asc`).
+        Clamps `page_size` to `1..50` (Haravan API maximum).
+        """
+        clamped_page_size = min(50, max(1, int(page_size)))
+        clamped_max_pages = max(1, int(max_pages))
+        all_products: List[Dict[str, Any]] = []
+        since_id = 0
+
+        for _ in range(clamped_max_pages):
+            params: Dict[str, Any] = {
+                "limit": clamped_page_size,
+                "order": "id asc",
+                "fields": "id,title,published_at,published_scope,updated_at,variants",
+            }
+            if published_status:
+                params["published_status"] = published_status
+            if updated_at_min:
+                params["updated_at_min"] = updated_at_min
+            if since_id > 0:
+                params["since_id"] = since_id
+
+            data = await self._request_json_with_retry("GET", "/products.json", params=params)
+            batch = data.get("products") or []
+            if not isinstance(batch, list) or not batch:
+                break
+
+            all_products.extend(batch)
+
+            last_raw_id = batch[-1].get("id") if isinstance(batch[-1], dict) else None
+            try:
+                last_id = int(last_raw_id) if last_raw_id is not None else 0
+            except (ValueError, TypeError):
+                last_id = 0
+
+            if len(batch) < clamped_page_size or last_id <= since_id:
+                break
+            since_id = last_id
+
+        return all_products
+
+    async def fetch_inventory_locations(
+        self,
+        location_id: int,
+        variant_ids: Sequence[int],
+    ) -> Dict[int, Dict[str, Any]]:
+        """
+        Fetch Haravan inventory levels for a location and a sequence of variant IDs,
+        chunked in batches of 50 (`GET /inventory_locations.json`).
+        """
+        seen = set()
+        clean_ids: List[int] = []
+        for raw_id in variant_ids:
+            try:
+                vid = int(raw_id)
+            except (ValueError, TypeError):
+                continue
+            if vid > 0 and vid not in seen:
+                seen.add(vid)
+                clean_ids.append(vid)
+
+        if not clean_ids:
+            return {}
+
+        loc_id_str = str(int(location_id))
+        result: Dict[int, Dict[str, Any]] = {}
+        chunk_size = 50
+        for idx in range(0, len(clean_ids), chunk_size):
+            chunk = clean_ids[idx : idx + chunk_size]
+            params = {
+                "location_ids": loc_id_str,
+                "variant_ids": ",".join(str(v) for v in chunk),
+            }
+            data = await self._request_json_with_retry(
+                "GET",
+                "/inventory_locations.json",
+                params=params,
+            )
+            rows = data.get("inventory_locations") or []
+            if not isinstance(rows, list):
+                continue
+            for row in rows:
+                if not isinstance(row, dict):
+                    continue
+                raw_vid = row.get("variant_id")
+                if raw_vid is None:
+                    continue
+                try:
+                    result[int(raw_vid)] = row
+                except (ValueError, TypeError):
+                    continue
+
+        return result
+
+    async def set_inventory_quantities(
+        self,
+        location_id: int,
+        line_items: List[Dict[str, int]],
+        note: str = "UMP Arito Stock Sync",
+        reason: str = "newproduct",
+    ) -> Dict[str, Any]:
+        """
+        Set exact inventory quantities on Haravan for a given location
+        (`POST /inventories/adjustorset.json`).
+        """
+        if not line_items:
+            return {"skipped": True, "line_items": 0}
+
+        normalized_items = [
+            {
+                "product_id": int(item["product_id"]),
+                "product_variant_id": int(item["product_variant_id"]),
+                "quantity": max(0, int(item["quantity"])),
+            }
+            for item in line_items
+        ]
+        payload = {
+            "inventory_adjustment": {
+                "location_id": int(location_id),
+                "type": "set",
+                "reason": reason,
+                "note": note,
+                "line_items": normalized_items,
+            }
+        }
+        return await self._request_json_with_retry(
+            "POST",
+            "/inventories/adjustorset.json",
+            json_body=payload,
+        )

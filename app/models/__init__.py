@@ -8,6 +8,10 @@ from app.models.sync_log import SyncLog, WebhookAuditLog
 from app.models.user import User, UserRole, RefreshToken, AuditSecurityLog
 from app.models.operational_error import OperationalErrorLog, ErrorSeverity, ErrorStatus
 from app.models.haravan_order import HaravanOrder
+from app.models.haravan_inventory import (
+    HaravanInventorySyncSetting,
+    HaravanVariantMapping,
+)
 from app.models.daily_audit import DailyAuditReport
 from app.models.promotion import (
     ChannelPromotionMapping,
@@ -40,6 +44,8 @@ __all__ = [
     "ErrorSeverity",
     "ErrorStatus",
     "HaravanOrder",
+    "HaravanInventorySyncSetting",
+    "HaravanVariantMapping",
     "DailyAuditReport",
     "PromotionSyncSetting",
     "PoppiesPromotion",

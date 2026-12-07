@@ -103,6 +103,25 @@ class Settings(BaseSettings):
     HARAVAN_SYNC_INTERVAL_SECONDS: int = 60
     HARAVAN_SYNC_LIMIT: int = 100
 
+    # Arito ERP Direct SQL Server Settings (Read-Only Inventory Stock)
+    ARITO_SQL_ENABLED: bool = False
+    ARITO_SQL_HOST: str = ""
+    ARITO_SQL_PORT: int = 55492
+    ARITO_SQL_DATABASE: str = "NAMAN2025"
+    ARITO_SQL_USER: str = ""
+    ARITO_SQL_PASSWORD: str = ""
+    ARITO_SQL_TIMEOUT_SECONDS: int = 15
+    ARITO_SQL_LOGIN_TIMEOUT_SECONDS: int = 10
+
+    # Haravan Inventory Sync Settings
+    HARAVAN_INVENTORY_SYNC_ENABLED: bool = True
+    HARAVAN_INVENTORY_LOCATION_ID: int = 476571
+    HARAVAN_INVENTORY_LOCATION_NAME: str = "Nam An Market"
+    HARAVAN_INVENTORY_SYNC_INTERVAL_SECONDS: int = 1800
+    HARAVAN_INVENTORY_FULL_RECONCILE_HOURS: int = 24
+    HARAVAN_INVENTORY_BATCH_SIZE: int = 100
+    HARAVAN_INVENTORY_DEBOUNCE_SECONDS: float = 15.0
+
     # Poppies ERP POS Master Data & Pricing Gateway
     POPPIES_API_BASE_URL: str = "http://host.docker.internal:6515/api/v1/pos/master-data"
     POPPIES_PRICING_BASE_URL: str = "http://host.docker.internal:6515/api/v1/pricing"
