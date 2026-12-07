@@ -1,6 +1,6 @@
 import asyncio
 import logging
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Literal, Optional
 import io
 import os
 import re
@@ -611,5 +611,275 @@ async def download_order_file_proxy(
         media_type=content_type,
         headers=headers,
     )
+
+
+# ==============================================================================
+# ĐỒNG BỘ TỒN KHO HARAVAN WEBSITE (ARITO DIRECT / UMP -> HARAVAN LOCATION)
+# ==============================================================================
+
+
+class HaravanInventorySettingsUpdate(BaseModel):
+    auto_sync_enabled: Optional[bool] = None
+    stock_source: Optional[Literal["ARITO_DIRECT", "UMP_POSTGRES"]] = None
+    location_id: Optional[int] = Field(None, ge=1)
+    location_name: Optional[str] = Field(None, min_length=1, max_length=120)
+    source_store_codes: Optional[List[str]] = None
+    batch_size: Optional[int] = Field(None, ge=1, le=200)
+    interval_seconds: Optional[int] = Field(None, ge=300, le=86400)
+    full_reconcile_hours: Optional[int] = Field(None, ge=1, le=168)
+
+
+class HaravanInventoryPreviewRequest(BaseModel):
+    skus: Optional[List[str]] = Field(None, max_length=200)
+    limit: int = Field(50, ge=1, le=200)
+    only_changed: bool = False
+    fetch_live_haravan: bool = True
+
+
+class HaravanInventorySyncRequest(BaseModel):
+    skus: Optional[List[str]] = Field(None, max_length=200)
+    dry_run: bool = True
+    force_all: bool = False
+    fetch_live_haravan: bool = False
+
+
+def _clean_sku_list(skus: Optional[List[str]]) -> Optional[List[str]]:
+    """Trim whitespace from SKU entries and drop blanks (capped at 200 items)."""
+    if skus is None:
+        return None
+    cleaned = [s.strip() for s in skus if isinstance(s, str) and s.strip()]
+    return cleaned[:200] if cleaned else None
+
+
+def _isoformat_or_raw(val: Any) -> Any:
+    return val.isoformat() if hasattr(val, "isoformat") else val
+
+
+def _serialize_inventory_sync_setting(setting: Any) -> Dict[str, Any]:
+    """Serialize HaravanInventorySyncSetting ORM row (or dict) into a JSON-safe dictionary."""
+    if isinstance(setting, dict):
+        return setting
+    return {
+        "id": getattr(setting, "id", "default"),
+        "auto_sync_enabled": bool(getattr(setting, "auto_sync_enabled", False)),
+        "stock_source": getattr(setting, "stock_source", "ARITO_DIRECT"),
+        "location_id": getattr(setting, "location_id", None),
+        "location_name": getattr(setting, "location_name", None),
+        "source_store_codes": list(getattr(setting, "source_store_codes", None) or []),
+        "batch_size": getattr(setting, "batch_size", 100),
+        "interval_seconds": getattr(setting, "interval_seconds", 1800),
+        "full_reconcile_hours": getattr(setting, "full_reconcile_hours", 24),
+        "last_catalog_sync_at": _isoformat_or_raw(getattr(setting, "last_catalog_sync_at", None)),
+        "last_stock_sync_at": _isoformat_or_raw(getattr(setting, "last_stock_sync_at", None)),
+        "last_full_reconcile_at": _isoformat_or_raw(getattr(setting, "last_full_reconcile_at", None)),
+        "last_error": getattr(setting, "last_error", None),
+        "updated_by": getattr(setting, "updated_by", None),
+        "updated_at": _isoformat_or_raw(getattr(setting, "updated_at", None)),
+    }
+
+
+@router.get(
+    "/inventory/status",
+    response_model=APIResponse[Dict[str, Any]],
+    summary="Trạng thái đồng bộ tồn kho Haravan Website",
+    description="Xem cấu hình đồng bộ tồn kho Haravan, trạng thái kết nối Arito SQL, thống kê mapping biến thể và lịch sử chạy gần nhất.",
+)
+async def get_haravan_inventory_status(
+    include_arito_check: bool = Query(True, description="Kiểm tra kết nối trực tiếp Arito SQL Server"),
+    current_user: User = Depends(require_order_dispatcher),
+    db: AsyncSession = Depends(get_db),
+):
+    from app.modules.haravan.inventory_sync_service import haravan_inventory_sync_service
+
+    status_data = await haravan_inventory_sync_service.get_status(
+        db,
+        include_arito_check=include_arito_check,
+    )
+    return APIResponse.ok(
+        data=status_data,
+        message="Lấy trạng thái đồng bộ tồn kho Haravan thành công.",
+    )
+
+
+@router.patch(
+    "/inventory/settings",
+    response_model=APIResponse[Dict[str, Any]],
+    summary="Cập nhật cấu hình đồng bộ tồn kho Haravan",
+    description="Chỉ SuperAdmin mới có quyền bật/tắt chế độ Tự Động Đồng Bộ LIVE hoặc thay đổi tham số nguồn kho, location và chu kỳ đồng bộ.",
+)
+async def update_haravan_inventory_settings(
+    payload: HaravanInventorySettingsUpdate,
+    current_user: User = Depends(require_super_admin),
+    db: AsyncSession = Depends(get_db),
+):
+    from app.modules.haravan.inventory_sync_service import haravan_inventory_sync_service
+
+    cleaned_store_codes: Optional[List[str]] = None
+    if payload.source_store_codes is not None:
+        cleaned_store_codes = [
+            c.strip() for c in payload.source_store_codes if isinstance(c, str) and c.strip()
+        ]
+
+    cleaned_location_name = (
+        payload.location_name.strip() if payload.location_name is not None else None
+    )
+    if payload.location_name is not None and not cleaned_location_name:
+        return APIResponse.fail(
+            message="Tên Location Haravan không được để trống.",
+            error_code="HARAVAN_INVENTORY_INVALID_SETTINGS",
+        )
+
+    setting = await haravan_inventory_sync_service.update_settings(
+        db,
+        auto_sync_enabled=payload.auto_sync_enabled,
+        stock_source=payload.stock_source,
+        location_id=payload.location_id,
+        location_name=cleaned_location_name,
+        source_store_codes=cleaned_store_codes,
+        batch_size=payload.batch_size,
+        interval_seconds=payload.interval_seconds,
+        full_reconcile_hours=payload.full_reconcile_hours,
+        updated_by=current_user.username,
+    )
+    return APIResponse.ok(
+        data=_serialize_inventory_sync_setting(setting),
+        message="Cập nhật cấu hình đồng bộ tồn kho Haravan thành công.",
+    )
+
+
+@router.post(
+    "/inventory/catalog/sync",
+    response_model=APIResponse[Dict[str, Any]],
+    summary="Đồng bộ catalog & mapping biến thể Haravan",
+    description="Quét danh sách sản phẩm/biến thể từ Haravan Website và cập nhật bảng mapping SKU nội bộ.",
+)
+async def sync_haravan_inventory_catalog(
+    full_sync: bool = Query(False, description="Quét toàn bộ catalog thay vì chỉ phần cập nhật"),
+    current_user: User = Depends(require_super_admin),
+    db: AsyncSession = Depends(get_db),
+):
+    from app.modules.haravan.inventory_sync_service import haravan_inventory_sync_service
+
+    result = await haravan_inventory_sync_service.sync_catalog_mappings(
+        db,
+        full_sync=full_sync,
+    )
+    if not result.get("success"):
+        return APIResponse.fail(
+            message=result.get("error") or "Lỗi trong quá trình đồng bộ catalog Haravan.",
+            error_code="HARAVAN_CATALOG_SYNC_ERROR",
+            data=result,
+        )
+    return APIResponse.ok(
+        data=result,
+        message="Đồng bộ catalog & mapping biến thể Haravan thành công.",
+    )
+
+
+@router.post(
+    "/inventory/preview",
+    response_model=APIResponse[Dict[str, Any]],
+    summary="Xem trước đối chiếu tồn kho Haravan (Dry-Run)",
+    description="Tính toán tồn kho mục tiêu từ Arito/UMP và đối chiếu với số lượng hiện tại trên Haravan mà không ghi thay đổi.",
+)
+async def preview_haravan_inventory(
+    payload: HaravanInventoryPreviewRequest,
+    current_user: User = Depends(require_order_dispatcher),
+    db: AsyncSession = Depends(get_db),
+):
+    from app.modules.haravan.inventory_sync_service import haravan_inventory_sync_service
+
+    cleaned_skus = _clean_sku_list(payload.skus)
+    result = await haravan_inventory_sync_service.preview_inventory(
+        db,
+        skus=cleaned_skus,
+        limit=payload.limit,
+        only_changed=payload.only_changed,
+        fetch_live_haravan=payload.fetch_live_haravan,
+    )
+    if not result.get("success"):
+        return APIResponse.fail(
+            message=result.get("error") or "Lỗi khi xem trước đối chiếu tồn kho Haravan.",
+            error_code="HARAVAN_INVENTORY_PREVIEW_ERROR",
+            data=result,
+        )
+    return APIResponse.ok(
+        data=result,
+        message="Xem trước đối chiếu tồn kho Haravan thành công.",
+    )
+
+
+@router.post(
+    "/inventory/sync",
+    response_model=APIResponse[Dict[str, Any]],
+    summary="Đồng bộ tồn kho lên Haravan Website",
+    description="Đẩy tồn kho từ Arito/UMP lên Haravan (hỗ trợ dry_run hoặc đẩy thử canary theo danh sách SKU).",
+)
+async def sync_haravan_inventory(
+    payload: HaravanInventorySyncRequest,
+    current_user: User = Depends(require_super_admin),
+    db: AsyncSession = Depends(get_db),
+):
+    from app.modules.haravan.inventory_sync_service import haravan_inventory_sync_service
+
+    cleaned_skus = _clean_sku_list(payload.skus)
+    if payload.skus and not cleaned_skus:
+        return APIResponse.fail(
+            message="Danh sách SKU không hợp lệ (chỉ chứa khoảng trắng).",
+            error_code="HARAVAN_INVENTORY_SYNC_ERROR",
+        )
+    reason = "canary" if cleaned_skus else "manual"
+
+    result = await haravan_inventory_sync_service.sync_inventory(
+        db,
+        skus=cleaned_skus,
+        dry_run=payload.dry_run,
+        force_all=payload.force_all,
+        fetch_live_haravan=payload.fetch_live_haravan,
+        triggered_by=current_user.username,
+        reason=reason,
+    )
+    if not result.get("success"):
+        return APIResponse.fail(
+            message=result.get("error") or "Lỗi trong quá trình đồng bộ tồn kho lên Haravan.",
+            error_code="HARAVAN_INVENTORY_SYNC_ERROR",
+            data=result,
+        )
+    return APIResponse.ok(
+        data=result,
+        message="Đồng bộ tồn kho Haravan hoàn tất.",
+    )
+
+
+@router.get(
+    "/inventory/mappings",
+    response_model=APIResponse[Dict[str, Any]],
+    summary="Danh sách mapping biến thể Haravan",
+    description="Tra cứu phân trang danh sách biến thể Haravan đã map với SKU nội bộ và trạng thái đủ điều kiện đồng bộ.",
+)
+async def list_haravan_inventory_mappings(
+    search: Optional[str] = Query(None, max_length=100, description="Tìm theo SKU hoặc tên sản phẩm"),
+    eligible_only: Optional[bool] = Query(None, description="Lọc theo trạng thái đủ điều kiện đồng bộ"),
+    status: Optional[str] = Query(None, max_length=30, description="Lọc theo trạng thái đồng bộ gần nhất"),
+    page: int = Query(1, ge=1, le=1000, description="Trang hiện tại"),
+    page_size: int = Query(50, ge=1, le=200, description="Số dòng mỗi trang"),
+    current_user: User = Depends(require_order_dispatcher),
+    db: AsyncSession = Depends(get_db),
+):
+    from app.modules.haravan.inventory_sync_service import haravan_inventory_sync_service
+
+    mappings_res = await haravan_inventory_sync_service.list_mappings(
+        db,
+        search=search,
+        eligible_only=eligible_only,
+        status=status,
+        page=page,
+        page_size=page_size,
+    )
+    return APIResponse.ok(
+        data=mappings_res,
+        message="Lấy danh sách mapping biến thể Haravan thành công.",
+    )
+
 
 
