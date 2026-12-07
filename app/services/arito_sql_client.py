@@ -95,7 +95,7 @@ class AritoSQLClient:
         timeout = int(
             self._timeout_override
             if self._timeout_override is not None
-            else getattr(settings, "ARITO_SQL_TIMEOUT_SECONDS", 15)
+            else getattr(settings, "ARITO_SQL_TIMEOUT_SECONDS", 45)
         )
         login_timeout = int(
             self._login_timeout_override

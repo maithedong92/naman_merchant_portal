@@ -12,6 +12,7 @@ from sqlalchemy.orm.attributes import flag_modified
 from app.core.config import get_settings
 from app.core.exceptions import AppException, ConflictError, NotFoundError, ValidationError
 from app.models.channel import Channel
+from app.models.haravan_inventory import HaravanVariantMapping
 from app.models.inventory import InventoryStockLog, StoreInventory
 from app.models.operational_error import ErrorSeverity
 from app.models.order import OrderItem, OrderStatusHistory, UnifiedOrder, UnifiedOrderStatus
@@ -75,6 +76,118 @@ async def _resolve_display_item_name(
         return prod_name.strip()
     return resolved or "Unknown Item"
 
+
+def _parse_safe_bigint_id(raw_val: Any) -> Optional[int]:
+    """Parse an ASCII integer string up to 18 digits into a PG-safe positive BIGINT."""
+    clean = str(raw_val or "").strip()
+    if not clean or len(clean) > 18 or not clean.isdigit() or not clean.isascii():
+        return None
+    val = int(clean)
+    return val if val > 0 else None
+
+
+async def _batch_resolve_products_by_haravan_ids(
+    raw_ids: List[str],
+    db: AsyncSession,
+) -> Dict[str, Product]:
+    """Resolve numeric Haravan `product_id`/`variant_id` strings to active/mapped ERP `Product`s."""
+    if not raw_ids or not isinstance(db, AsyncSession):
+        return {}
+
+    num_by_raw: Dict[str, int] = {}
+    for raw in raw_ids:
+        raw_s = str(raw or "").strip()
+        num_id = _parse_safe_bigint_id(raw_s)
+        if num_id is not None:
+            num_by_raw[raw_s] = num_id
+
+    if not num_by_raw:
+        return {}
+
+    unique_nums = sorted(set(num_by_raw.values()))
+    target_num_set = set(unique_nums)
+    try:
+        hvm_rows = (
+            await db.execute(
+                select(HaravanVariantMapping)
+                .where(
+                    or_(
+                        HaravanVariantMapping.haravan_product_id.in_(unique_nums),
+                        HaravanVariantMapping.haravan_variant_id.in_(unique_nums),
+                    )
+                )
+                .order_by(
+                    HaravanVariantMapping.is_published.desc(),
+                    HaravanVariantMapping.sync_eligible.desc(),
+                    HaravanVariantMapping.id.asc(),
+                )
+            )
+        ).scalars().all()
+        if not hvm_rows:
+            return {}
+
+        best_ref_by_num: Dict[int, Tuple[Optional[str], Optional[str]]] = {}
+        for hvm in hvm_rows:
+            pid_val = str(hvm.product_id).strip() if getattr(hvm, "product_id", None) else None
+            sku_val = str(hvm.sku).strip() if getattr(hvm, "sku", None) else None
+            if not pid_val and not sku_val:
+                continue
+            for num_col in (
+                getattr(hvm, "haravan_product_id", None),
+                getattr(hvm, "haravan_variant_id", None),
+            ):
+                if num_col is not None and int(num_col) in target_num_set and int(num_col) not in best_ref_by_num:
+                    best_ref_by_num[int(num_col)] = (pid_val, sku_val)
+
+        if not best_ref_by_num:
+            return {}
+
+        pids = sorted({pid for pid, _ in best_ref_by_num.values() if pid})
+        skus = sorted({sku for _, sku in best_ref_by_num.values() if sku})
+        conds = []
+        if pids:
+            conds.append(Product.id.in_(pids))
+        if skus:
+            conds.append(Product.sku.in_(skus))
+        if not conds:
+            return {}
+
+        p_rows = (await db.execute(select(Product).where(or_(*conds)))).scalars().all()
+        prod_by_id: Dict[str, Product] = {}
+        prod_by_sku: Dict[str, Product] = {}
+        for prod in p_rows:
+            if getattr(prod, "id", None):
+                prod_by_id[str(prod.id)] = prod
+            if getattr(prod, "sku", None):
+                prod_by_sku[str(prod.sku).strip()] = prod
+
+        resolved: Dict[str, Product] = {}
+        for raw_s, num_id in num_by_raw.items():
+            ref = best_ref_by_num.get(num_id)
+            if not ref:
+                continue
+            pid_val, sku_val = ref
+            matched_prod = (prod_by_id.get(pid_val) if pid_val else None) or (
+                prod_by_sku.get(sku_val) if sku_val else None
+            )
+            if matched_prod is not None:
+                resolved[raw_s] = matched_prod
+        return resolved
+    except Exception:
+        return {}
+
+
+async def _resolve_product_by_haravan_id(
+    raw_id: Any,
+    db: AsyncSession,
+) -> Optional[Product]:
+    """Resolve a single raw Haravan `product_id`/`variant_id` string to its ERP `Product`."""
+    clean = str(raw_id or "").strip()
+    if not clean or not isinstance(db, AsyncSession):
+        return None
+    matched = await _batch_resolve_products_by_haravan_ids([clean], db)
+    return matched.get(clean)
+
 # State machine allowed transitions (including partner webhook catch-up transitions)
 VALID_STATUS_TRANSITIONS: Dict[UnifiedOrderStatus, List[UnifiedOrderStatus]] = {
     UnifiedOrderStatus.PENDING: [
@@ -137,11 +250,13 @@ class OrderService:
 
     @staticmethod
     async def _load_product_lookup_for_items(
-        items: List[Any], db: AsyncSession
-    ) -> Tuple[Dict[str, str], Dict[str, float]]:
-        """Map `product_id -> Product.sku` and `Product.sku -> conversion_rate` for order line items."""
+        items: List[Any],
+        db: AsyncSession,
+        channel_id: Optional[str] = None,
+    ) -> Tuple[Dict[str, str], Dict[str, float], Dict[str, str]]:
+        """Map `product_id -> Product.sku`, `Product.sku -> conversion_rate`, and `raw_sku -> Product.sku`."""
         if not items or not isinstance(db, AsyncSession):
-            return {}, {}
+            return {}, {}, {}
         sku_set: set[str] = set()
         pid_set: set[str] = set()
         for it in items:
@@ -152,7 +267,7 @@ class OrderService:
             if pid:
                 pid_set.add(str(pid))
         if not sku_set and not pid_set:
-            return {}, {}
+            return {}, {}, {}
         try:
             conds = []
             if sku_set:
@@ -166,31 +281,83 @@ class OrderService:
             ).all()
             pid_to_sku: Dict[str, str] = {}
             conv_by_sku: Dict[str, float] = {}
+            raw_to_sku: Dict[str, str] = {}
+            found_direct_skus: set[str] = set()
             for pid, psku, crate in rows:
                 if psku:
-                    sku_str = str(psku)
+                    sku_str = str(psku).strip()
+                    found_direct_skus.add(sku_str)
                     conv_by_sku[sku_str] = normalize_conversion_rate(crate)
                     if pid:
                         pid_to_sku[str(pid)] = sku_str
-            return pid_to_sku, conv_by_sku
+
+            missing_skus = [s for s in sorted(sku_set) if s not in found_direct_skus]
+            if missing_skus and channel_id:
+                cpm_rows = (
+                    await db.execute(
+                        select(ChannelProductMapping.channel_item_id, Product)
+                        .join(Product, ChannelProductMapping.product_id == Product.id)
+                        .where(
+                            ChannelProductMapping.channel_id == channel_id,
+                            ChannelProductMapping.channel_item_id.in_(missing_skus),
+                        )
+                    )
+                ).all()
+                for cid, prod_obj in cpm_rows:
+                    cid_clean = str(cid or "").strip()
+                    if (
+                        cid_clean
+                        and isinstance(prod_obj, Product)
+                        and getattr(prod_obj, "sku", None)
+                        and cid_clean not in raw_to_sku
+                    ):
+                        canon_sku = str(prod_obj.sku).strip()
+                        raw_to_sku[cid_clean] = canon_sku
+                        conv_by_sku[canon_sku] = normalize_conversion_rate(
+                            getattr(prod_obj, "conversion_rate", 1.0)
+                        )
+                        if getattr(prod_obj, "id", None):
+                            pid_to_sku.setdefault(str(prod_obj.id), canon_sku)
+
+            still_missing = [s for s in missing_skus if s not in raw_to_sku]
+            if still_missing:
+                hvm_map = await _batch_resolve_products_by_haravan_ids(still_missing, db)
+                for raw_s, prod_obj in hvm_map.items():
+                    if getattr(prod_obj, "sku", None):
+                        canon_sku = str(prod_obj.sku).strip()
+                        raw_to_sku[raw_s] = canon_sku
+                        conv_by_sku[canon_sku] = normalize_conversion_rate(
+                            getattr(prod_obj, "conversion_rate", 1.0)
+                        )
+                        if getattr(prod_obj, "id", None):
+                            pid_to_sku.setdefault(str(prod_obj.id), canon_sku)
+
+            return pid_to_sku, conv_by_sku, raw_to_sku
         except Exception:
-            return {}, {}
+            return {}, {}, {}
 
     @staticmethod
     async def _aggregate_order_qty_map(
-        items: List[Any], db: AsyncSession, default_qty: int = 1
+        items: List[Any],
+        db: AsyncSession,
+        default_qty: int = 1,
+        channel_id: Optional[str] = None,
     ) -> Dict[str, float]:
         """Aggregate effective virtual-stock quantities (`qty * conversion_rate`) keyed by canonical ERP SKU."""
         if not items:
             return {}
-        pid_to_sku, conv_by_sku = await OrderService._load_product_lookup_for_items(items, db)
+        pid_to_sku, conv_by_sku, raw_to_sku = await OrderService._load_product_lookup_for_items(
+            items, db, channel_id=channel_id
+        )
         qty_map: Dict[str, float] = {}
         for it in items:
             raw_sku = str(it.get("sku") if isinstance(it, dict) else getattr(it, "sku", "") or "").strip()
             pid = it.get("product_id") if isinstance(it, dict) else getattr(it, "product_id", None)
             q_field = it.get("quantity") if isinstance(it, dict) else getattr(it, "quantity", None)
             raw_q = default_qty if q_field is None else int(q_field)
-            reserve_sku = pid_to_sku.get(str(pid), raw_sku) if pid else raw_sku
+            reserve_sku = (
+                pid_to_sku.get(str(pid)) if pid else None
+            ) or raw_to_sku.get(raw_sku, raw_sku)
             if reserve_sku and reserve_sku != "UNKNOWN" and raw_q > 0:
                 eff_q = float(raw_q) * conv_by_sku.get(reserve_sku, 1.0)
                 qty_map[reserve_sku] = round(qty_map.get(reserve_sku, 0.0) + eff_q, 4)
@@ -446,6 +613,8 @@ class OrderService:
                             )
                             p_obj = m_res.scalars().first()
                         if p_obj is None and isinstance(db, AsyncSession):
+                            p_obj = await _resolve_product_by_haravan_id(sku_val, db)
+                        if p_obj is None and isinstance(db, AsyncSession):
                             clean_item_name = str(item.get("item_name") or "").strip()
                             if clean_item_name:
                                 name_matches = (
@@ -474,7 +643,7 @@ class OrderService:
                 order_item = OrderItem(
                     order_id=order.id,
                     product_id=prod_id_val,
-                    sku=sku_val,
+                    sku=reserve_sku,
                     item_name=resolved_item_name,
                     quantity=qty_val,
                     unit_price=float(item.get("unit_price", 0.0)),
@@ -956,7 +1125,12 @@ class OrderService:
         sku_qty_map = (
             snap_qty_map
             if snap_qty_map is not None
-            else await OrderService._aggregate_order_qty_map(list(order.items or []), db, default_qty=1)
+            else await OrderService._aggregate_order_qty_map(
+                list(order.items or []),
+                db,
+                default_qty=1,
+                channel_id=getattr(order, "channel_id", None),
+            )
         )
         sorted_skus = sorted(sku_qty_map.keys())
 
@@ -1137,12 +1311,17 @@ class OrderService:
             return order
 
         snap_old_map = OrderService._extract_snapshotted_reserved_qty_map(order)
+        order_ch_id = getattr(order, "channel_id", None)
         old_sku_qty = (
             snap_old_map
             if snap_old_map is not None
-            else await OrderService._aggregate_order_qty_map(list(order.items or []), db, default_qty=0)
+            else await OrderService._aggregate_order_qty_map(
+                list(order.items or []), db, default_qty=0, channel_id=order_ch_id
+            )
         )
-        new_sku_qty = await OrderService._aggregate_order_qty_map(list(items_data or []), db, default_qty=0)
+        new_sku_qty = await OrderService._aggregate_order_qty_map(
+            list(items_data or []), db, default_qty=0, channel_id=order_ch_id
+        )
 
         stock_sync_items: List[Dict[str, Any]] = []
         edited_reserved_skus: List[str] = []
@@ -1212,6 +1391,8 @@ class OrderService:
             sku_list = list({str(it.get("sku") or "").strip() for it in items_data if it.get("sku") and it.get("sku") != "UNKNOWN"})
             prod_by_sku: Dict[str, Product] = {}
             prod_by_channel_item_id: Dict[str, Product] = {}
+            prod_by_barcode: Dict[str, Product] = {}
+            prod_by_haravan_id: Dict[str, Product] = {}
             if sku_list:
                 p_rows = (await db.execute(select(Product).where(Product.sku.in_(sku_list)))).scalars().all()
                 prod_by_sku = {p.sku: p for p in p_rows if isinstance(p, Product) and getattr(p, "sku", None)}
@@ -1234,13 +1415,42 @@ class OrderService:
                                 prod_by_channel_item_id[cid_clean] = prod_obj
                     except Exception:
                         pass
+                still_missing = [s for s in missing_skus if s not in prod_by_channel_item_id]
+                if still_missing and isinstance(db, AsyncSession):
+                    try:
+                        b_rows = (
+                            await db.execute(
+                                select(Product).where(Product.barcode.in_(still_missing))
+                            )
+                        ).scalars().all()
+                        for b_prod in b_rows:
+                            bc = str(getattr(b_prod, "barcode", "") or "").strip()
+                            if bc and bc not in prod_by_barcode:
+                                prod_by_barcode[bc] = b_prod
+                    except Exception:
+                        pass
+                    unresolved_numeric = [s for s in still_missing if s not in prod_by_barcode]
+                    if unresolved_numeric:
+                        prod_by_haravan_id = await _batch_resolve_products_by_haravan_ids(
+                            unresolved_numeric, db
+                        )
 
             for item in items_data:
                 sku_val = str(item.get("sku") or "UNKNOWN").strip()
                 qty_val = max(1, int(item.get("quantity", 1)))
                 unit_p = float(item.get("unit_price", 0.0))
                 total_p = float(item.get("total_price", unit_p * qty_val))
-                p_obj = prod_by_sku.get(sku_val) or prod_by_channel_item_id.get(sku_val)
+                p_obj = (
+                    prod_by_sku.get(sku_val)
+                    or prod_by_channel_item_id.get(sku_val)
+                    or prod_by_barcode.get(sku_val)
+                    or prod_by_haravan_id.get(sku_val)
+                )
+                canonical_sku = (
+                    str(p_obj.sku).strip()
+                    if isinstance(p_obj, Product) and getattr(p_obj, "sku", None)
+                    else sku_val
+                )
                 resolved_name = await _resolve_display_item_name(
                     item.get("item_name"), p_obj, getattr(order, "channel_id", None), db
                 )
@@ -1248,7 +1458,7 @@ class OrderService:
                     OrderItem(
                         order_id=order.id,
                         product_id=item.get("product_id") or (p_obj.id if p_obj is not None else None),
-                        sku=sku_val,
+                        sku=canonical_sku,
                         item_name=resolved_name,
                         quantity=qty_val,
                         unit_price=unit_p,

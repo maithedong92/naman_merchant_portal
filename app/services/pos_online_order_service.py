@@ -19,6 +19,10 @@ from app.schemas.pos_online_order import (
     PosOnlineOrderSearchResult,
 )
 from app.services.haravan_order_service import HaravanOrderService
+from app.services.order_service import (
+    _batch_resolve_products_by_haravan_ids,
+    _parse_safe_bigint_id,
+)
 from app.services.poppies_channels import CANONICAL_CHANNEL_META_MAP, normalize_channel_code
 
 logger = logging.getLogger("naman_portal.pos_online_orders")
@@ -792,6 +796,25 @@ async def _batch_load_products(
             for cpm in res.scalars().all():
                 if cpm.product is not None and cpm.channel_item_id:
                     cpm_map[(str(cpm.channel_id), str(cpm.channel_item_id).strip())] = cpm.product
+
+        unresolved_pairs = [
+            (cid, iid)
+            for cid, iid in channel_item_pairs
+            if iid not in products_by_sku
+            and (cid, iid) not in cpm_map
+            and _parse_safe_bigint_id(iid) is not None
+        ]
+        if unresolved_pairs:
+            hvm_matched = await _batch_resolve_products_by_haravan_ids(
+                [iid for _, iid in unresolved_pairs], db
+            )
+            for cid, iid in unresolved_pairs:
+                prod = hvm_matched.get(iid)
+                if prod is not None:
+                    cpm_map[(cid, iid)] = prod
+                    products_by_id.setdefault(str(prod.id), prod)
+                    if getattr(prod, "sku", None):
+                        products_by_sku.setdefault(str(prod.sku).strip(), prod)
 
     return products_by_id, products_by_sku, cpm_map
 

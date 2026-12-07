@@ -56,6 +56,7 @@ DEFAULT_SOURCE_STORE_CODES: List[str] = ["10001", "10004", "10005", "10006", "10
 VALID_STOCK_SOURCES: Tuple[str, ...] = ("ARITO_DIRECT", "UMP_POSTGRES")
 HARAVAN_INVENTORY_SYNC_TYPE = "HARAVAN_INVENTORY_SYNC"
 HARAVAN_INVENTORY_ADVISORY_LOCK_KEY = 20261207
+ARITO_SQL_DIRECT_FILTER_SKU_THRESHOLD = 50
 
 
 def _as_utc(dt: Optional[datetime]) -> Optional[datetime]:
@@ -851,9 +852,14 @@ class HaravanInventorySyncService:
 
         # 4. Load physical stock from Arito Direct (FAIL-CLOSED) or UMP PostgreSQL
         if stock_source == "ARITO_DIRECT":
+            arito_query_skus = (
+                ordered_skus
+                if len(ordered_skus) <= ARITO_SQL_DIRECT_FILTER_SKU_THRESHOLD
+                else None
+            )
             source_stock_map = await self.arito_client.fetch_stock_by_branches(
                 source_store_codes,
-                skus=ordered_skus,
+                skus=arito_query_skus,
             )
         else:
             source_stock_map = {k: v[0] for k, v in ump_inv_map.items()}

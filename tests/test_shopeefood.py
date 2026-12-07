@@ -6,10 +6,15 @@ from fastapi.testclient import TestClient
 import pytest
 
 from app.api.deps import get_db
+from app.core.database import Base
 from app.core.security import generate_hmac_sha256
 from app.main import app
 from app.models.channel import Channel
+from app.models.haravan_inventory import HaravanVariantMapping
+from app.models.inventory import StoreInventory
 from app.models.order import UnifiedOrder, UnifiedOrderStatus
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
+from sqlalchemy import select
 from app.models.product import Category, ChannelProductMapping, Product
 from app.models.store import Store, StoreChannelMapping
 from app.modules.shopeefood.adapter import (
@@ -791,5 +796,206 @@ async def test_remap_shopeefood_partner_ids_to_sku_deduplicates_and_clears_legac
     assert m1.channel_item_id is None
     assert m2.channel_item_id is None
     mock_db.commit.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_inbound_order_and_edit_resolve_haravan_10digit_id_to_canonical_sku():
+    """ShopeeFood inbound 10-digit Haravan product_id resolves to ERP product & canonical SKU on create & edit."""
+    engine = create_async_engine("sqlite+aiosqlite:///:memory:", echo=False)
+    async with engine.begin() as conn:
+        await conn.run_sync(Base.metadata.create_all)
+    factory = async_sessionmaker(engine, class_=AsyncSession, expire_on_commit=False)
+
+    try:
+        async with factory() as db:
+            st = Store(id="st-10001", code="10001", name="Nam An Thảo Điền", is_active=True)
+            ch = Channel(id="ch-sf", code="SHOPEEFOOD", name="ShopeeFood", is_active=True)
+            cat = Category(id="cat-meat", code="MEAT", name="Meat", sequence=1)
+            prod = Product(
+                id="p-guanciale",
+                sku="290001616000",
+                name="Ba Chỉ Heo Muối Guanciale 100G",
+                unit="Gói",
+                base_price=145000.0,
+                conversion_rate=1.0,
+                category_id=cat.id,
+                is_active=True,
+            )
+            scm = StoreChannelMapping(
+                id="scm-sf-1",
+                store_id=st.id,
+                channel_id=ch.id,
+                partner_store_id="10001",
+                is_active=True,
+            )
+            inv = StoreInventory(
+                id="inv-guanciale",
+                store_id=st.id,
+                product_id=prod.id,
+                sku=prod.sku,
+                total_stock=10.0,
+                reserved_stock=0.0,
+                available_stock=10.0,
+                safety_stock=0.0,
+                is_out_of_stock=False,
+            )
+            hvm = HaravanVariantMapping(
+                haravan_variant_id=1030423100,
+                haravan_product_id=1016037365,
+                sku="290001616000",
+                product_id=prod.id,
+                is_published=True,
+                sync_eligible=True,
+            )
+            db.add_all([st, ch, cat, prod, scm, inv, hvm])
+            await db.commit()
+
+            order, created = await OrderService.create_or_get_inbound_order(
+                channel_code="SHOPEEFOOD",
+                partner_store_id="10001",
+                channel_order_id="07126-SF-HARAVAN-ID",
+                order_data={"subtotal_amount": 145000.0, "total_amount": 145000.0},
+                items_data=[
+                    {
+                        "sku": "1016037365",
+                        "item_name": "Ba Chỉ Heo Muối Guanciale 100G",
+                        "quantity": 1,
+                        "unit_price": 145000.0,
+                        "total_price": 145000.0,
+                    }
+                ],
+                db=db,
+            )
+            assert created is True
+            assert len(order.items) == 1
+            assert order.items[0].product_id == prod.id
+            assert order.items[0].sku == "290001616000"
+
+            inv_after_create = (
+                await db.execute(select(StoreInventory).where(StoreInventory.id == inv.id))
+            ).scalar_one()
+            assert float(inv_after_create.reserved_stock) == 1.0
+
+            edited = await OrderService.reconcile_edited_inbound_order(
+                order_id=order.id,
+                order_data={"subtotal_amount": 435000.0, "total_amount": 435000.0},
+                items_data=[
+                    {
+                        "sku": "1016037365",
+                        "item_name": "Ba Chỉ Heo Muối Guanciale 100G",
+                        "quantity": 3,
+                        "unit_price": 145000.0,
+                        "total_price": 435000.0,
+                    }
+                ],
+                db=db,
+            )
+            assert edited.items[0].product_id == prod.id
+            assert edited.items[0].sku == "290001616000"
+            assert edited.items[0].quantity == 3
+
+            inv_after_edit = (
+                await db.execute(select(StoreInventory).where(StoreInventory.id == inv.id))
+            ).scalar_one()
+            assert float(inv_after_edit.reserved_stock) == 3.0
+    finally:
+        await engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_remap_shopeefood_auto_loads_haravan_mappings_and_preserves_unmatched_db_mappings():
+    """remap_shopeefood_partner_ids_to_sku auto-resolves via HaravanVariantMapping and never wipes unmatched/failed CPMs."""
+    engine = create_async_engine("sqlite+aiosqlite:///:memory:", echo=False)
+    async with engine.begin() as conn:
+        await conn.run_sync(Base.metadata.create_all)
+    factory = async_sessionmaker(engine, class_=AsyncSession, expire_on_commit=False)
+
+    try:
+        async with factory() as db:
+            sf_ch = Channel(id="ch-sf", code="SHOPEEFOOD", name="ShopeeFood", is_active=True)
+            p_ok = Product(
+                id="p-ok", sku="290001616000", name="Món Remap OK", base_price=50000.0, is_active=True
+            )
+            p_unmatched = Product(
+                id="p-unm", sku="290099999999", name="Món Không Có Trên SF", base_price=60000.0, is_active=True
+            )
+            p_failed = Product(
+                id="p-fail", sku="290001876000", name="Món Remap Lỗi", base_price=70000.0, is_active=True
+            )
+            m_ok = ChannelProductMapping(
+                id="cpm-ok", product_id=p_ok.id, channel_id=sf_ch.id, channel_item_id="1016037365", is_enabled=True
+            )
+            m_unm = ChannelProductMapping(
+                id="cpm-unm", product_id=p_unmatched.id, channel_id=sf_ch.id, channel_item_id="9999999999", is_enabled=True
+            )
+            m_fail = ChannelProductMapping(
+                id="cpm-fail", product_id=p_failed.id, channel_id=sf_ch.id, channel_item_id="1016038961", is_enabled=True
+            )
+            hvm_ok = HaravanVariantMapping(
+                haravan_variant_id=2001001,
+                haravan_product_id=1016037365,
+                sku="290001616000",
+                product_id=p_ok.id,
+                is_published=True,
+                sync_eligible=True,
+            )
+            hvm_fail = HaravanVariantMapping(
+                haravan_variant_id=2001002,
+                haravan_product_id=1016038961,
+                sku="290001876000",
+                product_id=p_failed.id,
+                is_published=True,
+                sync_eligible=True,
+            )
+            db.add_all([sf_ch, p_ok, p_unmatched, p_failed, m_ok, m_unm, m_fail, hvm_ok, hvm_fail])
+            await db.commit()
+
+            async def _fake_get_dishes(partner_restaurant_id: str):
+                if partner_restaurant_id == "10001":
+                    return {
+                        "result": "success",
+                        "reply": {
+                            "dishes": [
+                                {"dish_id": 111, "partner_dish_id": "1016037365", "name": "Different Title OK", "is_active": True},
+                                {"dish_id": 222, "partner_dish_id": "1016038961", "name": "Different Title Fail", "is_active": True},
+                                {"dish_id": 333, "partner_dish_id": "8888888888", "name": "Unmatched Dish", "is_active": True},
+                            ]
+                        },
+                    }
+                return {"result": "success", "reply": {"dishes": []}}
+
+            async def _fake_update_partner_ids(restaurant_id: int, dishes):
+                # Force chunk failure so per-item retry runs and dish 222 fails while 111 succeeds
+                if len(dishes) > 1 or dishes[0]["dish_id"] == 222:
+                    return {"result": "error", "error": "duplicate_or_locked"}
+                return {"result": "success", "reply": None}
+
+            with (
+                patch.object(shopeefood_client, "get_dishes", new=AsyncMock(side_effect=_fake_get_dishes)),
+                patch.object(
+                    shopeefood_client,
+                    "update_partner_id_mappings",
+                    new=AsyncMock(side_effect=_fake_update_partner_ids),
+                ),
+            ):
+                res = await remap_shopeefood_partner_ids_to_sku(
+                    db,
+                    store_codes=None,  # Full multi-store run
+                    batch_size=50,
+                    dry_run=False,
+                )
+
+            assert res["success"] is True
+            assert res["remapped_total"] == 1
+            assert res["cleared_legacy_mappings"] == 1
+
+            await db.refresh(m_ok)
+            await db.refresh(m_unm)
+            await db.refresh(m_fail)
+            assert m_ok.channel_item_id is None
+            assert m_unm.channel_item_id == "9999999999"
+            assert m_fail.channel_item_id == "1016038961"
+    finally:
+        await engine.dispose()
 
 

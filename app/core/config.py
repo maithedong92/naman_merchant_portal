@@ -110,7 +110,7 @@ class Settings(BaseSettings):
     ARITO_SQL_DATABASE: str = "NAMAN2025"
     ARITO_SQL_USER: str = ""
     ARITO_SQL_PASSWORD: str = ""
-    ARITO_SQL_TIMEOUT_SECONDS: int = 15
+    ARITO_SQL_TIMEOUT_SECONDS: int = 45
     ARITO_SQL_LOGIN_TIMEOUT_SECONDS: int = 10
 
     # Haravan Inventory Sync Settings

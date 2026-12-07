@@ -672,3 +672,75 @@ async def test_unified_orders_grab_sf_sm_disambiguation_search_and_404():
         res_404 = await ac.get("/api/v1/pos/online-orders/NOT_FOUND_999999", headers=headers)
         assert res_404.status_code == 404
         assert res_404.json()["error_code"] == "ORDER_NOT_FOUND"
+
+
+@pytest.mark.asyncio
+async def test_f10_lookup_resolves_legacy_10digit_shopeefood_sku_via_haravan_mapping():
+    """F10 lookup maps un-backfilled 10-digit Haravan product_id items to canonical ERP SKU via HaravanVariantMapping."""
+    from app.models.haravan_inventory import HaravanVariantMapping
+
+    async with _pos_test_client() as (ac, session_local):
+        async with session_local() as db:
+            await _seed_master_and_orders(db)
+
+            p_mapped = Product(
+                id="prod-sf-hvm",
+                sku="290001616000",
+                barcode="8930001616000",
+                name="Ba Chỉ Heo Muối Guanciale 100G",
+                unit="Gói",
+                base_price=145000.0,
+                conversion_rate=1.0,
+                is_active=True,
+            )
+            db.add(p_mapped)
+            db.add(
+                HaravanVariantMapping(
+                    haravan_variant_id=1030423889,
+                    haravan_product_id=1016037365,
+                    sku="290001616000",
+                    product_id=p_mapped.id,
+                    is_published=True,
+                    sync_eligible=True,
+                )
+            )
+            uo_sf_hvm = UnifiedOrder(
+                id="uo-sf-hvm",
+                order_code="NAM-SF-20261207-242203-AE41",
+                channel_id="ch-sf",
+                store_id="st-10001",
+                channel_order_id="07126-999242203",
+                display_order_id="242203",
+                status=UnifiedOrderStatus.PENDING,
+                subtotal_amount=145000.0,
+                total_amount=145000.0,
+                customer_name="Khách Test",
+                customer_phone="0909111222",
+                order_time=datetime(2026, 12, 7, 5, 0, 0, tzinfo=timezone.utc),
+                created_at=datetime(2026, 12, 7, 5, 0, 0, tzinfo=timezone.utc),
+            )
+            uo_sf_hvm.items.append(
+                OrderItem(
+                    id="oi-sf-hvm-1",
+                    order_id=uo_sf_hvm.id,
+                    product_id=None,
+                    sku="1016037365",
+                    item_name="Ba Chỉ Heo Muối Guanciale 100G",
+                    quantity=1,
+                    unit_price=145000.0,
+                    total_price=145000.0,
+                )
+            )
+            db.add(uo_sf_hvm)
+            await db.commit()
+
+        res = await ac.get(
+            "/api/v1/pos/online-orders/NAM-SF-20261207-242203-AE41",
+            headers={"X-POS-API-Key": VALID_POS_KEY},
+        )
+        assert res.status_code == 200
+        item = res.json()["data"]["items"][0]
+        assert item["sku"] == "290001616000"
+        assert item["sku_match_status"] == "MATCHED"
+        assert item["external_item_id"] == "1016037365"
+        assert item["barcode"] == "8930001616000"

@@ -1633,3 +1633,60 @@ class TestHaravanInventoryHealthAndDailyAudit:
             assert in_tx_states["set_qty"] is False
             arito_calls = [v for k, v in in_tx_states.items() if k.startswith("arito_")]
             assert len(arito_calls) == 2 and all(v is False for v in arito_calls)
+
+    @pytest.mark.asyncio
+    async def test_evaluate_targets_uses_full_branch_arito_scan_above_sku_threshold(
+        self, inv_db_factory
+    ):
+        """
+        Full-catalog evaluations (>50 SKUs) must call Arito with `skus=None` (1 fast scan),
+        while targeted evaluations (<=50 SKUs) pass the exact SKU filter list.
+        """
+        hv_client = MagicMock(spec=HaravanClient)
+        arito_client = MagicMock(spec=AritoSQLClient)
+        arito_calls: List[Optional[List[str]]] = []
+
+        async def _record_arito(branch_codes, skus=None):
+            arito_calls.append(list(skus) if skus is not None else None)
+            return {("290055000001", "10001"): 8.0}
+
+        arito_client.fetch_stock_by_branches = AsyncMock(side_effect=_record_arito)
+        svc = HaravanInventorySyncService(client=hv_client, arito_client=arito_client)
+
+        async with inv_db_factory() as db:
+            await _seed_stores_and_web_channel(db)
+            for idx in range(55):
+                sku_code = f"290055{idx:06d}"
+                prod = Product(
+                    id=f"p-bulk-{idx}",
+                    sku=sku_code,
+                    name=f"Sản phẩm {idx}",
+                    base_price=50000.0,
+                    is_active=True,
+                )
+                db.add(prod)
+                db.add(
+                    HaravanVariantMapping(
+                        haravan_variant_id=700000 + idx,
+                        haravan_product_id=600000 + idx,
+                        sku=sku_code,
+                        product_id=prod.id,
+                        is_published=True,
+                        sync_eligible=True,
+                    )
+                )
+            await db.commit()
+
+            # 55 SKUs (>50 threshold) via limit=60 -> single full-branch scan (skus=None)
+            prev_full = await svc.preview_inventory(db, limit=60, fetch_live_haravan=False)
+            assert prev_full["success"] is True
+            assert len(arito_calls) == 1
+            assert arito_calls[0] is None
+
+            # Targeted 2-SKU evaluation (<=50 threshold) -> explicit SKU list passed
+            prev_small = await svc.preview_inventory(
+                db, skus=["290055000001", "290055000002"], fetch_live_haravan=False
+            )
+            assert prev_small["success"] is True
+            assert len(arito_calls) == 2
+            assert arito_calls[1] == ["290055000001", "290055000002"]

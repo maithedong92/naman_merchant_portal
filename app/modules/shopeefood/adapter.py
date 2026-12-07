@@ -14,6 +14,7 @@ from app.core.config import get_settings
 from app.core.exceptions import ValidationError
 from app.interfaces.channel_adapter import BaseChannelAdapter
 from app.models.channel import Channel
+from app.models.haravan_inventory import HaravanVariantMapping
 from app.models.inventory import StoreInventory
 from app.models.operational_error import ErrorSeverity
 from app.models.order import UnifiedOrder, UnifiedOrderStatus
@@ -1202,6 +1203,38 @@ async def remap_shopeefood_partner_ids_to_sku(
             if norm_n:
                 active_by_norm_name[norm_n].append(sku_val)
 
+    legacy_map: Dict[str, str] = {}
+    if isinstance(db, AsyncSession):
+        try:
+            hvm_rows = (
+                await db.execute(
+                    select(
+                        HaravanVariantMapping.haravan_product_id,
+                        HaravanVariantMapping.haravan_variant_id,
+                        HaravanVariantMapping.sku,
+                    )
+                    .where(HaravanVariantMapping.sku != "")
+                    .order_by(
+                        HaravanVariantMapping.is_published.desc(),
+                        HaravanVariantMapping.sync_eligible.desc(),
+                        HaravanVariantMapping.id.asc(),
+                    )
+                )
+            ).all()
+            for hv_pid, hv_vid, sku_val in hvm_rows:
+                sku_str = str(sku_val or "").strip()
+                if not sku_str or sku_str not in prod_id_by_sku:
+                    continue
+                if hv_pid is not None:
+                    legacy_map.setdefault(str(int(hv_pid)), sku_str)
+                if hv_vid is not None:
+                    legacy_map.setdefault(str(int(hv_vid)), sku_str)
+        except Exception as hvm_ex:
+            logger.warning(
+                "Không thể tự động nạp HaravanVariantMapping cho remap ShopeeFood: %s",
+                hvm_ex,
+            )
+
     # Release read transaction before long external HTTP calls
     if hasattr(db, "rollback"):
         try:
@@ -1209,17 +1242,18 @@ async def remap_shopeefood_partner_ids_to_sku(
         except Exception:
             pass
 
-    legacy_map: Dict[str, str] = {
-        str(k).strip(): str(v).strip()
-        for k, v in (legacy_id_to_sku or {}).items()
-        if str(k).strip() and str(v).strip()
-    }
+    for k, v in (legacy_id_to_sku or {}).items():
+        k_clean = str(k).strip()
+        v_clean = str(v).strip()
+        if k_clean and v_clean:
+            legacy_map[k_clean] = v_clean
 
     target_stores = list(store_codes) if store_codes else list(SHOPEEFOOD_RESTAURANT_ID_BY_STORE_CODE.keys())
     safe_batch = max(1, int(batch_size or 100))
     per_store: Dict[str, Dict[str, Any]] = {}
     remapped_skus: Set[str] = set()
     already_sku_global: Set[str] = set()
+    failed_skus: Set[str] = set()
     remapped_total = 0
     any_store_succeeded = False
 
@@ -1345,6 +1379,7 @@ async def remap_shopeefood_partner_ids_to_sku(
                             store_remapped += 1
                             remapped_skus.add(single_item["partner_dish_id"])
                         else:
+                            failed_skus.add(single_item["partner_dish_id"])
                             failed_items.append({
                                 "dish_id": single_item["dish_id"],
                                 "partner_dish_id": single_item["partner_dish_id"],
@@ -1372,33 +1407,38 @@ async def remap_shopeefood_partner_ids_to_sku(
 
     async def _clear_legacy_db_mappings(session: AsyncSession) -> int:
         cleared = 0
+        is_full_store_run = set(target_stores) >= set(SHOPEEFOOD_RESTAURANT_ID_BY_STORE_CODE.keys())
+        all_stores_fetched = all(
+            per_store.get(sc, {}).get("error") is None for sc in target_stores
+        )
+        if is_full_store_run and not all_stores_fetched:
+            return 0
+
         ch_res = await session.execute(
             select(Channel).where(Channel.code.in_(get_channel_family_codes("SHOPEEFOOD")))
         )
         sf_ch = await resolve_channel_from_db_result(ch_res, "SHOPEEFOOD")
         if sf_ch is not None:
-            is_full_store_run = set(target_stores) >= set(SHOPEEFOOD_RESTAURANT_ID_BY_STORE_CODE.keys())
+            target_skus = (remapped_skus | already_sku_global) - failed_skus
+            target_pids = [
+                prod_id_by_sku[s] for s in target_skus if prod_id_by_sku.get(s)
+            ]
+            if not target_pids:
+                return 0
             cpm_stmt = (
                 select(ChannelProductMapping)
                 .options(defer(ChannelProductMapping.channel_sync_payload))
                 .where(
                     ChannelProductMapping.channel_id == sf_ch.id,
                     ChannelProductMapping.channel_item_id.isnot(None),
+                    ChannelProductMapping.product_id.in_(target_pids),
                 )
             )
-            if not is_full_store_run:
-                target_skus = remapped_skus | already_sku_global
-                target_pids = [
-                    prod_id_by_sku[s] for s in target_skus if prod_id_by_sku.get(s)
-                ]
-                cpm_stmt = cpm_stmt.where(ChannelProductMapping.product_id.in_(target_pids)) if target_pids else None
-
-            if cpm_stmt is not None:
-                m_rows = (await session.execute(cpm_stmt)).scalars().all()
-                for m in m_rows:
-                    if m.channel_item_id is not None:
-                        m.channel_item_id = None
-                        cleared += 1
+            m_rows = (await session.execute(cpm_stmt)).scalars().all()
+            for m in m_rows:
+                if m.channel_item_id is not None:
+                    m.channel_item_id = None
+                    cleared += 1
             await session.commit()
         return cleared
 
