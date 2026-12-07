@@ -1523,7 +1523,10 @@
                 }).join('');
 
                 deltaHtml = variants.map((v) => {
-                    const deltaNum = Number(v.delta || 0);
+                    if (v.delta === null || v.delta === undefined) {
+                        return '<div class="font-mono text-[11px] text-amber-700 font-bold">Mới</div>';
+                    }
+                    const deltaNum = Number(v.delta);
                     let cls = 'text-slate-500';
                     let prefix = '';
                     if (deltaNum > 0) {

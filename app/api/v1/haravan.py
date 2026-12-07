@@ -674,6 +674,7 @@ def _serialize_inventory_sync_setting(setting: Any) -> Dict[str, Any]:
         "last_full_reconcile_at": _isoformat_or_raw(getattr(setting, "last_full_reconcile_at", None)),
         "last_error": getattr(setting, "last_error", None),
         "updated_by": getattr(setting, "updated_by", None),
+        "created_at": _isoformat_or_raw(getattr(setting, "created_at", None)),
         "updated_at": _isoformat_or_raw(getattr(setting, "updated_at", None)),
     }
 
@@ -758,12 +759,19 @@ async def sync_haravan_inventory_catalog(
     current_user: User = Depends(require_super_admin),
     db: AsyncSession = Depends(get_db),
 ):
+    from app.modules.haravan.client import HaravanAPIError
     from app.modules.haravan.inventory_sync_service import haravan_inventory_sync_service
 
-    result = await haravan_inventory_sync_service.sync_catalog_mappings(
-        db,
-        full_sync=full_sync,
-    )
+    try:
+        result = await haravan_inventory_sync_service.sync_catalog_mappings(
+            db,
+            full_sync=full_sync,
+        )
+    except HaravanAPIError as exc:
+        return APIResponse.fail(
+            message=str(exc) or "Lỗi kết nối Haravan API khi đồng bộ catalog.",
+            error_code="HARAVAN_CATALOG_SYNC_ERROR",
+        )
     if not result.get("success"):
         return APIResponse.fail(
             message=result.get("error") or "Lỗi trong quá trình đồng bộ catalog Haravan.",
