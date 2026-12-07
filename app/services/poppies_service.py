@@ -263,6 +263,12 @@ class PoppiesMasterDataSyncService(PoppiesMatchingMixin, PoppiesPricingGovernanc
 
         if conv_changed_skus:
             await db.commit()
+            try:
+                from app.modules.haravan.inventory_sync_service import haravan_inventory_sync_service
+
+                haravan_inventory_sync_service.schedule_debounced_skus(conv_changed_skus)
+            except Exception:
+                pass
             if auto_propagate:
                 canon_code = normalize_channel_code(channel_code)
                 if canon_code == "STORE":
@@ -723,6 +729,8 @@ class PoppiesMasterDataSyncService(PoppiesMatchingMixin, PoppiesPricingGovernanc
         now_utc = datetime.now(timezone.utc)
         availability_changed_skus: List[str] = []
         seen_changed_skus = set()
+        quantity_changed_skus: List[str] = []
+        seen_qty_changed_skus = set()
         for (sku, sc), total_sl in global_sums.items():
             store_obj = store_map_by_code.get(sc)
             if not store_obj:
@@ -749,6 +757,9 @@ class PoppiesMasterDataSyncService(PoppiesMatchingMixin, PoppiesPricingGovernanc
                     inv.is_out_of_stock = new_oos
                     inv.last_synced_at = now_utc
                     stock_updated_count += 1
+                    if sku not in seen_qty_changed_skus:
+                        seen_qty_changed_skus.add(sku)
+                        quantity_changed_skus.append(sku)
                     if (new_oos != prev_oos or abs(new_avail - prev_avail) >= 1.0) and sku not in seen_changed_skus:
                         seen_changed_skus.add(sku)
                         availability_changed_skus.append(sku)
@@ -771,9 +782,20 @@ class PoppiesMasterDataSyncService(PoppiesMatchingMixin, PoppiesPricingGovernanc
                 db.add(new_inv)
                 inv_by_store_sku[(str(store_obj.id), sku)] = new_inv
                 stock_updated_count += 1
+                if sku not in seen_qty_changed_skus:
+                    seen_qty_changed_skus.add(sku)
+                    quantity_changed_skus.append(sku)
 
         if stock_updated_count > 0 or units_updated_count > 0:
             await db.commit()
+
+        if quantity_changed_skus:
+            try:
+                from app.modules.haravan.inventory_sync_service import haravan_inventory_sync_service
+
+                haravan_inventory_sync_service.schedule_debounced_skus(quantity_changed_skus)
+            except Exception:
+                pass
 
         elapsed = (datetime.now(timezone.utc) - start_time).total_seconds()
         return {
@@ -782,6 +804,7 @@ class PoppiesMasterDataSyncService(PoppiesMatchingMixin, PoppiesPricingGovernanc
             "total_cttk_records": total_records_processed,
             "inventories_updated": stock_updated_count,
             "availability_changed_skus": availability_changed_skus,
+            "quantity_changed_skus": quantity_changed_skus,
             "elapsed_seconds": round(elapsed, 2),
         }
 

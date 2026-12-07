@@ -711,6 +711,53 @@ class ErrorService:
             ComponentHealth(name="Background Sync Workers", status=w_status, details=w_details)
         )
 
+        # 6b. Haravan Inventory Sync (Arito Direct) dedicated telemetry
+        try:
+            from app.modules.haravan.inventory_worker import haravan_inventory_sync_worker
+            from app.services.arito_sql_client import arito_sql_client
+
+            hrv_inv_err = getattr(haravan_inventory_sync_worker, "last_error", None)
+            hrv_inv_fails = int(
+                getattr(haravan_inventory_sync_worker, "consecutive_failures", 0) or 0
+            )
+            hrv_inv_running = bool(
+                getattr(haravan_inventory_sync_worker, "_is_running", False)
+            )
+            hrv_inv_enabled = bool(
+                getattr(settings, "HARAVAN_INVENTORY_SYNC_ENABLED", True)
+            )
+            arito_configured = bool(arito_sql_client.is_configured())
+
+            if hrv_inv_err or hrv_inv_fails > 0:
+                hi_status = "DEGRADED"
+                hi_details = (
+                    f"Lỗi đồng bộ tồn kho Haravan ({hrv_inv_fails} lần liên tiếp): "
+                    f"{str(hrv_inv_err or 'unknown')[:140]}"
+                )
+            elif is_test_env:
+                hi_status = "UP"
+                hi_details = "Haravan Inventory Sync sẵn sàng (Test mode)"
+            elif not hrv_inv_enabled:
+                hi_status = "UP"
+                hi_details = "Đã tắt cấu hình HARAVAN_INVENTORY_SYNC_ENABLED=False"
+            else:
+                hi_status = "UP"
+                hi_details = (
+                    f"Worker {'đang chạy' if hrv_inv_running else 'đang chờ'} · "
+                    f"Arito SQL {'đã cấu hình' if arito_configured else 'chưa bật'}"
+                )
+        except Exception as hi_ex:
+            hi_status = "DEGRADED"
+            hi_details = f"Không thể đọc trạng thái Haravan Inventory Sync: {str(hi_ex)[:100]}"
+
+        components.append(
+            ComponentHealth(
+                name="Haravan Inventory Sync (Arito Direct)",
+                status=hi_status,
+                details=hi_details,
+            )
+        )
+
         # 7. Aggregate Error Log Counts
         today_start = datetime(now.year, now.month, now.day, tzinfo=timezone.utc)
         try:

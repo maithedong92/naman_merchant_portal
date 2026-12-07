@@ -384,6 +384,7 @@ class OrderService:
 
         # 5. Construct Unified Order & Reserve Virtual Stock atomically
         depleted_stock_items: List[Dict[str, Any]] = []
+        reserved_skus_for_haravan: List[str] = []
         stock_warnings: List[Dict[str, Any]] = []
         try:
             order = UnifiedOrder(
@@ -606,6 +607,7 @@ class OrderService:
 
                 if actually_reserved_map:
                     OrderService._store_reserved_qty_snapshot(order, actually_reserved_map)
+                    reserved_skus_for_haravan = list(actually_reserved_map.keys())
                 order.stock_reservation_status = "RESERVED"
 
             # 7. Add Initial History Log
@@ -642,6 +644,15 @@ class OrderService:
                 )
             except Exception as log_ex:
                 logger.warning(f"Failed to record OperationalErrorLog ({warn['error_code']}): {log_ex}")
+
+        # Trigger debounced Haravan inventory sync when virtual stock reservation changes
+        if reserved_skus_for_haravan:
+            try:
+                from app.modules.haravan.inventory_sync_service import haravan_inventory_sync_service
+
+                haravan_inventory_sync_service.schedule_debounced_skus(reserved_skus_for_haravan)
+            except Exception:
+                pass
 
         # Propagate out-of-stock signal across channels to prevent overselling
         if depleted_stock_items:
@@ -939,6 +950,7 @@ class OrderService:
             order.completed_at = effective_completed_at
 
         restocked_items: List[Dict[str, Any]] = []
+        reservation_changed_skus: List[str] = []
 
         snap_qty_map = OrderService._extract_snapshotted_reserved_qty_map(order)
         sku_qty_map = (
@@ -977,6 +989,7 @@ class OrderService:
                                     note=f"Giải phóng giữ tồn ảo hoàn tất đơn {order.order_code}",
                                 )
                             )
+                            reservation_changed_skus.append(sku_val)
                 order.stock_reservation_status = "CONSUMED"
         elif target_status == UnifiedOrderStatus.CANCELLED and current_status != UnifiedOrderStatus.CANCELLED:
             order.cancellation_reason = data.cancellation_reason or data.note
@@ -1010,6 +1023,7 @@ class OrderService:
                                     note=f"Hoàn tồn ảo do hủy đơn {order.order_code}",
                                 )
                             )
+                            reservation_changed_skus.append(sku_val)
                             if was_oos and not inv_obj.is_out_of_stock:
                                 restocked_items.append({
                                     "sku": sku_val,
@@ -1028,6 +1042,14 @@ class OrderService:
         )
         db.add(history)
         await db.commit()
+
+        if reservation_changed_skus:
+            try:
+                from app.modules.haravan.inventory_sync_service import haravan_inventory_sync_service
+
+                haravan_inventory_sync_service.schedule_debounced_skus(reservation_changed_skus)
+            except Exception:
+                pass
 
         # Propagate restocked items back to external channels if any SKU flipped from OOS to available
         if restocked_items:
@@ -1123,6 +1145,7 @@ class OrderService:
         new_sku_qty = await OrderService._aggregate_order_qty_map(list(items_data or []), db, default_qty=0)
 
         stock_sync_items: List[Dict[str, Any]] = []
+        edited_reserved_skus: List[str] = []
         all_skus = sorted(set(old_sku_qty) | set(new_sku_qty))
         updated_reserved_map: Optional[Dict[str, float]] = (
             dict(old_sku_qty) if order.stock_reservation_status == "RESERVED" else None
@@ -1171,6 +1194,7 @@ class OrderService:
                             note=f"Điều chỉnh giữ tồn ảo do sửa đơn {order.order_code} (delta={delta:+g})",
                         )
                     )
+                    edited_reserved_skus.append(sku_val)
                     if (not was_oos and inv_obj.is_out_of_stock) or (was_oos and not inv_obj.is_out_of_stock):
                         stock_sync_items.append(
                             {
@@ -1263,6 +1287,14 @@ class OrderService:
             )
         )
         await db.commit()
+
+        if edited_reserved_skus:
+            try:
+                from app.modules.haravan.inventory_sync_service import haravan_inventory_sync_service
+
+                haravan_inventory_sync_service.schedule_debounced_skus(edited_reserved_skus)
+            except Exception:
+                pass
 
         if stock_sync_items:
             try:

@@ -541,6 +541,13 @@ class InventoryService:
         await db.commit()
         await db.refresh(inv)
 
+        try:
+            from app.modules.haravan.inventory_sync_service import haravan_inventory_sync_service
+
+            haravan_inventory_sync_service.schedule_debounced_skus([prod.sku])
+        except Exception:
+            pass
+
         # 4. Dispatch stock update to ShopeeFood and GrabMart
         sync_results: List[SyncResult] = []
         if payload.sync_to_channels:
@@ -622,6 +629,13 @@ class InventoryService:
         db.add(audit_log)
         await db.commit()
         await db.refresh(inv)
+
+        try:
+            from app.modules.haravan.inventory_sync_service import haravan_inventory_sync_service
+
+            haravan_inventory_sync_service.schedule_debounced_skus([prod.sku])
+        except Exception:
+            pass
 
         sync_results: List[SyncResult] = []
         if sync_to_channels:
@@ -757,6 +771,16 @@ class InventoryService:
             })
 
         await db.commit()
+
+        if channel_stock_items:
+            try:
+                from app.modules.haravan.inventory_sync_service import haravan_inventory_sync_service
+
+                haravan_inventory_sync_service.schedule_debounced_skus(
+                    [item["sku"] for item in channel_stock_items if item.get("sku")]
+                )
+            except Exception:
+                pass
 
         if payload.sync_to_channels and channel_stock_items:
             await InventoryService.dispatch_stock_to_channels(store.id, channel_stock_items, db)

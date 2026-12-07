@@ -27,6 +27,10 @@ from app.core.config import get_settings
 from app.core.database import AsyncSessionLocal
 from app.models.channel import Channel
 from app.models.daily_audit import DailyAuditReport
+from app.models.haravan_inventory import (
+    HaravanInventorySyncSetting,
+    HaravanVariantMapping,
+)
 from app.models.inventory import StoreInventory
 from app.models.operational_error import ErrorSeverity, ErrorStatus, OperationalErrorLog
 from app.models.order import OrderItem, UnifiedOrder, UnifiedOrderStatus
@@ -608,6 +612,8 @@ class DailyAnomalyAuditService:
                 if isinstance(entry, dict)
             }
 
+            haravan_inventory = await self._snapshot_haravan_inventory_health(db)
+
             return {
                 "products": products,
                 "prod_by_sku": prod_by_sku,
@@ -624,7 +630,190 @@ class DailyAnomalyAuditService:
                 "sm_mart_shop_id": mart_shop_id,
                 "sm_default_shop_id": str(getattr(shopeemart_client, "default_shop_id", "") or ""),
                 "sm_is_configured": bool(shopeemart_client.is_configured),
+                "haravan_inventory": haravan_inventory,
             }
+
+    @staticmethod
+    async def _snapshot_haravan_inventory_health(db: AsyncSession) -> Dict[str, Any]:
+        """Read-only SQLite/PG-safe snapshot of Haravan inventory sync setting & variant mappings."""
+        empty_snap: Dict[str, Any] = {
+            "has_setting": False,
+            "auto_sync_enabled": False,
+            "stock_source": "ARITO_DIRECT",
+            "last_stock_sync_at": None,
+            "last_error": None,
+            "total_mappings": 0,
+            "eligible_mappings": 0,
+            "error_count": 0,
+            "skipped_count": 0,
+            "error_samples": [],
+        }
+        try:
+            setting = (
+                await db.execute(
+                    select(HaravanInventorySyncSetting).where(
+                        HaravanInventorySyncSetting.id == "default"
+                    )
+                )
+            ).scalar_one_or_none()
+            total_mappings = int(
+                (
+                    await db.execute(select(func.count(HaravanVariantMapping.id)))
+                ).scalar()
+                or 0
+            )
+            eligible_mappings = int(
+                (
+                    await db.execute(
+                        select(func.count(HaravanVariantMapping.id)).where(
+                            HaravanVariantMapping.is_published == True,
+                            HaravanVariantMapping.sync_eligible == True,
+                        )
+                    )
+                ).scalar()
+                or 0
+            )
+            error_count = int(
+                (
+                    await db.execute(
+                        select(func.count(HaravanVariantMapping.id)).where(
+                            HaravanVariantMapping.last_sync_status == "ERROR"
+                        )
+                    )
+                ).scalar()
+                or 0
+            )
+            skipped_count = int(
+                (
+                    await db.execute(
+                        select(func.count(HaravanVariantMapping.id)).where(
+                            HaravanVariantMapping.last_sync_status == "SKIPPED"
+                        )
+                    )
+                ).scalar()
+                or 0
+            )
+
+            error_samples: List[Dict[str, Any]] = []
+            if error_count > 0 or skipped_count > 0:
+                bad_rows = (
+                    await db.execute(
+                        select(HaravanVariantMapping)
+                        .where(
+                            HaravanVariantMapping.last_sync_status.in_(["ERROR", "SKIPPED"])
+                        )
+                        .order_by(HaravanVariantMapping.sku.asc())
+                        .limit(MAX_SAMPLES_PER_CHECK)
+                    )
+                ).scalars().all()
+                for row in bad_rows:
+                    reason_detail = (
+                        row.last_sync_error
+                        or row.ineligible_reason
+                        or row.last_sync_status
+                        or "ERROR"
+                    )
+                    error_samples.append({
+                        "sku": str(row.sku or row.haravan_variant_id),
+                        "store_code": "HARAVAN",
+                        "detail": (
+                            f"[{row.last_sync_status}] variant={row.haravan_variant_id} "
+                            f"({row.product_title or '--'}): {str(reason_detail)[:160]}"
+                        ),
+                    })
+
+            return {
+                "has_setting": setting is not None,
+                "auto_sync_enabled": bool(setting.auto_sync_enabled) if setting else False,
+                "stock_source": str(setting.stock_source) if setting else "ARITO_DIRECT",
+                "last_stock_sync_at": _as_utc(setting.last_stock_sync_at) if setting else None,
+                "last_error": str(setting.last_error) if (setting and setting.last_error) else None,
+                "total_mappings": total_mappings,
+                "eligible_mappings": eligible_mappings,
+                "error_count": error_count,
+                "skipped_count": skipped_count,
+                "error_samples": error_samples,
+            }
+        except Exception as ex:
+            logger.debug("Skip Haravan inventory snapshot in Daily Audit: %s", ex)
+            return empty_snap
+
+    @staticmethod
+    def _build_haravan_inventory_finding(
+        haravan_inv: Dict[str, Any], now_utc: datetime
+    ) -> Dict[str, Any]:
+        """Build the `HARAVAN_INVENTORY_SYNC_HEALTH` audit finding from snapshot data."""
+        error_count = int(haravan_inv.get("error_count") or 0)
+        skipped_count = int(haravan_inv.get("skipped_count") or 0)
+        last_error = haravan_inv.get("last_error")
+        auto_sync = bool(haravan_inv.get("auto_sync_enabled"))
+        last_sync_at = _as_utc(haravan_inv.get("last_stock_sync_at"))
+        total_mappings = int(haravan_inv.get("total_mappings") or 0)
+        eligible_mappings = int(haravan_inv.get("eligible_mappings") or 0)
+
+        samples = list(haravan_inv.get("error_samples") or [])
+        stale_sync = bool(
+            auto_sync
+            and (last_sync_at is None or last_sync_at < (now_utc - timedelta(hours=STALE_HOURS)))
+        )
+        if last_error:
+            samples.insert(
+                0,
+                {
+                    "sku": "HARAVAN_SYNC",
+                    "store_code": "HARAVAN",
+                    "detail": f"Lỗi đồng bộ gần nhất: {str(last_error)[:180]}",
+                },
+            )
+        if stale_sync:
+            samples.append({
+                "sku": "STALE_SYNC",
+                "store_code": "HARAVAN",
+                "detail": (
+                    f"auto_sync_enabled=True nhưng last_stock_sync_at="
+                    f"{last_sync_at.isoformat() if last_sync_at else 'chưa có'} (>24h)"
+                ),
+            })
+
+        affected = error_count + skipped_count + (1 if last_error else 0) + (1 if stale_sync else 0)
+        if (last_error and auto_sync) or error_count >= 10:
+            severity = "CRITICAL"
+        elif affected > 0:
+            severity = "WARNING"
+        else:
+            severity = "OK"
+
+        summary = (
+            f"Phát hiện {error_count} biến thể ERROR, {skipped_count} biến thể SKIPPED"
+            + (f", lỗi gần nhất: {str(last_error)[:100]}" if last_error else "")
+            + (" (đồng bộ quá 24h)" if stale_sync else "")
+            if affected > 0
+            else (
+                f"Đồng bộ tồn kho Haravan ổn định ({eligible_mappings}/{total_mappings} biến thể đủ ĐK, "
+                f"chế độ {'LIVE' if auto_sync else 'DRY-RUN'})."
+            )
+        )
+        return _make_finding(
+            check_code="HARAVAN_INVENTORY_SYNC_HEALTH",
+            group="INTEGRATIONS",
+            module="HARAVAN",
+            severity=severity,
+            title="Sức khỏe đồng bộ tồn kho Haravan (Arito Direct)",
+            summary=summary,
+            affected_count=affected,
+            samples=samples,
+            recommendation=(
+                "Kiểm tra kết nối Arito SQL Server, Haravan Token và danh sách biến thể "
+                "lỗi/bị loại (HTTP 422) tại mục Đồng Bộ Tồn Kho Haravan."
+            ),
+        )
+
+    async def check_haravan_inventory_sync_health(
+        self, db: AsyncSession
+    ) -> Dict[str, Any]:
+        """Run a standalone read-only health check for Haravan inventory sync mappings."""
+        snap = await self._snapshot_haravan_inventory_health(db)
+        return self._build_haravan_inventory_finding(snap, datetime.now(timezone.utc))
 
     # ------------------------------------------------------------------
     # Group 1: PRICING (POPPIES SSOT)
@@ -1757,7 +1946,7 @@ class DailyAnomalyAuditService:
             for x in aging[:MAX_SAMPLES_PER_CHECK]
         ]
 
-        return [
+        integration_findings = [
             _make_finding(
                 check_code="SHOPEEMART_TOKEN_HEALTH",
                 group="INTEGRATIONS",
@@ -1812,6 +2001,14 @@ class DailyAnomalyAuditService:
                 recommendation="Rà soát và đóng hoặc xử lý triệt để các sự cố quá 24h trong Nhật Ký Sự Cố.",
             ),
         ]
+
+        haravan_inv = snap.get("haravan_inventory") or {}
+        if haravan_inv.get("has_setting") or int(haravan_inv.get("total_mappings") or 0) > 0:
+            integration_findings.append(
+                self._build_haravan_inventory_finding(haravan_inv, now_utc)
+            )
+
+        return integration_findings
 
     # ------------------------------------------------------------------
     # Phase 3: Persistence, Incident Logs Sync & Retention Prune

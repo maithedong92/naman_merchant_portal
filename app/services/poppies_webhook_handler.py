@@ -893,6 +893,12 @@ class PoppiesOutboxWebhookMixin:
 
             ext_sync: List[Dict[str, Any]] = []
             if propagated_skus:
+                try:
+                    from app.modules.haravan.inventory_sync_service import haravan_inventory_sync_service
+
+                    haravan_inventory_sync_service.schedule_debounced_skus(propagated_skus)
+                except Exception:
+                    pass
                 target_channels = (
                     ("GRAB", "SHOPEEFOOD", "SHOPEEMART")
                     if poppies_channel_code == "ALL"
@@ -941,6 +947,7 @@ class PoppiesOutboxWebhookMixin:
         updated_count = 0
         skipped_stale = 0
         propagated_skus: List[str] = []
+        haravan_hook_skus: List[str] = []
 
         for sku in clean_affected_skus:
             prod_stmt = select(Product).where(Product.sku == sku)
@@ -1087,6 +1094,11 @@ class PoppiesOutboxWebhookMixin:
                 or has_inline_price_payload
             ):
                 propagated_skus.append(str(prod.sku))
+            if (
+                conv_changed
+                or (poppies_channel_code == "WEB" and (was_new_mapping or enabled_changed or has_explicit_pub))
+            ):
+                haravan_hook_skus.append(str(prod.sku))
 
         if event_id:
             db.add(
@@ -1117,6 +1129,14 @@ class PoppiesOutboxWebhookMixin:
                 "external_channel_sync": [],
                 "message": f"Sự kiện {event_id} đã được xử lý đồng thời (Idempotent).",
             }
+
+        if haravan_hook_skus:
+            try:
+                from app.modules.haravan.inventory_sync_service import haravan_inventory_sync_service
+
+                haravan_inventory_sync_service.schedule_debounced_skus(haravan_hook_skus)
+            except Exception:
+                pass
 
         ext_sync = (
             await propagate_skus_to_external_channel(

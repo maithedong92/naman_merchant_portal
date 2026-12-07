@@ -276,6 +276,14 @@ class PoppiesPricingGovernanceMixin(PoppiesOutboxWebhookMixin):
 
         await db.commit()
 
+        if poppies_channel_code == "WEB":
+            try:
+                from app.modules.haravan.inventory_sync_service import haravan_inventory_sync_service
+
+                haravan_inventory_sync_service.schedule_debounced_skus([product.sku])
+            except Exception:
+                pass
+
         ext_sync = await propagate_skus_to_external_channel(
             db=db,
             raw_channel_code=poppies_channel_code,
@@ -805,6 +813,14 @@ class PoppiesPricingGovernanceMixin(PoppiesOutboxWebhookMixin):
                         tcvn3_names_fixed += 1
 
         await db.commit()
+
+        if canon_code == "WEB" and changed_skus:
+            try:
+                from app.modules.haravan.inventory_sync_service import haravan_inventory_sync_service
+
+                haravan_inventory_sync_service.schedule_debounced_skus(changed_skus)
+            except Exception:
+                pass
 
         # Propagate changes immediately to external platform adapter (GRAB / SHOPEEFOOD / SHOPEEMART)
         if not auto_propagate:

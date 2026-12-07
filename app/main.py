@@ -157,6 +157,8 @@ async def lifespan(app: FastAPI):
     logger.info(f"✅ Các kênh bán lẻ đã đăng ký: {channel_registry.list_channels()}")
     
     # Start Haravan, Poppies ERP, ShopeeMart, GrabMart & Daily Audit Background Workers
+    from app.modules.haravan.inventory_sync_service import haravan_inventory_sync_service
+    from app.modules.haravan.inventory_worker import haravan_inventory_sync_worker
     from app.modules.haravan.sync_worker import haravan_sync_worker
     from app.services.arito_service import arito_service
     from app.services.daily_audit_worker import daily_audit_worker
@@ -168,6 +170,7 @@ async def lifespan(app: FastAPI):
     from app.services.promotion_sync_worker import promotion_sync_worker
     from app.services.shopeemart_sync_worker import shopeemart_sync_worker
     haravan_sync_worker.start_background_worker()
+    haravan_inventory_sync_worker.start_background_worker()
     poppies_sync_worker.start_background_worker()
     shopeemart_sync_worker.start_background_worker()
     grabmart_sync_worker.start_background_worker()
@@ -182,7 +185,10 @@ async def lifespan(app: FastAPI):
     await _stop_worker(grabmart_sync_worker)
     await _stop_worker(shopeemart_sync_worker)
     await _stop_worker(poppies_sync_worker)
+    await _stop_worker(haravan_inventory_sync_worker)
     await _stop_worker(haravan_sync_worker)
+    await haravan_inventory_sync_service.cancel_pending_debounced_syncs()
+    await haravan_inventory_sync_service.client.close()
     from app.services.poppies_channel_push import cancel_pending_debounced_menu_syncs
     await cancel_pending_debounced_menu_syncs()
     if settings.GRABMART_ENABLED:
