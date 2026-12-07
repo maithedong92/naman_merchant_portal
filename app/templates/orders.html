@@ -135,6 +135,52 @@
         accent-color: #059669;
         cursor: pointer;
     }
+    .channel-dropdown-popover {
+        position: absolute;
+        left: 0;
+        top: calc(100% + 0.375rem);
+        min-width: 14.5rem;
+        width: max-content;
+        max-width: calc(100vw - 2rem);
+        z-index: 60;
+        background-color: #ffffff;
+        border: 1px solid #e2e8f0;
+        border-radius: 0.875rem;
+        padding: 0.375rem;
+        box-shadow: 0 20px 35px -8px rgba(15, 23, 42, 0.16), 0 8px 14px -4px rgba(15, 23, 42, 0.08);
+    }
+    .channel-dropdown-option {
+        width: 100%;
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 0.625rem;
+        padding: 0.5rem 0.75rem;
+        border-radius: 0.625rem;
+        font-size: 0.75rem;
+        line-height: 1rem;
+        font-weight: 600;
+        color: #334155;
+        text-align: left;
+        transition: background-color 0.12s ease, color 0.12s ease;
+    }
+    .channel-dropdown-option:hover {
+        background-color: #f1f5f9;
+        color: #0f172a;
+    }
+    .channel-dropdown-option.is-active {
+        background-color: #0f172a;
+        color: #ffffff;
+        font-weight: 700;
+    }
+    .channel-dropdown-chevron {
+        width: 0.875rem;
+        height: 0.875rem;
+        transition: transform 0.15s ease;
+    }
+    .channel-dropdown-chevron.is-open {
+        transform: rotate(180deg);
+    }
     @media print {
         body {
             background: #ffffff !important;
@@ -401,28 +447,51 @@
 
     <!-- Filter Pills, Dropdowns, Search & View Switcher -->
     <div class="bg-white rounded-2xl border border-slate-200/80 p-3.5 apple-shadow flex flex-col lg:flex-row lg:items-center justify-between gap-3">
-        <!-- Channel Filter Pills -->
+        <!-- Channel Dropdown & Quick Action Filters -->
         <div class="flex flex-wrap items-center gap-2" id="channel-filter-pills">
-            <button onclick="setChannelFilter('')" class="channel-pill px-4 py-2 rounded-xl text-xs font-bold transition-all bg-slate-900 text-white shadow-sm flex items-center space-x-1.5" data-channel="">
-                <span>Tất cả sàn</span>
-                <span id="platform-urgent-badge" class="hidden px-1.5 py-0.5 rounded-full bg-rose-500 text-white text-[10px] font-mono font-bold animate-pulse">0</span>
-            </button>
-            <button onclick="setChannelFilter('SHOPEEFOOD')" class="channel-pill px-4 py-2 rounded-xl text-xs font-semibold bg-slate-100 text-slate-700 hover:bg-slate-200/70 transition-all flex items-center space-x-1.5" data-channel="SHOPEEFOOD">
-                <span class="w-2 h-2 rounded-full bg-orange-500"></span>
-                <span>ShopeeFood</span>
-            </button>
-            <button onclick="setChannelFilter('GRABMART')" class="channel-pill px-4 py-2 rounded-xl text-xs font-semibold bg-slate-100 text-slate-700 hover:bg-slate-200/70 transition-all flex items-center space-x-1.5" data-channel="GRABMART">
-                <span class="w-2 h-2 rounded-full bg-emerald-500"></span>
-                <span>GrabMart</span>
-            </button>
-            <button onclick="setChannelFilter('SHOPEEMART')" class="channel-pill px-4 py-2 rounded-xl text-xs font-semibold bg-slate-100 text-slate-700 hover:bg-slate-200/70 transition-all flex items-center space-x-1.5" data-channel="SHOPEEMART">
-                <span class="w-2 h-2 rounded-full bg-pink-500"></span>
-                <span>ShopeeMart</span>
-            </button>
-            <button id="btn-haravan-filter" onclick="setChannelFilter('HARAVAN')" class="channel-pill px-4 py-2 rounded-xl text-xs font-semibold bg-slate-100 text-slate-700 hover:bg-slate-200/70 transition-all flex items-center space-x-1.5" data-channel="HARAVAN">
-                <span class="w-2 h-2 rounded-full bg-blue-500"></span>
-                <span>Haravan Omnichannel</span>
-            </button>
+            <div class="relative inline-flex items-center" id="channel-dropdown-wrap">
+                <button type="button" id="btn-channel-dropdown" onclick="toggleChannelDropdown(event)" aria-haspopup="listbox" aria-expanded="false" aria-controls="channel-dropdown-menu" class="px-4 py-2 rounded-xl text-xs font-semibold bg-slate-100 text-slate-700 hover:bg-slate-200/70 transition-all flex items-center space-x-1.5" title="Chọn sàn / kênh bán hàng">
+                    <span id="channel-dropdown-dot" class="w-2 h-2 rounded-full bg-blue-500 shrink-0"></span>
+                    <span id="channel-dropdown-label">Haravan Omnichannel</span>
+                    <span id="platform-urgent-badge" class="hidden px-1.5 py-0.5 rounded-full bg-rose-500 text-white text-[10px] font-mono font-bold animate-pulse" title="Đơn chờ duyệt trên các sàn">0</span>
+                    <svg id="channel-dropdown-chevron" class="channel-dropdown-chevron shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                        <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 9l-7 7-7-7"/>
+                    </svg>
+                </button>
+                <div id="channel-dropdown-menu" role="listbox" class="channel-dropdown-popover hidden" onclick="event.stopPropagation()">
+                    <button type="button" role="option" aria-selected="false" data-channel="" onclick="selectChannelFromDropdown('')" class="channel-dropdown-option">
+                        <span class="flex items-center gap-2">
+                            <span class="w-2 h-2 rounded-full bg-slate-400 shrink-0"></span>
+                            <span>Tất cả sàn</span>
+                        </span>
+                        <span id="platform-urgent-badge-option" class="hidden px-1.5 py-0.5 rounded-full bg-rose-500 text-white text-[10px] font-mono font-bold">0</span>
+                    </button>
+                    <button type="button" role="option" aria-selected="false" data-channel="SHOPEEFOOD" onclick="selectChannelFromDropdown('SHOPEEFOOD')" class="channel-dropdown-option">
+                        <span class="flex items-center gap-2">
+                            <span class="w-2 h-2 rounded-full bg-orange-500 shrink-0"></span>
+                            <span>ShopeeFood</span>
+                        </span>
+                    </button>
+                    <button type="button" role="option" aria-selected="false" data-channel="GRABMART" onclick="selectChannelFromDropdown('GRABMART')" class="channel-dropdown-option">
+                        <span class="flex items-center gap-2">
+                            <span class="w-2 h-2 rounded-full bg-emerald-500 shrink-0"></span>
+                            <span>GrabMart</span>
+                        </span>
+                    </button>
+                    <button type="button" role="option" aria-selected="false" data-channel="SHOPEEMART" onclick="selectChannelFromDropdown('SHOPEEMART')" class="channel-dropdown-option">
+                        <span class="flex items-center gap-2">
+                            <span class="w-2 h-2 rounded-full bg-pink-500 shrink-0"></span>
+                            <span>ShopeeMart</span>
+                        </span>
+                    </button>
+                    <button type="button" id="btn-haravan-filter" role="option" aria-selected="false" data-channel="HARAVAN" onclick="selectChannelFromDropdown('HARAVAN')" class="channel-dropdown-option">
+                        <span class="flex items-center gap-2">
+                            <span class="w-2 h-2 rounded-full bg-blue-500 shrink-0"></span>
+                            <span>Haravan Omnichannel</span>
+                        </span>
+                    </button>
+                </div>
+            </div>
 
             <span class="text-slate-200 mx-1">|</span>
 
@@ -1805,6 +1874,15 @@
                             urgentBadge.classList.add('hidden');
                         }
                     }
+                    const urgentOptionBadge = document.getElementById('platform-urgent-badge-option');
+                    if (urgentOptionBadge) {
+                        urgentOptionBadge.textContent = total;
+                        if (total > 0) {
+                            urgentOptionBadge.classList.remove('hidden');
+                        } else {
+                            urgentOptionBadge.classList.add('hidden');
+                        }
+                    }
                     syncPendingReminderTimer(total);
                 }
             }
@@ -2020,6 +2098,15 @@
                 urgentBadge.classList.remove('hidden');
             } else {
                 urgentBadge.classList.add('hidden');
+            }
+        }
+        const urgentOptionBadge = document.getElementById('platform-urgent-badge-option');
+        if (urgentOptionBadge) {
+            urgentOptionBadge.textContent = pendingTotal;
+            if (pendingTotal > 0) {
+                urgentOptionBadge.classList.remove('hidden');
+            } else {
+                urgentOptionBadge.classList.add('hidden');
             }
         }
         syncPendingReminderTimer(pendingTotal);
@@ -2960,7 +3047,86 @@
         loadOrdersFeed();
     }
 
+    const CHANNEL_FILTER_META = {
+        '': { label: 'Tất cả sàn', dotClass: 'bg-slate-400' },
+        'SHOPEEFOOD': { label: 'ShopeeFood', dotClass: 'bg-orange-500' },
+        'GRABMART': { label: 'GrabMart', dotClass: 'bg-emerald-500' },
+        'SHOPEEMART': { label: 'ShopeeMart', dotClass: 'bg-pink-500' },
+        'HARAVAN': { label: 'Haravan Omnichannel', dotClass: 'bg-blue-500' }
+    };
+
+    function toggleChannelDropdown(event) {
+        if (event && typeof event.stopPropagation === 'function') {
+            event.stopPropagation();
+        }
+        const menu = document.getElementById('channel-dropdown-menu');
+        const btn = document.getElementById('btn-channel-dropdown');
+        const chev = document.getElementById('channel-dropdown-chevron');
+        if (!menu || !btn) return;
+        const willOpen = menu.classList.contains('hidden');
+        menu.classList.toggle('hidden', !willOpen);
+        btn.setAttribute('aria-expanded', willOpen ? 'true' : 'false');
+        if (chev) chev.classList.toggle('is-open', willOpen);
+    }
+
+    function closeChannelDropdown() {
+        const menu = document.getElementById('channel-dropdown-menu');
+        const btn = document.getElementById('btn-channel-dropdown');
+        const chev = document.getElementById('channel-dropdown-chevron');
+        if (menu && !menu.classList.contains('hidden')) {
+            menu.classList.add('hidden');
+        }
+        if (btn) btn.setAttribute('aria-expanded', 'false');
+        if (chev) chev.classList.remove('is-open');
+    }
+
+    function selectChannelFromDropdown(channelCode) {
+        closeChannelDropdown();
+        setChannelFilter(channelCode);
+    }
+
+    function initChannelDropdownControls() {
+        if (typeof document !== 'undefined' && !document._umpChannelDropdownBound) {
+            document._umpChannelDropdownBound = true;
+            document.addEventListener('click', (e) => {
+                const wrap = document.getElementById('channel-dropdown-wrap');
+                if (wrap && !wrap.contains(e.target)) {
+                    closeChannelDropdown();
+                }
+            });
+            document.addEventListener('keydown', (e) => {
+                if (e && e.key === 'Escape') {
+                    closeChannelDropdown();
+                }
+            });
+        }
+    }
+
     function updateChannelPillsActive(activeKey) {
+        const dropdownBtn = document.getElementById('btn-channel-dropdown');
+        const dropdownLabel = document.getElementById('channel-dropdown-label');
+        const dropdownDot = document.getElementById('channel-dropdown-dot');
+        const isDropdownChannel = Object.prototype.hasOwnProperty.call(CHANNEL_FILTER_META, activeKey);
+
+        if (dropdownBtn) {
+            if (isDropdownChannel) {
+                dropdownBtn.className = "px-4 py-2 rounded-xl text-xs font-bold transition-all bg-slate-900 text-white shadow-sm flex items-center space-x-1.5";
+            } else {
+                dropdownBtn.className = "px-4 py-2 rounded-xl text-xs font-semibold bg-slate-100 text-slate-700 hover:bg-slate-200/70 transition-all flex items-center space-x-1.5";
+            }
+        }
+        const metaKey = isDropdownChannel ? activeKey : 'HARAVAN';
+        const meta = CHANNEL_FILTER_META[metaKey] || CHANNEL_FILTER_META[''];
+        if (dropdownLabel) dropdownLabel.textContent = meta.label;
+        if (dropdownDot) dropdownDot.className = `w-2 h-2 rounded-full ${meta.dotClass} shrink-0`;
+
+        document.querySelectorAll('#channel-dropdown-menu .channel-dropdown-option').forEach(opt => {
+            const optKey = opt.getAttribute('data-channel');
+            const selected = isDropdownChannel && optKey === activeKey;
+            opt.classList.toggle('is-active', selected);
+            opt.setAttribute('aria-selected', selected ? 'true' : 'false');
+        });
+
         document.querySelectorAll('.channel-pill').forEach(btn => {
             const btnKey = btn.getAttribute('data-channel');
             if (btnKey === activeKey) {
@@ -6995,6 +7161,7 @@
     // Initialize Page
     document.addEventListener('DOMContentLoaded', async () => {
         initOrderSoundControls();
+        initChannelDropdownControls();
         updateViewModeButtons();
         updatePipelineTabsUI('');
         updateStatusDropdown(currentFilter.is_haravan);
