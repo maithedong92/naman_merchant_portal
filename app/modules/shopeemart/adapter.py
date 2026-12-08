@@ -5,6 +5,7 @@ import logging
 import traceback
 from typing import Any, Dict, List, Optional, Tuple
 from sqlalchemy import select
+from sqlalchemy.exc import InterfaceError, OperationalError, PendingRollbackError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 from sqlalchemy.orm.attributes import flag_modified
@@ -1248,9 +1249,7 @@ class ShopeeMartChannelAdapter(BaseChannelAdapter):
             except Exception as detail_ex:
                 logger.warning(f"Could not enrich ShopeeMart order {order_sn} via get_order_detail: {detail_ex}")
 
-        auto_confirm = await channel_service.is_feature_enabled(self.channel_code, "auto_confirm_enabled", db)
-
-        # Standard Shopee status mapping
+        # Snapshot status / address / items before DB transaction so HTTP calls never keep a DB tx open
         raw_status = str(data.get("status") or data.get("order_status") or "READY_TO_SHIP").strip().upper()
         status_map = {
             "UNPAID": UnifiedOrderStatus.PENDING,
@@ -1264,17 +1263,6 @@ class ShopeeMartChannelAdapter(BaseChannelAdapter):
             "CANCELLED": UnifiedOrderStatus.CANCELLED,
             "IN_CANCEL": UnifiedOrderStatus.CANCELLED,
         }
-        # Terminal and post-acceptance progression states take priority over auto_confirm
-        if raw_status in ("CANCELLED", "IN_CANCEL"):
-            order_status = UnifiedOrderStatus.CANCELLED
-        elif raw_status in ("COMPLETED", "TO_RETURN", "SHIPPED", "TO_CONFIRM_RECEIVE", "PROCESSED"):
-            order_status = status_map[raw_status]
-        elif raw_status == "UNPAID":
-            order_status = UnifiedOrderStatus.PENDING
-        elif auto_confirm:
-            order_status = UnifiedOrderStatus.ACCEPTED
-        else:
-            order_status = status_map.get(raw_status, UnifiedOrderStatus.ACCEPTED)
 
         # Recipient address details (do not hardcode placeholder strings)
         recipient = data.get("recipient_address", {})
@@ -1325,72 +1313,100 @@ class ShopeeMartChannelAdapter(BaseChannelAdapter):
             if data.get(meta_k) is not None and meta_k not in raw_payload_to_store:
                 raw_payload_to_store[meta_k] = data[meta_k]
 
-        order_data = {
-            "display_order_id": order_sn[-8:] if len(order_sn) >= 8 else order_sn,
-            "initial_status": order_status,
-            "subtotal_amount": subtotal_amt,
-            "discount_amount": float(data.get("seller_discount", 0.0)),
-            "delivery_fee": float(data.get("actual_shipping_fee", 0.0)),
-            "total_amount": total_amt,
-            "customer_name": customer_name,
-            "customer_phone": customer_phone,
-            "delivery_address": full_addr,
-            "order_time": order_time,
-            "raw_payload": raw_payload_to_store
-        }
-
         try:
-            order, created = await OrderService.create_or_get_inbound_order(
-                channel_code=self.channel_code,
-                partner_store_id=shop_id,
-                channel_order_id=order_sn,
-                order_data=order_data,
-                items_data=items_data,
-                db=db
-            )
+            order = None
+            created = False
+            for attempt in range(2):
+                try:
+                    auto_confirm = await channel_service.is_feature_enabled(self.channel_code, "auto_confirm_enabled", db)
+                    if raw_status in ("CANCELLED", "IN_CANCEL"):
+                        order_status = UnifiedOrderStatus.CANCELLED
+                    elif raw_status in ("COMPLETED", "TO_RETURN", "SHIPPED", "TO_CONFIRM_RECEIVE", "PROCESSED"):
+                        order_status = status_map[raw_status]
+                    elif raw_status == "UNPAID":
+                        order_status = UnifiedOrderStatus.PENDING
+                    elif auto_confirm:
+                        order_status = UnifiedOrderStatus.ACCEPTED
+                    else:
+                        order_status = status_map.get(raw_status, UnifiedOrderStatus.ACCEPTED)
 
-            # Enrich existing order metadata when re-polled with richer logistics/COD/address details
-            meta_updated = False
-            if not created:
-                has_rich_meta = any(data.get(k) is not None for k in ("shipping_carrier", "cod", "package_list", "recipient_address"))
-                if has_rich_meta:
-                    prev_raw = dict(order.raw_payload) if isinstance(getattr(order, "raw_payload", None), dict) else {}
-                    merged_raw = {**prev_raw, **raw_payload_to_store}
-                    if merged_raw != prev_raw:
-                        order.raw_payload = merged_raw
-                        meta_updated = True
-                if customer_name and not getattr(order, "customer_name", None):
-                    order.customer_name = customer_name
-                    meta_updated = True
-                if customer_phone and not getattr(order, "customer_phone", None):
-                    order.customer_phone = customer_phone
-                    meta_updated = True
-                if full_addr and not getattr(order, "delivery_address", None):
-                    order.delivery_address = full_addr
-                    meta_updated = True
+                    order_data = {
+                        "display_order_id": order_sn[-8:] if len(order_sn) >= 8 else order_sn,
+                        "initial_status": order_status,
+                        "subtotal_amount": subtotal_amt,
+                        "discount_amount": float(data.get("seller_discount", 0.0)),
+                        "delivery_fee": float(data.get("actual_shipping_fee", 0.0)),
+                        "total_amount": total_amt,
+                        "customer_name": customer_name,
+                        "customer_phone": customer_phone,
+                        "delivery_address": full_addr,
+                        "order_time": order_time,
+                        "raw_payload": raw_payload_to_store
+                    }
 
-            # If order already existed and status changed, update its status (ignore stale/out-of-order statuses)
-            if not created and order.status != order_status:
-                if OrderService.is_valid_transition(order.status, order_status):
-                    order = await OrderService.update_order_status(
-                        order_id=order.id,
-                        payload=OrderStatusUpdateSchema(
-                            new_status=order_status,
-                            note=f"ShopeeMart Webhook status update: {raw_status}",
-                            changed_by="SHOPEEMART_WEBHOOK",
-                        ),
-                        db=db,
-                        sync_to_channel=False
+                    order, created = await OrderService.create_or_get_inbound_order(
+                        channel_code=self.channel_code,
+                        partner_store_id=shop_id,
+                        channel_order_id=order_sn,
+                        order_data=order_data,
+                        items_data=items_data,
+                        db=db
                     )
-                else:
-                    logger.info(
-                        f"Bỏ qua webhook ShopeeMart trạng thái cũ/ngoài thứ tự cho đơn {order_sn}: "
-                        f"{order.status.value} -> {order_status.value}"
-                    )
-                    if meta_updated:
+
+                    # Enrich existing order metadata when re-polled with richer logistics/COD/address details
+                    meta_updated = False
+                    if not created:
+                        has_rich_meta = any(data.get(k) is not None for k in ("shipping_carrier", "cod", "package_list", "recipient_address"))
+                        if has_rich_meta:
+                            prev_raw = dict(order.raw_payload) if isinstance(getattr(order, "raw_payload", None), dict) else {}
+                            merged_raw = {**prev_raw, **raw_payload_to_store}
+                            if merged_raw != prev_raw:
+                                order.raw_payload = merged_raw
+                                meta_updated = True
+                        if customer_name and not getattr(order, "customer_name", None):
+                            order.customer_name = customer_name
+                            meta_updated = True
+                        if customer_phone and not getattr(order, "customer_phone", None):
+                            order.customer_phone = customer_phone
+                            meta_updated = True
+                        if full_addr and not getattr(order, "delivery_address", None):
+                            order.delivery_address = full_addr
+                            meta_updated = True
+
+                    # If order already existed and status changed, update its status (ignore stale/out-of-order statuses)
+                    if not created and order.status != order_status:
+                        if OrderService.is_valid_transition(order.status, order_status):
+                            order = await OrderService.update_order_status(
+                                order_id=order.id,
+                                payload=OrderStatusUpdateSchema(
+                                    new_status=order_status,
+                                    note=f"ShopeeMart Webhook status update: {raw_status}",
+                                    changed_by="SHOPEEMART_WEBHOOK",
+                                ),
+                                db=db,
+                                sync_to_channel=False
+                            )
+                        else:
+                            logger.info(
+                                f"Bỏ qua webhook ShopeeMart trạng thái cũ/ngoài thứ tự cho đơn {order_sn}: "
+                                f"{order.status.value} -> {order_status.value}"
+                            )
+                            if meta_updated:
+                                await db.commit()
+                    elif meta_updated:
                         await db.commit()
-            elif meta_updated:
-                await db.commit()
+                    break
+                except (PendingRollbackError, OperationalError, InterfaceError) as db_ex:
+                    if attempt == 0:
+                        logger.warning(
+                            f"Transient/stale DB connection on ShopeeMart order {order_sn}, rolling back & retrying once: {db_ex}"
+                        )
+                        try:
+                            await db.rollback()
+                        except Exception:
+                            pass
+                        continue
+                    raise
 
             return {
                 "code": 0,
@@ -1625,10 +1641,20 @@ class ShopeeMartChannelAdapter(BaseChannelAdapter):
                     }).encode("utf-8")
                     wh_res = await self.handle_order_webhook({}, synth_payload, db)
                     if wh_res.get("code") == 0:
+                        if isinstance(db, AsyncSession):
+                            try:
+                                await db.commit()
+                            except Exception:
+                                await db.rollback()
                         if wh_res.get("created"):
                             newly_created += 1
                         else:
                             status_synced += 1
+                    elif isinstance(db, AsyncSession):
+                        try:
+                            await db.rollback()
+                        except Exception:
+                            pass
             except Exception as ex:
                 logger.warning(f"Polling ShopeeMart orders for shop {s_id} encountered error: {ex}")
                 errors.append({"shop_id": str(s_id), "error": str(ex)})

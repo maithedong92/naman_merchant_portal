@@ -1616,7 +1616,7 @@ class DailyAnomalyAuditService:
                     )
                     if eff_p < int(MIN_SAFE_CHANNEL_PRICE_VND):
                         continue
-                    cat_map = _resolve_grab_category(p["category_code"])
+                    cat_map = _resolve_grab_category(p["category_code"], p.get("name"))
                     sub_id = cat_map["sub_id"]
                     cur = subcat_counts[sub_id]
                     if cur >= GRABMART_SUBCATEGORY_CAP:

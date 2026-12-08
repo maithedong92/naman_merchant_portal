@@ -11,6 +11,14 @@ from app.core.exceptions import ExternalChannelError, ValidationError
 logger = logging.getLogger("naman_portal.modules.grabmart")
 settings = get_settings()
 
+_TRANSIENT_HTTP_ERRORS = (
+    httpx.ConnectError,
+    httpx.TimeoutException,
+    httpx.NetworkError,
+    httpx.RemoteProtocolError,
+)
+_TRANSIENT_RETRY_DELAYS = (0.5, 1.2)
+
 GRABMART_EDIT_ERROR_MESSAGES: Dict[str, str] = {
     "nothing changed": "Không có thay đổi nào so với đơn hàng hiện tại trên GrabMart.",
     "can't remove all items": "Không thể xóa toàn bộ sản phẩm trong đơn GrabMart (phải còn ít nhất 1 món).",
@@ -100,16 +108,28 @@ class GrabMartClient:
         }
 
         client = self._get_http_client()
-        try:
-            resp = await client.post(token_url, json=payload, timeout=10.0)
-            resp.raise_for_status()
-            data = resp.json()
-            self._cached_token = data["access_token"]
-            self._token_expires_at = now + data.get("expires_in", 3600)
-            return self._cached_token
-        except Exception as ex:
-            logger.error(f"Failed to fetch GrabMart OAuth token: {str(ex)}")
-            raise
+        max_attempts = len(_TRANSIENT_RETRY_DELAYS) + 1
+        for attempt in range(max_attempts):
+            try:
+                resp = await client.post(token_url, json=payload, timeout=10.0)
+                resp.raise_for_status()
+                data = resp.json()
+                self._cached_token = data["access_token"]
+                self._token_expires_at = now + data.get("expires_in", 3600)
+                return self._cached_token
+            except _TRANSIENT_HTTP_ERRORS as ex:
+                if attempt < max_attempts - 1:
+                    delay = _TRANSIENT_RETRY_DELAYS[attempt]
+                    logger.warning(
+                        f"GrabMart transient OAuth error ({type(ex).__name__}: {ex}); retrying in {delay}s..."
+                    )
+                    await asyncio.sleep(delay)
+                    continue
+                logger.error(f"Failed to fetch GrabMart OAuth token: {str(ex)}")
+                raise
+            except Exception as ex:
+                logger.error(f"Failed to fetch GrabMart OAuth token: {str(ex)}")
+                raise
 
     async def call_api(
         self,
@@ -133,21 +153,32 @@ class GrabMartClient:
         }
 
         client = self._get_http_client()
-        try:
-            resp = await client.request(
-                method=method,
-                url=url,
-                headers=headers,
-                json=body,
-                params=params,
-                timeout=15.0,
-            )
-            resp.raise_for_status()
-            return resp.json() if resp.content else {}
-        except httpx.HTTPStatusError as ex:
-            err_detail = ex.response.text
-            logger.error(f"GrabMart API Error [{ex.response.status_code}] on {method} {url}: {err_detail}")
-            raise
+        max_attempts = len(_TRANSIENT_RETRY_DELAYS) + 1
+        for attempt in range(max_attempts):
+            try:
+                resp = await client.request(
+                    method=method,
+                    url=url,
+                    headers=headers,
+                    json=body,
+                    params=params,
+                    timeout=15.0,
+                )
+                resp.raise_for_status()
+                return resp.json() if resp.content else {}
+            except httpx.HTTPStatusError as ex:
+                err_detail = ex.response.text
+                logger.error(f"GrabMart API Error [{ex.response.status_code}] on {method} {url}: {err_detail}")
+                raise
+            except _TRANSIENT_HTTP_ERRORS as ex:
+                if attempt < max_attempts - 1:
+                    delay = _TRANSIENT_RETRY_DELAYS[attempt]
+                    logger.warning(
+                        f"GrabMart transient network error on {method} {endpoint} ({type(ex).__name__}: {ex}); retrying in {delay}s..."
+                    )
+                    await asyncio.sleep(delay)
+                    continue
+                raise
 
     # ==========================================================================
     # 1. Menu & Catalog Management

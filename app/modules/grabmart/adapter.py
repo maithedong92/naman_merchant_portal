@@ -133,11 +133,29 @@ GRAB_CATEGORY_MAPPING = {
         "sub_id": "VNITEDP20200727081116016865",
         "sub_name": "Thịt tươi",
     },
+    "SEAFOOD": {
+        "cat_id": "VNITEDP20200727031357010717",
+        "cat_name": "Thịt, cá, trứng, hải sản",
+        "sub_id": "VNITEDP20200727081452018059",
+        "sub_name": "Hải sản tươi",
+    },
+    "EGGS": {
+        "cat_id": "VNITEDP20200727031357010717",
+        "cat_name": "Thịt, cá, trứng, hải sản",
+        "sub_id": "VNITEDP20200710074423010768",
+        "sub_name": "Trứng",
+    },
     "FRUITS_VEGGIES": {
         "cat_id": "VNITEDP20200727031221010048",
         "cat_name": "Rau củ trái cây",
         "sub_id": "VNITEDP20200727045036014942",
         "sub_name": "Rau tươi",
+    },
+    "FRUITS": {
+        "cat_id": "VNITEDP20200727031221010048",
+        "cat_name": "Rau củ trái cây",
+        "sub_id": "VNITEDP20200727044841017463",
+        "sub_name": "Trái cây tươi",
     },
     "DAIRY_DELI": {
         "cat_id": "VNITEDP20200708074635013756",
@@ -145,17 +163,179 @@ GRAB_CATEGORY_MAPPING = {
         "sub_id": "VNITEDP20200727043627011817",
         "sub_name": "Bơ các loại",
     },
+    "CHEESE": {
+        "cat_id": "VNITEDP20200708074635013756",
+        "cat_name": "Sữa và các chế phẩm từ sữa",
+        "sub_id": "VNITEDP20200727043516014913",
+        "sub_name": "Phô mai",
+    },
+    "MILK_YOGURT": {
+        "cat_id": "VNITEDP20200708074635013756",
+        "cat_name": "Sữa và các chế phẩm từ sữa",
+        "sub_id": "VNITEDP20200727043455012404",
+        "sub_name": "Sữa chua",
+    },
+    "PLANT_MILK": {
+        "cat_id": "VNITEDP20200708074635013756",
+        "cat_name": "Sữa và các chế phẩm từ sữa",
+        "sub_id": "VNITEDP20200727043031018461",
+        "sub_name": "Sữa hạt",
+    },
+    "FROZEN": {
+        "cat_id": "VNITEDP20200727031208017828",
+        "cat_name": "Thực phẩm đông lạnh và đã sơ chế",
+        "sub_id": "VNITEDP20200727065352019258",
+        "sub_name": "Thực phẩm chế biến sẵn đông lạnh (Chưa được nấu chín)",
+    },
+    "ICE_CREAM": {
+        "cat_id": "VNITEDP20200727031208017828",
+        "cat_name": "Thực phẩm đông lạnh và đã sơ chế",
+        "sub_id": "VNITEDP20200727044159015182",
+        "sub_name": "Kem cây, kem hộp đông lạnh",
+    },
+    "OILS_VINEGAR": {
+        "cat_id": "VNITEDP20200727031420018742",
+        "cat_name": "Dầu ăn, nước chấm, gia vị",
+        "sub_id": "VNITEDP20200727083021017605",
+        "sub_name": "Dầu ăn, dấm",
+    },
+    "SAUCES": {
+        "cat_id": "VNITEDP20200727031420018742",
+        "cat_name": "Dầu ăn, nước chấm, gia vị",
+        "sub_id": "VNITEDP20200727083257018507",
+        "sub_name": "Sốt",
+    },
+    "SEASONINGS": {
+        "cat_id": "VNITEDP20200727031420018742",
+        "cat_name": "Dầu ăn, nước chấm, gia vị",
+        "sub_id": "VNITEDP20200727083223016683",
+        "sub_name": "Gia vị",
+    },
+    "HONEY_JAM": {
+        "cat_id": "VNITEDP20200727031420018742",
+        "cat_name": "Dầu ăn, nước chấm, gia vị",
+        "sub_id": "VNITEDP20200727083347012228",
+        "sub_name": "Mật ong",
+    },
+    "BAKING_INGREDIENTS": {
+        "cat_id": "VNITEDP20200727031420018742",
+        "cat_name": "Dầu ăn, nước chấm, gia vị",
+        "sub_id": "VNITEDP20200727083428018745",
+        "sub_name": "Nguyên liệu làm bánh",
+    },
+    "SNACKS_DRIED": {
+        "cat_id": "VNITEDP20200708074509017555",
+        "cat_name": "Bánh kẹo, đồ ăn vặt các loại",
+        "sub_id": "VNITEDP20200708074525015003",
+        "sub_name": "Trái cây sấy, hạt khô (có thể ăn liền)",
+    },
+    "BAKERY_CAKES": {
+        "cat_id": "VNITEDP20200708074509017555",
+        "cat_name": "Bánh kẹo, đồ ăn vặt các loại",
+        "sub_id": "VNITEDP20200727034630017026",
+        "sub_name": "Bánh mềm, bánh tươi",
+    },
+    "CHOCOLATE_CANDY": {
+        "cat_id": "VNITEDP20200708074509017555",
+        "cat_name": "Bánh kẹo, đồ ăn vặt các loại",
+        "sub_id": "VNITEDP20200727035000019257",
+        "sub_name": "Bánh/thanh ngũ cốc",
+    },
+    "CEREAL_GRAINS": {
+        "cat_id": "VNITEDP20200727031233013595",
+        "cat_name": "Đồ khô & Thực phẩm đóng gói",
+        "sub_id": "VNITEDP20200727055549017148",
+        "sub_name": "Hạt/Bột ngũ cốc",
+    },
+    "BEANS_NUTS": {
+        "cat_id": "VNITEDP20200727031233013595",
+        "cat_name": "Đồ khô & Thực phẩm đóng gói",
+        "sub_id": "VNITEDP20200727064603013582",
+        "sub_name": "Các loại đậu hạt khô",
+    },
+    "RICE": {
+        "cat_id": "VNITEDP20200727031233013595",
+        "cat_name": "Đồ khô & Thực phẩm đóng gói",
+        "sub_id": "VNITEDP20200727062609010032",
+        "sub_name": "Gạo",
+    },
     "BAKERY_PANTRY": {
         "cat_id": "VNITEDP20200727031233013595",
         "cat_name": "Đồ khô & Thực phẩm đóng gói",
         "sub_id": "VNITEDP20200727065551016731",
         "sub_name": "Mì, nui, bún khô",
     },
+    "CANNED": {
+        "cat_id": "VNITEDP20200727031246011958",
+        "cat_name": "Đồ hộp",
+        "sub_id": "VNITEDP20200727070223017359",
+        "sub_name": "Rau củ đóng hộp",
+    },
     "WINE_BEVERAGES": {
         "cat_id": "VNITEDP20200724103117010195",
         "cat_name": "Đồ uống",
         "sub_id": "VNITEDP20200727042952015426",
         "sub_name": "Nước",
+    },
+    "COFFEE": {
+        "cat_id": "VNITEDP20200724103117010195",
+        "cat_name": "Đồ uống",
+        "sub_id": "VNITEDP20200727035916012077",
+        "sub_name": "Bột cà phê",
+    },
+    "TEA": {
+        "cat_id": "VNITEDP20200724103117010195",
+        "cat_name": "Đồ uống",
+        "sub_id": "VNITEDP20200727040113011363",
+        "sub_name": "Bột/gói trà",
+    },
+    "WINE_ALCOHOL": {
+        "cat_id": "VNITEDP20200727030918015871",
+        "cat_name": "Đồ uống có cồn",
+        "sub_id": "VNITEDP20200727033535017419",
+        "sub_name": "Rượu vang",
+    },
+    "BEER": {
+        "cat_id": "VNITEDP20200727030918015871",
+        "cat_name": "Đồ uống có cồn",
+        "sub_id": "VNITEDP20200727032928012154",
+        "sub_name": "Bia",
+    },
+    "PERSONAL_CARE": {
+        "cat_id": "VNITEDP20200727031432011829",
+        "cat_name": "Chăm sóc cá nhân & Làm đẹp",
+        "sub_id": "VNITEDP20200727072354012262",
+        "sub_name": "Chăm sóc da mặt",
+    },
+    "HOME_CARE": {
+        "cat_id": "VNITEDP20200727031312017742",
+        "cat_name": "Chăm sóc nhà cửa và đời sống",
+        "sub_id": "VNITEDP20200727073721016828",
+        "sub_name": "Dụng cụ và dung dịch vệ sinh chén bát",
+    },
+    "KITCHEN": {
+        "cat_id": "VNITEDP20240428074503014889",
+        "cat_name": "Bếp & Phòng ăn",
+        "sub_id": "VNITEDP20240502070453010756",
+        "sub_name": "Dụng cụ nấu ăn",
+    },
+    "HEALTH": {
+        "cat_id": "VNITEDP20200727031258019981",
+        "cat_name": "Chăm sóc sức khỏe",
+        "sub_id": "VNITEDP20200727073022012673",
+        "sub_name": "Dinh dưỡng cho thể thao",
+    },
+    "BABY_MOM": {
+        "cat_id": "VNITEDP20200727031010014569",
+        "cat_name": "Sản phẩm cho mẹ và bé",
+        "sub_id": "VNITEDP20200727034414013268",
+        "sub_name": "Dinh dưỡng cho mẹ bầu",
+    },
+    "PET_CARE": {
+        "cat_id": "VNITEDP20200727030936016985",
+        "cat_name": "Chăm sóc thú cưng",
+        "sub_id": "VNITEDP20200727033833018416",
+        "sub_name": "Thức ăn cho chó",
     },
     "DEFAULT": {
         "cat_id": "VNITEDP20200727031233013595",
@@ -166,22 +346,136 @@ GRAB_CATEGORY_MAPPING = {
 }
 
 
-def _resolve_grab_category(raw_code: Optional[str]) -> Dict[str, str]:
-    """Map internal / Poppies ERP category code to official GrabMart VN category & subcategory."""
-    if not raw_code:
-        return GRAB_CATEGORY_MAPPING["DEFAULT"]
-    if raw_code in GRAB_CATEGORY_MAPPING:
+def _classify_grab_category_by_name(product_name: Optional[str]) -> Optional[Dict[str, str]]:
+    """Fallback classifier using Vietnamese & English product name when ERP category is generic."""
+    nm = str(product_name or "").strip().lower()
+    if not nm:
+        return None
+
+    name_rules = [
+        (("bia ", "lager", "ale ", "ipa ", "stout", "cider", "heineken", "tiger", "budweiser", "corona", "hoegaarden", "edelweiss", "sapporo", "blanche"), "BEER"),
+        (("rượu", "wine", "whisky", "whiskey", "vodka", "gin ", "tequila", "rum ", "brandy", "cognac", "sake", "soju", "champagne", "prosecco", "merlot", "cabernet", "chardonnay", "sauvignon", "shiraz", "riesling", "pinot", "jagermeister"), "WINE_ALCOHOL"),
+        (("phô mai", "pho mai", "cheese", "cheddar", "mozzarella", "parmesan", "brie", "camembert", "emmental", "provolone", "burrata", "ricotta", "mascarpone", "cream cheese"), "CHEESE"),
+        (("sữa hạt", "sữa hạnh nhân", "sữa yến mạch", "sữa óc chó", "sữa đậu nành", "sữa dừa", "almond milk", "oat milk", "soy milk"), "PLANT_MILK"),
+        (("sữa chua", "yogurt", "yoghurt", "kefir", "sữa tươi", "sữa đặc", "milk"), "MILK_YOGURT"),
+        (("bơ lạt", "bơ mặn", "whipping", "kem sữa", "kem tươi", "butter", "margarine", "ghee"), "DAIRY_DELI"),
+        (("kem cây", "kem hộp", "kem ly", "gelato", "sorbet", "ice cream"), "ICE_CREAM"),
+        (("đông lạnh", "cấp đông", "frozen", "iqf"), "FROZEN"),
+        (("trứng gà", "trứng vịt", "trứng cút", "trứng muối", "egg"), "EGGS"),
+        (("cá hồi", "cá ngừ", "cá tuyết", "cá thu", "cá vược", "hải sản", "tôm", "cua", "mực", "bạch tuộc", "hàu", "sò", "ngao", "lươn", "cá cơm", "salmon", "shrimp", "seafood", "fish"), "SEAFOOD"),
+        (("thịt bò", "thăn bò", "bắp bò", "nạm bò", "ba chỉ", "thịt heo", "thịt gà", "ức gà", "đùi gà", "thịt cừu", "vịt", "xúc xích", "salami", "jambon", "giăm bông", "bacon", "pate", "chả lụa", "giò ", "beef", "pork", "chicken", "lamb", "sausage"), "SEAFOOD_MEAT"),
+        (("táo ", "cam ", "quýt", "bưởi", "nho ", "dâu", "chuối", "xoài", "dưa ", "bơ ", "ổi", "lựu", "kiwi", "cherry", "việt quất", "mận tươi", "lê ", "thanh long", "sầu riêng", "chôm chôm", "dứa", "thơm ", "trái cây"), "FRUITS"),
+        (("rau ", "cải ", "xà lách", "nấm ", "cà chua", "bí ", "khoai", "hành", "tỏi", "gừng", "lá ", "ngò", "đậu bắp", "củ cải", "măng", "cà rốt", "bông cải", "hữu cơ"), "FRUITS_VEGGIES"),
+        (("dầu ăn", "dầu oliu", "olive", "dầu mè", "dầu dừa", "giấm", "dấm", "vinegar"), "OILS_VINEGAR"),
+        (("sốt ", "sauce", "tương ", "nước tương", "nước mắm", "mayonnaise", "mù tạt", "ketchup", "pesto", "cà ri", "mắm ", "tương ớt"), "SAUCES"),
+        (("gia vị", "muối", "tiêu", "bột nêm", "hạt nêm", "bột quế", "quế ", "thảo mộc", "húng", "xạ hương", "hương thảo", "lá nguyệt quế", "spice", "seasoning"), "SEASONINGS"),
+        (("mật ong", "manuka", "mứt ", "jam ", "siro", "syrup", "tổ yến", "yến sào", "yến chưng", "yến tươi"), "HONEY_JAM"),
+        (("ngũ cốc", "yến mạch", "oat", "granola", "muesli", "hạt chia", "cereal"), "CEREAL_GRAINS"),
+        (("bột mì", "bột nở", "gelatine", "đường ", "vani", "vanilla", "tinh bột", "bột cacao", "men nở"), "BAKING_INGREDIENTS"),
+        (("socola", "chocolate", "cacao", "kẹo", "candy", "gummy", "marshmallow", "kinder", "ferrero"), "CHOCOLATE_CANDY"),
+        (("bánh mì", "bánh bông lan", "bánh quy", "bánh rán", "bánh flan", "bánh phồng", "cookie", "biscuit", "cracker", "wafer", "croissant", "pizza"), "BAKERY_CAKES"),
+        (("snack", "khô bò", "trái cây sấy", "nho khô", "mận khô", "mận sấy", "hạt điều", "hạnh nhân", "óc chó", "mắc ca", "maca", "hạt dẻ", "hồ trăn", "hồ đào", "kỷ tử", "kỉ tử", "rong biển"), "SNACKS_DRIED"),
+        (("gạo ", "nếp "), "RICE"),
+        (("đậu tây", "đậu gà", "đậu lăng", "đậu nành", "đậu đen", "đậu đỏ", "đậu xanh", "lúa mì"), "BEANS_NUTS"),
+        (("đóng hộp", "đồ hộp", "canned"), "CANNED"),
+        (("cà phê", "coffee", "espresso", "arabica", "robusta", "latte"), "COFFEE"),
+        (("trà ", "tea", "matcha", "olong", "oolong", "kombucha"), "TEA"),
+        (("nước khoáng", "nước suối", "nước ép", "nước trái cây", "nước ngọt", "soda", "tonic", "sprite", "coca", "pepsi", "juice", "drink", "thức uống", "trái dừa"), "WINE_BEVERAGES"),
+        (("dầu gội", "sữa tắm", "kem đánh răng", "bàn chải", "xà phòng", "khử mùi", "dưỡng da", "son ", "mặt nạ", "tẩy trang", "sữa rửa mặt", "lăn khử mùi", "chống nắng"), "PERSONAL_CARE"),
+        (("nước giặt", "nước xả", "nước rửa chén", "lau sàn", "khăn giấy", "giấy vệ sinh", "túi rác", "túi đựng thực phẩm", "tẩy rửa", "earth choice"), "HOME_CARE"),
+        (("nồi", "chảo", "ly ", "cốc", "hộp đựng", "giấy nến", "màng bọc", "đũa", "muỗng", "thìa", "dao ", "thớt", "khay xốp"), "KITCHEN"),
+        (("vitamin", "collagen", "protein", "supplement", "thực phẩm chức năng", "bột nghệ"), "HEALTH"),
+        (("tã ", "bỉm ", "sữa bột cho bé", "ăn dặm", "mẹ bầu"), "BABY_MOM"),
+        (("thức ăn cho chó", "thức ăn cho mèo", "thú cưng", "pate mèo", "pate chó"), "PET_CARE"),
+    ]
+    for keywords, mapping_key in name_rules:
+        if any(kw in nm for kw in keywords):
+            return GRAB_CATEGORY_MAPPING[mapping_key]
+    return None
+
+
+def _resolve_grab_category(
+    raw_code: Optional[str],
+    product_name: Optional[str] = None,
+) -> Dict[str, str]:
+    """Map internal / Poppies ERP category code (and fallback product name) to official GrabMart VN category."""
+    if raw_code and raw_code in GRAB_CATEGORY_MAPPING:
         return GRAB_CATEGORY_MAPPING[raw_code]
 
-    u = raw_code.upper()
-    if any(k in u for k in ("VEGETABLE", "FRUIT", "FRESH_PRODUCE", "SALAD", "MUSHROOM")):
-        return GRAB_CATEGORY_MAPPING["FRUITS_VEGGIES"]
-    if any(k in u for k in ("MEAT", "SEAFOOD", "FISH", "BEEF", "PORK", "POULTRY", "CHICKEN", "EGG", "HAM", "SAUSAGE")):
-        return GRAB_CATEGORY_MAPPING["SEAFOOD_MEAT"]
-    if any(k in u for k in ("MILK", "YOGURT", "CHEESE", "BUTTER", "CREAM", "DAIRY")):
-        return GRAB_CATEGORY_MAPPING["DAIRY_DELI"]
-    if any(k in u for k in ("TEA", "COFFEE", "WATER", "JUICE", "DRINK", "BEVERAGE", "SODA", "KOMBUCHA")):
-        return GRAB_CATEGORY_MAPPING["WINE_BEVERAGES"]
+    u = str(raw_code or "").strip().upper()
+    if u and u not in ("POPPIES_MASTER", "DEFAULT"):
+        if any(k in u for k in ("BEER", "CIDER")):
+            return GRAB_CATEGORY_MAPPING["BEER"]
+        if any(k in u for k in ("WINE", "SPIRIT", "LIQUOR", "ALCOHOL")):
+            return GRAB_CATEGORY_MAPPING["WINE_ALCOHOL"]
+        if any(k in u for k in ("CHEESE",)):
+            return GRAB_CATEGORY_MAPPING["CHEESE"]
+        if any(k in u for k in ("YOGURT", "MILK")):
+            return GRAB_CATEGORY_MAPPING["MILK_YOGURT"]
+        if any(k in u for k in ("BUTTER", "CREAM", "DAIRY")):
+            return GRAB_CATEGORY_MAPPING["DAIRY_DELI"]
+        if "ICE_CREAM" in u:
+            return GRAB_CATEGORY_MAPPING["ICE_CREAM"]
+        if "FROZEN" in u:
+            return GRAB_CATEGORY_MAPPING["FROZEN"]
+        if "CANNED" in u:
+            return GRAB_CATEGORY_MAPPING["CANNED"]
+        if "EGG" in u:
+            return GRAB_CATEGORY_MAPPING["EGGS"]
+        if any(k in u for k in ("SEAFOOD", "FISH", "SHRIMP")):
+            return GRAB_CATEGORY_MAPPING["SEAFOOD"]
+        if any(k in u for k in ("MEAT", "BEEF", "PORK", "POULTRY", "CHICKEN", "HAM", "SAUSAGE", "PATE")):
+            return GRAB_CATEGORY_MAPPING["SEAFOOD_MEAT"]
+        if any(k in u for k in ("FRUIT",)) and "VEGETABLE" not in u and "VEGGIE" not in u and "SNACK" not in u:
+            return GRAB_CATEGORY_MAPPING["FRUITS"]
+        if any(k in u for k in ("VEGETABLE", "VEGGIE", "FRESH_PRODUCE", "SALAD", "MUSHROOM", "LEAF_VEG")):
+            return GRAB_CATEGORY_MAPPING["FRUITS_VEGGIES"]
+        if any(k in u for k in ("OIL", "VINEGAR")):
+            return GRAB_CATEGORY_MAPPING["OILS_VINEGAR"]
+        if any(k in u for k in ("CHILI", "KETCHUP", "SAUCE", "PICKLED")):
+            return GRAB_CATEGORY_MAPPING["SAUCES"]
+        if any(k in u for k in ("HERB", "SEASONING", "SPICE")):
+            return GRAB_CATEGORY_MAPPING["SEASONINGS"]
+        if any(k in u for k in ("JAM", "HONEY", "SYRUP", "BIRDS_NEST")):
+            return GRAB_CATEGORY_MAPPING["HONEY_JAM"]
+        if any(k in u for k in ("FLOUR", "SUGAR", "CAKE_DECOR")):
+            return GRAB_CATEGORY_MAPPING["BAKING_INGREDIENTS"]
+        if any(k in u for k in ("CHOCOLATE", "CACAO", "CANDY", "CANDIES")):
+            return GRAB_CATEGORY_MAPPING["CHOCOLATE_CANDY"]
+        if any(k in u for k in ("CAKE", "CRACKER", "BAKERY", "DESSERT")):
+            return GRAB_CATEGORY_MAPPING["BAKERY_CAKES"]
+        if any(k in u for k in ("SNACK",)):
+            return GRAB_CATEGORY_MAPPING["SNACKS_DRIED"]
+        if any(k in u for k in ("CEREAL", "OAT")):
+            return GRAB_CATEGORY_MAPPING["CEREAL_GRAINS"]
+        if any(k in u for k in ("BEAN", "NUT")):
+            return GRAB_CATEGORY_MAPPING["BEANS_NUTS"]
+        if "RICE" in u:
+            return GRAB_CATEGORY_MAPPING["RICE"]
+        if "COFFEE" in u:
+            return GRAB_CATEGORY_MAPPING["COFFEE"]
+        if "TEA" in u and "KOMBUCHA" not in u:
+            return GRAB_CATEGORY_MAPPING["TEA"]
+        if any(k in u for k in ("DRINK", "BEVERAGE", "SODA", "JUICE", "WATER", "COLA", "KOMBUCHA")):
+            return GRAB_CATEGORY_MAPPING["WINE_BEVERAGES"]
+        if any(k in u for k in ("PERSONALCARE", "PERSONAL_CARE", "COSMETIC", "BEAUTY")):
+            return GRAB_CATEGORY_MAPPING["PERSONAL_CARE"]
+        if any(k in u for k in ("CLEANER", "PAPER", "LAUNDRY", "WASHING", "HOUSEHOLD")):
+            return GRAB_CATEGORY_MAPPING["HOME_CARE"]
+        if any(k in u for k in ("KITCHEN", "TABLEWARE")):
+            return GRAB_CATEGORY_MAPPING["KITCHEN"]
+        if any(k in u for k in ("SUPER_FOOD", "SUPPLEMENT", "PROTEIN", "HEALTH")):
+            return GRAB_CATEGORY_MAPPING["HEALTH"]
+        if any(k in u for k in ("BABY", "MOM")):
+            return GRAB_CATEGORY_MAPPING["BABY_MOM"]
+        if "PET" in u:
+            return GRAB_CATEGORY_MAPPING["PET_CARE"]
+        if any(k in u for k in ("NOODLE", "PASTA")):
+            return GRAB_CATEGORY_MAPPING["BAKERY_PANTRY"]
+
+    by_name = _classify_grab_category_by_name(product_name)
+    if by_name is not None:
+        return by_name
     return GRAB_CATEGORY_MAPPING["DEFAULT"]
 
 
@@ -300,7 +594,7 @@ class GrabMartChannelAdapter(BaseChannelAdapter):
                     continue
 
                 raw_code = product.category.code if product.category else "DEFAULT"
-                mapping = _resolve_grab_category(raw_code)
+                mapping = _resolve_grab_category(raw_code, product.name)
                 cat_id = mapping["cat_id"]
                 cat_name = mapping["cat_name"]
                 sub_id = mapping["sub_id"]
@@ -313,16 +607,16 @@ class GrabMartChannelAdapter(BaseChannelAdapter):
                         "sequence": len(category_map) + 1,
                         "availableStatus": "AVAILABLE",
                         "sellingTimeID": "standard_schedule",
-                        "subCategories": {
-                            sub_id: {
-                                "id": sub_id,
-                                "name": sub_name,
-                                "sequence": 1,
-                                "availableStatus": "AVAILABLE",
-                                "sellingTimeID": "standard_schedule",
-                                "items": [],
-                            }
-                        },
+                        "subCategories": {},
+                    }
+                if sub_id not in category_map[cat_id]["subCategories"]:
+                    category_map[cat_id]["subCategories"][sub_id] = {
+                        "id": sub_id,
+                        "name": sub_name,
+                        "sequence": len(category_map[cat_id]["subCategories"]) + 1,
+                        "availableStatus": "AVAILABLE",
+                        "sellingTimeID": "standard_schedule",
+                        "items": [],
                     }
 
                 if len(category_map[cat_id]["subCategories"][sub_id]["items"]) >= 1400:

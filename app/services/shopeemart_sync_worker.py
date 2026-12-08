@@ -64,6 +64,10 @@ class ShopeeMartSyncWorker:
 
             try:
                 await shopeemart_client.hydrate_from_db(db)
+                try:
+                    await db.rollback()
+                except Exception:
+                    pass
                 now = time.time()
                 refreshed_shops: List[str] = []
                 refresh_errors: List[Dict[str, str]] = []
@@ -103,17 +107,33 @@ class ShopeeMartSyncWorker:
                 if valid_shops:
                     adapter = ShopeeMartChannelAdapter()
                     for sid in valid_shops:
-                        res = await adapter.poll_recent_orders(
-                            db=db,
-                            shop_id=sid,
-                            hours_back=hours_back,
-                        )
-                        poll_results.append(res)
-                        total_checked += int(res.get("total_checked", 0) or 0)
-                        newly_created += int(res.get("newly_created", 0) or 0)
-                        status_synced += int(res.get("status_synced", 0) or 0)
+                        async with AsyncSessionLocal() as shop_db:
+                            try:
+                                res = await adapter.poll_recent_orders(
+                                    db=shop_db,
+                                    shop_id=sid,
+                                    hours_back=hours_back,
+                                )
+                                await shop_db.commit()
+                                poll_results.append(res)
+                                total_checked += int(res.get("total_checked", 0) or 0)
+                                newly_created += int(res.get("newly_created", 0) or 0)
+                                status_synced += int(res.get("status_synced", 0) or 0)
+                            except Exception as shop_ex:
+                                try:
+                                    await shop_db.rollback()
+                                except Exception:
+                                    pass
+                                logger.warning(f"Polling ShopeeMart shop {sid} failed: {shop_ex}")
+                                poll_results.append({
+                                    "shops_polled": [sid],
+                                    "total_checked": 0,
+                                    "newly_created": 0,
+                                    "status_synced": 0,
+                                    "errors": [{"shop_id": sid, "error": str(shop_ex)}],
+                                    "has_errors": True,
+                                })
 
-                await db.commit()
                 poll_has_errors = any(bool(r.get("has_errors")) for r in poll_results)
                 if valid_shops and not poll_has_errors:
                     from app.services.error_service import error_service
@@ -124,6 +144,7 @@ class ShopeeMartSyncWorker:
                         error_code="SHOPEEMART_ORDER_POLL_ERROR",
                         resolution_notes="ShopeeMart order polling đã khôi phục và hoạt động bình thường trên tất cả gian hàng.",
                     )
+                    await db.commit()
 
                 self.last_sync_time = datetime.now(timezone.utc)
                 self.last_error = None
