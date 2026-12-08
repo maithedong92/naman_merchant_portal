@@ -1604,6 +1604,7 @@ class DailyAnomalyAuditService:
                     )
 
                 subcat_counts: Dict[str, int] = defaultdict(int)
+                enabled_subcat_counts: Dict[str, int] = defaultdict(int)
                 for p in sorted(active_products, key=_sort_key):
                     m = grab_maps.get(p["id"])
                     is_en = m["is_enabled"] if m is not None else True
@@ -1632,16 +1633,19 @@ class DailyAnomalyAuditService:
                             })
                         continue
                     subcat_counts[sub_id] = cur + 1
-                    if cur + 1 >= GRABMART_SUBCATEGORY_WARN:
-                        warn_subcats_seen.add(f"{st_info['code']}:{cat_map['sub_name']}")
+                    if is_en:
+                        enabled_cur = enabled_subcat_counts[sub_id] + 1
+                        enabled_subcat_counts[sub_id] = enabled_cur
+                        if enabled_cur >= GRABMART_SUBCATEGORY_WARN:
+                            warn_subcats_seen.add(f"{st_info['code']}:{cat_map['sub_name']}")
 
-                for sub_id, cnt in subcat_counts.items():
+                for sub_id, cnt in enabled_subcat_counts.items():
                     if cnt >= GRABMART_SUBCATEGORY_WARN and dropped_enabled_cnt == 0:
                         cap_samples.append({
                             "sku": sub_id,
                             "store_code": st_info["code"],
                             "detail": (
-                                f"Nhóm Grab {sub_id} đạt {cnt}/{GRABMART_SUBCATEGORY_CAP} món "
+                                f"Nhóm Grab {sub_id} đạt {cnt}/{GRABMART_SUBCATEGORY_CAP} món bật bán "
                                 f"({round(cnt * 100 / GRABMART_SUBCATEGORY_CAP, 1)}%)"
                             ),
                         })

@@ -71,13 +71,26 @@ class GrabMartSyncWorker:
                     return {"success": True, "skipped": True, "reason": "advisory_lock_busy"}
 
             try:
+                if is_pg and acquired_lock:
+                    try:
+                        await db.rollback()
+                    except Exception:
+                        pass
                 adapter = GrabMartChannelAdapter()
-                result = await adapter.reconcile_stale_orders(
-                    db=db,
-                    min_age_minutes=effective_min_age,
-                    limit=limit,
-                )
-                await db.commit()
+                async with AsyncSessionLocal() as work_db:
+                    try:
+                        result = await adapter.reconcile_stale_orders(
+                            db=work_db,
+                            min_age_minutes=effective_min_age,
+                            limit=limit,
+                        )
+                        await work_db.commit()
+                    except Exception:
+                        try:
+                            await work_db.rollback()
+                        except Exception:
+                            pass
+                        raise
                 self.last_sync_time = datetime.now(timezone.utc)
                 self.last_error = None
                 if (self.consecutive_failures > 0 or not getattr(self, "_recovery_checked", False)) and not result.get("errors"):
