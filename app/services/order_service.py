@@ -33,6 +33,26 @@ logger = logging.getLogger("naman_portal.order_service")
 VN_TZ = timezone(timedelta(hours=7))
 
 
+def _split_csv_tokens(raw: Optional[str]) -> List[str]:
+    """Split a comma-separated query string into trimmed non-empty tokens."""
+    if not raw:
+        return []
+    return [tok.strip() for tok in str(raw).split(",") if tok and tok.strip()]
+
+
+def _expand_channel_codes(raw: Optional[str]) -> List[str]:
+    """Expand comma-separated channel codes into deduplicated family codes."""
+    seen: set = set()
+    expanded: List[str] = []
+    for token in _split_csv_tokens(raw):
+        family = get_channel_family_codes(token) or [token.upper()]
+        for code in family:
+            if code not in seen:
+                seen.add(code)
+                expanded.append(code)
+    return expanded
+
+
 def _is_placeholder_item_name(name: Optional[str]) -> bool:
     """Return True when an inbound item name is missing or a synthetic channel placeholder."""
     clean = str(name or "").strip().lower()
@@ -883,35 +903,37 @@ class OrderService:
         if params.store_id:
             query = query.where(UnifiedOrder.store_id == params.store_id)
         if params.store_code:
-            query = query.join(UnifiedOrder.store).where(Store.code == params.store_code)
+            store_codes = _split_csv_tokens(params.store_code)
+            if len(store_codes) == 1:
+                query = query.join(UnifiedOrder.store).where(Store.code == store_codes[0])
+            elif len(store_codes) > 1:
+                query = query.join(UnifiedOrder.store).where(Store.code.in_(store_codes))
         if params.channel_id:
             query = query.where(UnifiedOrder.channel_id == params.channel_id)
         if params.channel_code:
-            family_codes = get_channel_family_codes(params.channel_code)
+            family_codes = _expand_channel_codes(params.channel_code)
             if family_codes:
                 query = query.join(UnifiedOrder.channel).where(Channel.code.in_(family_codes))
-            else:
-                query = query.join(UnifiedOrder.channel).where(Channel.code == params.channel_code.upper())
         if params.status:
-            if params.status.upper() in ("INCOMPLETE", "CHUA_HOAN_THANH") or params.status == "Chưa hoàn thành":
+            status_tokens = _split_csv_tokens(params.status)
+            if len(status_tokens) == 1 and (
+                status_tokens[0].upper() in ("INCOMPLETE", "CHUA_HOAN_THANH")
+                or status_tokens[0] == "Chưa hoàn thành"
+            ):
                 query = query.where(
                     UnifiedOrder.status.not_in([UnifiedOrderStatus.DELIVERED, UnifiedOrderStatus.CANCELLED])
                 )
-            elif "," in params.status:
+            elif status_tokens:
                 valid_statuses = []
-                for token in params.status.split(","):
+                for token in status_tokens:
                     try:
-                        valid_statuses.append(UnifiedOrderStatus(token.strip().upper()))
+                        valid_statuses.append(UnifiedOrderStatus(token.upper()))
                     except ValueError:
                         pass
-                if valid_statuses:
+                if len(valid_statuses) == 1:
+                    query = query.where(UnifiedOrder.status == valid_statuses[0])
+                elif len(valid_statuses) > 1:
                     query = query.where(UnifiedOrder.status.in_(valid_statuses))
-            else:
-                try:
-                    target_status = UnifiedOrderStatus(params.status)
-                    query = query.where(UnifiedOrder.status == target_status)
-                except ValueError:
-                    pass
         if params.from_date:
             query = query.where(UnifiedOrder.created_at >= params.from_date)
         if params.to_date:
@@ -943,17 +965,18 @@ class OrderService:
         store_id: Optional[str],
         db: AsyncSession,
         channel_code: Optional[str] = None,
+        store_ids: Optional[List[str]] = None,
     ) -> Dict[str, Any]:
         """Calculate order metric counters for dashboard KPI tiles (Vietnam UTC+7 day boundary)."""
         now_vn = datetime.now(VN_TZ)
         start_of_day = now_vn.replace(hour=0, minute=0, second=0, microsecond=0).astimezone(timezone.utc)
 
-        family_codes: List[str] = []
-        if channel_code:
-            family_codes = get_channel_family_codes(channel_code) or [channel_code.upper()]
+        family_codes: List[str] = _expand_channel_codes(channel_code)
 
         def _apply_scope(stmt):
-            if store_id:
+            if store_ids is not None:
+                stmt = stmt.where(UnifiedOrder.store_id.in_(store_ids))
+            elif store_id:
                 stmt = stmt.where(UnifiedOrder.store_id == store_id)
             if family_codes:
                 stmt = stmt.join(UnifiedOrder.channel).where(Channel.code.in_(family_codes))

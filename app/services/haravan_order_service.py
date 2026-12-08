@@ -154,6 +154,12 @@ class HaravanOrderService:
     def _not_terminal_clause():
         return HaravanOrder.order_processing_status.notin_(["Hoàn thành", "Đã hủy"])
 
+    @staticmethod
+    def _split_csv(value: Optional[str]) -> List[str]:
+        if not value:
+            return []
+        return [tok.strip() for tok in str(value).split(",") if tok and tok.strip()]
+
     def _build_common_clauses(
         self,
         current_user: User,
@@ -172,10 +178,18 @@ class HaravanOrderService:
                 return False, False, user_store, []
             clauses.append(HaravanOrder.assigned_store == user_store)
         elif store_code:
-            clauses.append(HaravanOrder.assigned_store == str(store_code))
+            codes = self._split_csv(str(store_code))
+            if len(codes) == 1:
+                clauses.append(HaravanOrder.assigned_store == codes[0])
+            elif len(codes) > 1:
+                clauses.append(HaravanOrder.assigned_store.in_(codes))
 
         if source and source != "Tất cả nguồn":
-            clauses.append(func.lower(HaravanOrder.source) == source.strip().lower())
+            sources = [s.lower() for s in self._split_csv(source) if s.lower() != "tất cả nguồn"]
+            if len(sources) == 1:
+                clauses.append(func.lower(HaravanOrder.source) == sources[0])
+            elif len(sources) > 1:
+                clauses.append(func.lower(HaravanOrder.source).in_(sources))
 
         if search and search.strip():
             escaped = (
@@ -220,18 +234,24 @@ class HaravanOrderService:
         if not allowed:
             return [], 0
         if unassigned_only:
-            if not has_global_access or store_code:
+            if not has_global_access or bool(self._split_csv(store_code)):
                 return [], 0
             clauses.append(self._unassigned_clause())
             clauses.append(self._not_externally_cancelled_clause())
             if not status or status == "Tất cả trạng thái":
                 clauses.append(self._not_terminal_clause())
 
-        if incomplete_only or (status and status == "Chưa hoàn thành"):
+        status_tokens = [s for s in self._split_csv(status) if s != "Tất cả trạng thái"]
+        if incomplete_only or (
+            len(status_tokens) == 1
+            and status_tokens[0] in ("Chưa hoàn thành", "INCOMPLETE", "CHUA_HOAN_THANH")
+        ):
             clauses.append(self._not_terminal_clause())
             clauses.append(self._not_externally_cancelled_clause())
-        elif status and status != "Tất cả trạng thái":
-            clauses.append(HaravanOrder.order_processing_status == status)
+        elif len(status_tokens) == 1:
+            clauses.append(HaravanOrder.order_processing_status == status_tokens[0])
+        elif len(status_tokens) > 1:
+            clauses.append(HaravanOrder.order_processing_status.in_(status_tokens))
 
         skip = max(0, (page - 1) * page_size)
         async with self._session_scope(db) as (session, _owns):
@@ -259,12 +279,14 @@ class HaravanOrderService:
         self,
         current_user: User,
         store_code: Optional[str] = None,
+        source: Optional[str] = None,
         db: Optional[AsyncSession] = None,
     ) -> int:
         """Đếm tổng số đơn hàng Haravan chưa hoàn thành theo phân quyền chi nhánh."""
         allowed, _has_global, _user_store, clauses = self._build_common_clauses(
             current_user,
             store_code=store_code,
+            source=source,
             allow_read_only=True,
         )
         if not allowed:

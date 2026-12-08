@@ -189,9 +189,9 @@ from app.services.haravan_order_service import haravan_order_service
     description="Tra cứu danh sách đơn hàng Haravan từ PostgreSQL. Áp dụng Store Isolation RBAC: Staff chỉ thấy đơn đã phân tuyến về chi nhánh mình. SuperAdmin thấy tất cả và có thể lọc đơn chưa phân tuyến.",
 )
 async def list_haravan_orders(
-    status: Optional[str] = Query(None, description="Lọc trạng thái xử lý nội bộ"),
-    store_code: Optional[str] = Query(None, description="Lọc theo mã chi nhánh"),
-    source: Optional[str] = Query(None, description="Lọc theo nguồn: checkout_next, shopee, lazada, pos, manual"),
+    status: Optional[str] = Query(None, description="Lọc trạng thái xử lý nội bộ (hỗ trợ nhiều giá trị cách nhau dấu phẩy)"),
+    store_code: Optional[str] = Query(None, description="Lọc theo mã chi nhánh (hỗ trợ nhiều chi nhánh cách nhau dấu phẩy)"),
+    source: Optional[str] = Query(None, description="Lọc theo nguồn: web, zalo, shopee, lazada, tiktokshop... (hỗ trợ nhiều nguồn cách nhau dấu phẩy)"),
     search: Optional[str] = Query(None, description="Tìm theo mã đơn (#NA...), SĐT, tên khách hàng"),
     unassigned_only: bool = Query(False, description="Chỉ lấy các đơn CHƯA PHÂN TUYẾN (Cần tổng đài điều phối)"),
     incomplete_only: bool = Query(False, description="Chỉ lấy các đơn CHƯA HOÀN THÀNH (khác Hoàn thành và Đã hủy)"),
@@ -231,13 +231,15 @@ async def list_haravan_orders(
     description="Đếm các đơn hàng Haravan có trạng thái chưa hoàn thành (ngoại trừ Hoàn thành và Đã hủy) theo phân quyền chi nhánh.",
 )
 async def get_incomplete_count(
-    store_code: Optional[str] = Query(None, description="Lọc theo mã chi nhánh"),
+    store_code: Optional[str] = Query(None, description="Lọc theo mã chi nhánh (hỗ trợ nhiều chi nhánh cách nhau dấu phẩy)"),
+    source: Optional[str] = Query(None, description="Lọc theo nguồn đơn (hỗ trợ nhiều nguồn cách nhau dấu phẩy)"),
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
     count = await haravan_order_service.count_incomplete_orders(
         current_user=current_user,
         store_code=store_code,
+        source=source,
         db=db,
     )
     return APIResponse.ok(
@@ -253,8 +255,8 @@ async def get_incomplete_count(
     description="Đếm chính xác số lượng đơn hàng Haravan trên toàn bộ dữ liệu thuộc phân quyền (không bị giới hạn theo trang hoặc tab lọc hiện tại).",
 )
 async def get_haravan_orders_summary(
-    store_code: Optional[str] = Query(None, description="Lọc theo mã chi nhánh"),
-    source: Optional[str] = Query(None, description="Lọc theo nguồn đơn"),
+    store_code: Optional[str] = Query(None, description="Lọc theo mã chi nhánh (hỗ trợ nhiều chi nhánh cách nhau dấu phẩy)"),
+    source: Optional[str] = Query(None, description="Lọc theo nguồn đơn (hỗ trợ nhiều nguồn cách nhau dấu phẩy)"),
     search: Optional[str] = Query(None, description="Tìm kiếm từ khóa"),
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),

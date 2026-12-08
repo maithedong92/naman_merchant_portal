@@ -31,8 +31,8 @@ router = APIRouter(prefix="/orders", tags=["Unified Orders"])
 @router.get("/summary", response_model=APIResponse[OrderSummaryResponse])
 async def get_order_summary(
     store_id: Optional[str] = Query(None, description="Filter summary by store UUID"),
-    store_code: Optional[str] = Query(None, description="Filter summary by store code e.g. 10001"),
-    channel_code: Optional[str] = Query(None, description="Filter summary by canonical channel code"),
+    store_code: Optional[str] = Query(None, description="Filter summary by store code(s), comma-separated e.g. 10001,10004"),
+    channel_code: Optional[str] = Query(None, description="Filter summary by canonical channel code(s), comma-separated"),
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db)
 ):
@@ -41,6 +41,7 @@ async def get_order_summary(
     Pending, Preparing, Ready, Delivering, Delivered Today, Cancelled Today, Revenue.
     """
     effective_store_id = store_id
+    effective_store_ids: Optional[list[str]] = None
     has_global_access = has_cross_store_read_access(current_user)
     if not has_global_access:
         if not current_user.store_id:
@@ -59,15 +60,23 @@ async def get_order_summary(
     elif store_code and not effective_store_id:
         from app.models.store import Store
         from sqlalchemy import select
-        res = await db.execute(select(Store.id).where(Store.code == store_code))
-        effective_store_id = res.scalar_one_or_none()
-        if not effective_store_id:
-            return APIResponse.ok(data=OrderSummaryResponse())
+        codes = [c.strip() for c in store_code.split(",") if c.strip()]
+        if codes:
+            res = await db.execute(select(Store.id).where(Store.code.in_(codes)))
+            matched_ids = list(res.scalars().all())
+            if not matched_ids:
+                return APIResponse.ok(data=OrderSummaryResponse())
+            if len(matched_ids) == 1:
+                effective_store_id = matched_ids[0]
+            else:
+                effective_store_ids = matched_ids
 
+    summary_kwargs = {}
     if channel_code:
-        summary = await OrderService.get_order_summary(effective_store_id, db, channel_code=channel_code)
-    else:
-        summary = await OrderService.get_order_summary(effective_store_id, db)
+        summary_kwargs["channel_code"] = channel_code
+    if effective_store_ids is not None:
+        summary_kwargs["store_ids"] = effective_store_ids
+    summary = await OrderService.get_order_summary(effective_store_id, db, **summary_kwargs)
     return APIResponse.ok(data=OrderSummaryResponse(**summary))
 
 
@@ -76,10 +85,10 @@ async def list_orders(
     page: int = Query(1, ge=1),
     page_size: int = Query(20, ge=1, le=100),
     store_id: Optional[str] = Query(None, description="Filter by store UUID"),
-    store_code: Optional[str] = Query(None, description="Filter by store code e.g. 10001"),
+    store_code: Optional[str] = Query(None, description="Filter by store code(s), comma-separated e.g. 10001,10004"),
     channel_id: Optional[str] = Query(None, description="Filter by channel UUID"),
-    channel_code: Optional[str] = Query(None, description="Filter by channel code e.g. SHOPEEFOOD, GRABMART"),
-    status: Optional[str] = Query(None, description="Filter by unified order status or 'INCOMPLETE' / 'Chưa hoàn thành'"),
+    channel_code: Optional[str] = Query(None, description="Filter by channel code(s), comma-separated e.g. SHOPEEFOOD,GRABMART"),
+    status: Optional[str] = Query(None, description="Filter by unified order status(es), comma-separated or 'INCOMPLETE' / 'Chưa hoàn thành'"),
     search: Optional[str] = Query(None, description="Search by order code, customer name, phone, etc."),
     from_date: Optional[datetime] = Query(None),
     to_date: Optional[datetime] = Query(None),
