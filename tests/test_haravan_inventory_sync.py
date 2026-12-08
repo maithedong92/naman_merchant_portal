@@ -1754,3 +1754,121 @@ class TestHaravanInventoryHealthAndDailyAudit:
             assert all(r.sync_eligible is True for r in rows)
             assert all(r.last_sync_status == "ERROR" for r in rows)
             assert all(err_body in (r.last_sync_error or "") for r in rows)
+
+    @pytest.mark.asyncio
+    async def test_empty_debounced_hook_skips_sync_log_and_busy_lock_requeues(
+        self, inv_db_factory
+    ):
+        """No-op debounced_hook syncs skip writing empty SyncLog rows, and busy lock defers/re-queues SKUs."""
+        hv_client = MagicMock(spec=HaravanClient)
+        hv_client.set_inventory_quantities = AsyncMock()
+        arito_client = MagicMock(spec=AritoSQLClient)
+        arito_client.fetch_stock_by_branches = AsyncMock(
+            return_value={("SKU-NOOP", "10001"): 5.0}
+        )
+        svc = HaravanInventorySyncService(client=hv_client, arito_client=arito_client)
+
+        async with inv_db_factory() as db:
+            await _seed_stores_and_web_channel(db)
+            prod = Product(
+                id="p-noop", sku="SKU-NOOP", name="Sản phẩm Noop", base_price=50000.0, is_active=True
+            )
+            db.add(prod)
+            db.add(
+                HaravanVariantMapping(
+                    haravan_variant_id=90001,
+                    haravan_product_id=9001,
+                    sku="SKU-NOOP",
+                    product_id=prod.id,
+                    is_published=True,
+                    sync_eligible=True,
+                    last_pushed_qty=5,
+                    last_haravan_qty=5,
+                )
+            )
+            db.add(
+                HaravanInventorySyncSetting(
+                    id="default",
+                    auto_sync_enabled=True,
+                    stock_source="ARITO_DIRECT",
+                    location_id=476571,
+                    source_store_codes=list(DEFAULT_SOURCE_STORE_CODES),
+                )
+            )
+            await db.commit()
+
+            # 1. No-op debounced hook -> success, 0 pushed, 0 SyncLog rows created
+            res = await svc.sync_inventory(
+                db,
+                skus=["SKU-NOOP"],
+                dry_run=False,
+                reason="debounced_hook",
+                triggered_by="DEBOUNCE_HOOK",
+            )
+            assert res["success"] is True
+            assert res["changed_variants"] == 0
+            assert res["pushed_variants"] == 0
+            hv_client.set_inventory_quantities.assert_not_awaited()
+            sync_logs = (
+                await db.execute(
+                    select(SyncLog).where(SyncLog.sync_type == HARAVAN_INVENTORY_SYNC_TYPE)
+                )
+            ).scalars().all()
+            assert len(sync_logs) == 0
+
+        # 2. _run_debounced_flush re-queues SKUs once if advisory lock is busy, then completes
+        svc._pending_debounced_skus.update(["SKU-NOOP"])
+        call_skus: List[List[str]] = []
+
+        async def _fake_sync(session, **kwargs):
+            call_skus.append(list(kwargs.get("skus") or []))
+            if len(call_skus) == 1:
+                return {"success": True, "skipped": True, "reason": "another_sync_running"}
+            return {"success": True, "pushed_variants": 1}
+
+        with (
+            patch("app.modules.haravan.inventory_sync_service.AsyncSessionLocal", inv_db_factory),
+            patch("app.modules.haravan.inventory_sync_service.asyncio.sleep", new=AsyncMock()),
+            patch.object(svc, "sync_inventory", side_effect=_fake_sync),
+        ):
+            await svc._run_debounced_flush()
+
+        assert call_skus == [["SKU-NOOP"], ["SKU-NOOP"]]
+        assert svc._pending_debounced_skus == set()
+
+    @pytest.mark.asyncio
+    async def test_list_mappings_ignores_overlong_numeric_search_without_bigint_overflow_and_status_backfills_worker_last_sync(
+        self, inv_db_factory
+    ):
+        """Overlong numeric search (>18 digits) avoids BIGINT overflow, and get_status backfills worker.last_sync_time from DB."""
+        hv_client = MagicMock(spec=HaravanClient)
+        arito_client = MagicMock(spec=AritoSQLClient)
+        svc = HaravanInventorySyncService(client=hv_client, arito_client=arito_client)
+
+        async with inv_db_factory() as db:
+            ts = datetime(2026, 12, 7, 12, 0, 0, tzinfo=timezone.utc)
+            db.add(
+                HaravanInventorySyncSetting(
+                    id="default",
+                    auto_sync_enabled=True,
+                    stock_source="ARITO_DIRECT",
+                    location_id=476571,
+                    source_store_codes=list(DEFAULT_SOURCE_STORE_CODES),
+                    last_stock_sync_at=ts,
+                )
+            )
+            await db.commit()
+
+            # Overlong 25-digit number must not trigger integer cast / BIGINT overflow
+            search_res = await svc.list_mappings(db, search="9" * 25)
+            assert search_res["total"] == 0
+            assert search_res["items"] == []
+
+            prev_worker_ts = haravan_inventory_sync_worker.last_sync_time
+            haravan_inventory_sync_worker.last_sync_time = None
+            try:
+                status_res = await svc.get_status(db, include_arito_check=False)
+            finally:
+                haravan_inventory_sync_worker.last_sync_time = prev_worker_ts
+
+            assert status_res["worker"]["last_sync_time"] == ts.isoformat()

@@ -338,7 +338,7 @@ class HaravanInventorySyncService:
 
         from app.modules.haravan.inventory_worker import haravan_inventory_sync_worker
 
-        worker_status = haravan_inventory_sync_worker.get_status()
+        worker_status = dict(haravan_inventory_sync_worker.get_status())
 
         if include_arito_check:
             arito_status = await self.arito_client.check_connection()
@@ -434,6 +434,17 @@ class HaravanInventorySyncService:
                 .limit(1)
             )
         ).scalars().first()
+
+        # In multi-worker Uvicorn, non-lock-holding workers keep in-memory last_sync_time=None;
+        # fall back to persisted DB timestamps so /status stays consistent across workers.
+        if worker_status.get("last_sync_time") is None:
+            db_last_ts = (
+                setting.last_stock_sync_at
+                or setting.last_catalog_sync_at
+                or (latest_log.created_at if latest_log is not None else None)
+            )
+            if db_last_ts is not None:
+                worker_status["last_sync_time"] = _serialize_dt(db_last_ts)
 
         return {
             "setting": _serialize_setting(setting),
@@ -1401,45 +1412,56 @@ class HaravanInventorySyncService:
                 sync_status = "SUCCESS"
                 is_success = True
                 err_summary = None
-                setting.last_stock_sync_at = now_utc
+                if reason != "debounced_hook" or changed_variants > 0:
+                    setting.last_stock_sync_at = now_utc
                 setting.last_error = None
                 if reason == "scheduled_full":
                     setting.last_full_reconcile_at = now_utc
 
-            db.add(
-                SyncLog(
-                    channel_code="HARAVAN",
-                    sync_type=HARAVAN_INVENTORY_SYNC_TYPE,
-                    status=sync_status,
-                    total_items=changed_variants,
-                    success_items=stats["pushed_variants"],
-                    failed_items=stats["failed_variants"],
-                    request_payload={
-                        "direction": "OUTBOUND",
-                        "dry_run": effective_dry_run,
-                        "force_all": bool(force_all),
-                        "fetch_live_haravan": bool(fetch_live_haravan),
-                        "stock_source": stock_source,
-                        "location_id": location_id,
-                        "triggered_by": triggered_by,
-                        "reason": reason,
-                        "skus_filter_count": len(skus) if skus else None,
-                    },
-                    response_payload={
-                        "total_skus": total_skus,
-                        "total_variants_evaluated": total_variants_evaluated,
-                        "changed_variants": changed_variants,
-                        "pushed_variants": stats["pushed_variants"],
-                        "skipped_ineligible": stats["skipped_ineligible"],
-                        "failed_variants": stats["failed_variants"],
-                        "auth_stopped": stats["auth_stopped"],
-                        "batches_sent": stats["batches_sent"],
-                        "items_sample": items_sample[:10],
-                    },
-                    error_message=err_summary[:2000] if err_summary else None,
-                    duration_ms=duration_ms,
-                )
+            skip_empty_debounce_log = (
+                reason == "debounced_hook"
+                and not effective_dry_run
+                and is_success
+                and changed_variants == 0
+                and stats["pushed_variants"] == 0
+                and stats["failed_variants"] == 0
+                and stats["skipped_ineligible"] == 0
             )
+            if not skip_empty_debounce_log:
+                db.add(
+                    SyncLog(
+                        channel_code="HARAVAN",
+                        sync_type=HARAVAN_INVENTORY_SYNC_TYPE,
+                        status=sync_status,
+                        total_items=changed_variants,
+                        success_items=stats["pushed_variants"],
+                        failed_items=stats["failed_variants"],
+                        request_payload={
+                            "direction": "OUTBOUND",
+                            "dry_run": effective_dry_run,
+                            "force_all": bool(force_all),
+                            "fetch_live_haravan": bool(fetch_live_haravan),
+                            "stock_source": stock_source,
+                            "location_id": location_id,
+                            "triggered_by": triggered_by,
+                            "reason": reason,
+                            "skus_filter_count": len(skus) if skus else None,
+                        },
+                        response_payload={
+                            "total_skus": total_skus,
+                            "total_variants_evaluated": total_variants_evaluated,
+                            "changed_variants": changed_variants,
+                            "pushed_variants": stats["pushed_variants"],
+                            "skipped_ineligible": stats["skipped_ineligible"],
+                            "failed_variants": stats["failed_variants"],
+                            "auth_stopped": stats["auth_stopped"],
+                            "batches_sent": stats["batches_sent"],
+                            "items_sample": items_sample[:10],
+                        },
+                        error_message=err_summary[:2000] if err_summary else None,
+                        duration_ms=duration_ms,
+                    )
+                )
             await db.commit()
 
             if stats["auth_stopped"]:
@@ -1484,9 +1506,10 @@ class HaravanInventorySyncService:
                 result["error"] = err_summary
             return result
 
-        # Session-level AUTOCOMMIT PG advisory lock for full (non-SKU-scoped) syncs
+        # Session-level AUTOCOMMIT PG advisory lock for full syncs & debounced hooks
+        # (prevents debounced Poppies/order hooks from pushing concurrently with scheduled_delta/full).
         is_postgres = False
-        if skus is None:
+        if skus is None or reason == "debounced_hook":
             try:
                 is_postgres = bool(
                     db.bind is not None and db.bind.dialect.name == "postgresql"
@@ -1577,7 +1600,7 @@ class HaravanInventorySyncService:
                     cast(HaravanVariantMapping.haravan_variant_id, String).ilike(kw),
                     cast(HaravanVariantMapping.haravan_product_id, String).ilike(kw),
                 ]
-                if kw_raw.isdigit():
+                if kw_raw.isdigit() and kw_raw.isascii() and len(kw_raw) <= 18:
                     num_val = int(kw_raw)
                     search_conds.append(
                         HaravanVariantMapping.haravan_variant_id == num_val
@@ -1647,6 +1670,7 @@ class HaravanInventorySyncService:
 
     async def _run_debounced_flush(self) -> None:
         """Sleep debounce window, then sync accumulated SKUs if `auto_sync_enabled` is ON."""
+        busy_retries = 0
         try:
             while self._pending_debounced_skus:
                 delay = max(
@@ -1671,9 +1695,10 @@ class HaravanInventorySyncService:
                                 "Skip debounced Haravan inventory push for %d SKUs (auto_sync_enabled=False).",
                                 len(batch_skus),
                             )
+                            busy_retries = 0
                             continue
 
-                        await self.sync_inventory(
+                        sync_res = await self.sync_inventory(
                             db,
                             skus=batch_skus,
                             dry_run=False,
@@ -1682,9 +1707,24 @@ class HaravanInventorySyncService:
                             triggered_by="DEBOUNCE_HOOK",
                             reason="debounced_hook",
                         )
+                        if (
+                            sync_res.get("skipped")
+                            and sync_res.get("reason") == "another_sync_running"
+                            and busy_retries < 3
+                        ):
+                            busy_retries += 1
+                            self._pending_debounced_skus.update(batch_skus)
+                            logger.debug(
+                                "Deferred debounced Haravan sync for %d SKUs (lock busy, retry %d/3).",
+                                len(batch_skus),
+                                busy_retries,
+                            )
+                            continue
+                        busy_retries = 0
                 except asyncio.CancelledError:
                     raise
                 except Exception as exc:
+                    busy_retries = 0
                     logger.warning(
                         "Debounced Haravan inventory sync failed for %d SKUs: %s",
                         len(batch_skus),
