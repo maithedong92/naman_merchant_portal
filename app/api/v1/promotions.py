@@ -280,6 +280,7 @@ async def update_promotion_settings(
         auto_sync_enabled=payload.auto_sync_enabled,
         grab_enabled=payload.grab_enabled,
         shopeemart_enabled=payload.shopeemart_enabled,
+        shopee_mall_enabled=payload.shopee_mall_enabled,
         callback_enabled=payload.callback_enabled,
         updated_by=current_user.username,
     )
@@ -289,6 +290,7 @@ async def update_promotion_settings(
             auto_sync_enabled=row.auto_sync_enabled,
             grab_enabled=row.grab_enabled,
             shopeemart_enabled=row.shopeemart_enabled,
+            shopee_mall_enabled=bool(getattr(row, "shopee_mall_enabled", False)),
             callback_enabled=row.callback_enabled,
             last_pull_watermark=row.last_pull_watermark,
             last_pull_at=row.last_pull_at,

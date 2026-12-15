@@ -20,6 +20,7 @@ from app.core.exceptions import AppException
 from app.core.responses import APIResponse
 from app.models.operational_error import ErrorSeverity
 from app.modules.grabmart import GrabMartChannelAdapter, grabmart_webhook_router
+from app.modules.shopee import ShopeeMallChannelAdapter, shopee_router
 from app.modules.shopeefood import ShopeeFoodChannelAdapter, shopeefood_webhook_router
 from app.modules.shopeemart import ShopeeMartChannelAdapter, shopeemart_webhook_router
 from app.services.channel_registry import channel_registry
@@ -129,6 +130,27 @@ async def lifespan(app: FastAPI):
         else:
             async with engine.connect() as conn:
                 await conn.execute(text("SELECT 1"))
+            # Ensure newly introduced Shopee Mall tables & columns exist idempotently in production
+            try:
+                from app.models.shopee_mapping import ShopeeItemMapping, ShopeeSyncSetting
+
+                async with engine.begin() as conn:
+                    await conn.run_sync(
+                        lambda sync_conn: Base.metadata.create_all(
+                            sync_conn,
+                            tables=[ShopeeSyncSetting.__table__, ShopeeItemMapping.__table__],
+                            checkfirst=True,
+                        )
+                    )
+                    if conn.dialect.name == "postgresql":
+                        await conn.execute(
+                            text(
+                                "ALTER TABLE promotion_sync_settings "
+                                "ADD COLUMN IF NOT EXISTS shopee_mall_enabled BOOLEAN NOT NULL DEFAULT FALSE"
+                            )
+                        )
+            except Exception as ddl_ex:
+                logger.warning(f"Lưu ý: Không thể tự khởi tạo DDL Shopee Mall ({ddl_ex})")
             logger.info("✅ Kết nối cơ sở dữ liệu PostgreSQL sẵn sàng.")
             async with AsyncSessionLocal() as db:
                 await channel_service.ensure_default_stores(db)
@@ -153,6 +175,14 @@ async def lifespan(app: FastAPI):
                 await shopeemart_client.hydrate_from_db(session)
         except Exception as ex:
             logger.warning(f"Lưu ý: Không thể nạp trước ShopeeMart token từ DB ({ex})")
+    if settings.SHOPEE_ENABLED:
+        channel_registry.register(ShopeeMallChannelAdapter())
+        try:
+            from app.modules.shopee.client import shopee_mall_client
+            async with AsyncSessionLocal() as session:
+                await shopee_mall_client.hydrate_from_db(session)
+        except Exception as ex:
+            logger.warning(f"Lưu ý: Không thể nạp trước Shopee Mall token từ DB ({ex})")
 
     logger.info(f"✅ Các kênh bán lẻ đã đăng ký: {channel_registry.list_channels()}")
     
@@ -167,12 +197,14 @@ async def lifespan(app: FastAPI):
     from app.services.haravan_order_service import haravan_order_service
     from app.services.poppies_service import poppies_service
     from app.services.poppies_sync_worker import poppies_sync_worker
+    from app.modules.shopee.sync_worker import shopee_sync_worker
     from app.services.promotion_sync_worker import promotion_sync_worker
     from app.services.shopeemart_sync_worker import shopeemart_sync_worker
     haravan_sync_worker.start_background_worker()
     haravan_inventory_sync_worker.start_background_worker()
     poppies_sync_worker.start_background_worker()
     shopeemart_sync_worker.start_background_worker()
+    shopee_sync_worker.start_background_worker()
     grabmart_sync_worker.start_background_worker()
     daily_audit_worker.start_background_worker()
     promotion_sync_worker.start_background_worker()
@@ -183,6 +215,7 @@ async def lifespan(app: FastAPI):
     await _stop_worker(promotion_sync_worker)
     await _stop_worker(daily_audit_worker)
     await _stop_worker(grabmart_sync_worker)
+    await _stop_worker(shopee_sync_worker)
     await _stop_worker(shopeemart_sync_worker)
     await _stop_worker(poppies_sync_worker)
     await _stop_worker(haravan_inventory_sync_worker)
@@ -197,6 +230,9 @@ async def lifespan(app: FastAPI):
     if settings.SHOPEEMART_ENABLED:
         from app.modules.shopeemart.service import shopeemart_client
         await shopeemart_client.close()
+    if settings.SHOPEE_ENABLED:
+        from app.modules.shopee.client import shopee_mall_client
+        await shopee_mall_client.close()
     auth_service.close()
     haravan_order_service.close()
     arito_service.close()
@@ -382,6 +418,8 @@ def infer_module_from_path(path: str) -> str:
         return "SHOPEEMART"
     if "/shopeefood" in p:
         return "SHOPEEFOOD"
+    if "/shopee" in p:
+        return "SHOPEE"
     if "/grabmart" in p:
         return "GRABMART"
     if "/pricing" in p:
@@ -524,6 +562,8 @@ app.include_router(grabmart_webhook_router, prefix="/api/v1")
 app.include_router(grabmart_webhook_router)     # Allows root /grabmart/... endpoints
 app.include_router(shopeemart_webhook_router, prefix="/api/v1")
 app.include_router(shopeemart_webhook_router)     # Allows root /shopeemart/... endpoints
+app.include_router(shopee_router, prefix="/api/v1")
+app.include_router(shopee_router)                 # Allows root /shopee/... endpoints
 
 
 @app.post("/oauth/token", include_in_schema=False)

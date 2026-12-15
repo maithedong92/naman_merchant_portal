@@ -18,6 +18,10 @@ from app.models.promotion import (
     PoppiesPromotion,
     PromotionSyncSetting,
 )
+from app.models.shopee_mapping import (
+    ShopeeItemMapping,
+    ShopeeSyncSetting,
+)
 
 __all__ = [
     "TimestampMixin",
@@ -50,5 +54,7 @@ __all__ = [
     "PromotionSyncSetting",
     "PoppiesPromotion",
     "ChannelPromotionMapping",
+    "ShopeeSyncSetting",
+    "ShopeeItemMapping",
 ]
 

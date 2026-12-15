@@ -998,7 +998,7 @@ async def push_erp_sku_to_shopee(
         Channel, Channel.id == ChannelProductMapping.channel_id
     ).where(
         ChannelProductMapping.product_id == product.id,
-        Channel.code.in_(["SHOPEE", "SHOPEEMART"]),
+        Channel.code.in_(["SHOPEEMART", "SHOPEE_MART"]),
         ChannelProductMapping.is_enabled == False
     )
     disabled_map_res = await db.execute(disabled_map_stmt)
@@ -1105,7 +1105,7 @@ async def push_erp_sku_to_shopee(
                     select(StoreChannelMapping)
                     .join(Channel, Channel.id == StoreChannelMapping.channel_id)
                     .where(
-                        Channel.code.in_(["SHOPEE", "SHOPEEMART", "SHOPEE_MART"]),
+                        Channel.code.in_(["SHOPEEMART", "SHOPEE_MART"]),
                         StoreChannelMapping.is_active == True,
                     )
                 )

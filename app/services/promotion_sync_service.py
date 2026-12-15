@@ -44,6 +44,7 @@ SUPPORTED_DISCOUNT_TYPES = frozenset({"DISCOUNT_PERCENT", "TIERED_QTY"})
 MAX_SAFE_DISCOUNT_RATIO = Decimal("0.85")
 GRAB_PROMO_CHANNEL_TOKENS = frozenset({"GRAB", "GRABMART", "GRAB_MART"})
 SHOPEE_PROMO_CHANNEL_TOKENS = frozenset({"SHOPEEMART", "SHOPEE", "SHOPEE_MART", "MP_SHOPEE_MART"})
+SHOPEE_MALL_PROMO_CHANNEL_TOKENS = frozenset({"SHOPEE", "SHOPEE_MALL"})
 LIVE_SHOPEE_BATCH_LIMIT = 50
 
 
@@ -94,17 +95,19 @@ def _round_vnd(val: Decimal) -> int:
 
 
 def resolve_applicable_target_channels(channel_codes: Optional[List[str]]) -> Set[str]:
-    """Map Poppies `channel_codes` (which normalize ShopeeMart -> SHOPEE) to UMP promo targets."""
+    """Map Poppies `channel_codes` to UMP promo targets (`GRAB`, `SHOPEEMART`, `SHOPEE`)."""
     if not channel_codes:
         return set()
     upper_tokens = {str(c or "").strip().upper() for c in channel_codes if str(c or "").strip()}
     if "ALL" in upper_tokens:
-        return {"GRAB", "SHOPEEMART"}
+        return {"GRAB", "SHOPEEMART", "SHOPEE"}
     targets: Set[str] = set()
     if upper_tokens & GRAB_PROMO_CHANNEL_TOKENS:
         targets.add("GRAB")
     if upper_tokens & SHOPEE_PROMO_CHANNEL_TOKENS:
         targets.add("SHOPEEMART")
+    if upper_tokens & SHOPEE_MALL_PROMO_CHANNEL_TOKENS:
+        targets.add("SHOPEE")
     return targets
 
 
@@ -469,6 +472,7 @@ class PromotionSyncService:
             auto_sync_enabled=bool(getattr(cfg, "PROMOTION_AUTO_SYNC_ENABLED", False)),
             grab_enabled=True,
             shopeemart_enabled=True,
+            shopee_mall_enabled=False,
             callback_enabled=bool(getattr(cfg, "PROMOTION_CALLBACK_ENABLED", True)),
         )
         db.add(row)
@@ -491,6 +495,7 @@ class PromotionSyncService:
         auto_sync_enabled: Optional[bool] = None,
         grab_enabled: Optional[bool] = None,
         shopeemart_enabled: Optional[bool] = None,
+        shopee_mall_enabled: Optional[bool] = None,
         callback_enabled: Optional[bool] = None,
         updated_by: Optional[str] = None,
     ) -> PromotionSyncSetting:
@@ -502,6 +507,8 @@ class PromotionSyncService:
             row.grab_enabled = bool(grab_enabled)
         if shopeemart_enabled is not None:
             row.shopeemart_enabled = bool(shopeemart_enabled)
+        if shopee_mall_enabled is not None:
+            row.shopee_mall_enabled = bool(shopee_mall_enabled)
         if callback_enabled is not None:
             row.callback_enabled = bool(callback_enabled)
         if updated_by:
@@ -1625,6 +1632,192 @@ class PromotionSyncService:
             )
             return {"channel": "SHOPEEMART", "store": store_code, "status": "FAILED", "error": mapping.last_error}
 
+    async def _sync_shopee_mall_shop(
+        self,
+        db: AsyncSession,
+        *,
+        promo: PoppiesPromotion,
+        settings_row: PromotionSyncSetting,
+        resolved_items: List[Dict[str, Any]],
+        dry_run: bool,
+        force: bool,
+        now_utc: datetime,
+    ) -> Dict[str, Any]:
+        """Push a Poppies promotion to Shopee Mall (`SHOPEE`) using dedicated `shopee_mall_client` & `ShopeeItemMapping`."""
+        from app.models.shopee_mapping import ShopeeItemMapping, ShopeeSyncSetting
+        from app.modules.shopee.client import shopee_mall_client
+
+        await shopee_mall_client.hydrate_from_db(db)
+        s_cfg = (
+            await db.execute(select(ShopeeSyncSetting).where(ShopeeSyncSetting.id == "default"))
+        ).scalar_one_or_none()
+        shop_id = shopee_mall_client.get_active_shop_id(s_cfg.shop_id if s_cfg else None)
+        store_code = str((s_cfg.default_order_store_code if s_cfg else None) or "10008")
+        if not shop_id:
+            return {"channel": "SHOPEE", "store": store_code, "status": "SKIPPED_UNCONNECTED", "skipped": True}
+
+        mapping = (
+            await db.execute(
+                select(ChannelPromotionMapping).where(
+                    ChannelPromotionMapping.promotion_id == promo.id,
+                    ChannelPromotionMapping.channel_code == "SHOPEE",
+                    ChannelPromotionMapping.store_code == store_code,
+                )
+            )
+        ).scalar_one_or_none()
+        if mapping is None:
+            mapping = ChannelPromotionMapping(
+                promotion_id=promo.id,
+                promotion_code=promo.promotion_code,
+                channel_code="SHOPEE",
+                store_code=store_code,
+                partner_store_id=shop_id,
+                sync_status="PENDING",
+            )
+            db.add(mapping)
+
+        start_ts, end_ts, win_err = clamp_shopee_window(promo.start_at, promo.end_at, now_utc=now_utc)
+        if win_err or start_ts is None or end_ts is None:
+            mapping.sync_status = "SKIPPED_INVALID_WINDOW"
+            mapping.last_error = win_err
+            mapping.last_synced_at = now_utc
+            return {"channel": "SHOPEE", "store": store_code, "status": mapping.sync_status, "error": win_err}
+
+        skus = [str(it["sku"]).strip() for it in resolved_items if it.get("sku")]
+        item_rows = (
+            await db.execute(
+                select(ShopeeItemMapping).where(
+                    ShopeeItemMapping.shop_id == shop_id,
+                    ShopeeItemMapping.matched_sku.in_(skus),
+                    ShopeeItemMapping.item_status == "NORMAL",
+                )
+            )
+        ).scalars().all()
+        rows_by_sku: Dict[str, List[ShopeeItemMapping]] = {}
+        for r in item_rows:
+            if r.matched_sku:
+                rows_by_sku.setdefault(str(r.matched_sku), []).append(r)
+
+        # Detect live ongoing/upcoming discounts to avoid overlapping SKU conflicts
+        conflict_items: Set[Tuple[int, int]] = set()
+        if shopee_mall_client.has_valid_token(shop_id):
+            for status_tag in ("ongoing", "upcoming"):
+                try:
+                    dlist_resp = await shopee_mall_client.get_discount_list(
+                        discount_status=status_tag, page_no=1, page_size=50, shop_id=shop_id
+                    )
+                    for d in (dlist_resp.get("response") or {}).get("discount_list") or []:
+                        did = d.get("discount_id")
+                        if not did or str(did) == str(mapping.external_campaign_id or ""):
+                            continue
+                        det = await shopee_mall_client.get_discount(int(did), shop_id=shop_id)
+                        for it in (det.get("response") or {}).get("item_list") or []:
+                            iid = int(it.get("item_id") or 0)
+                            mlist = it.get("model_list") or []
+                            if mlist:
+                                for mm in mlist:
+                                    conflict_items.add((iid, int(mm.get("model_id") or 0)))
+                            else:
+                                conflict_items.add((iid, 0))
+                except Exception as ex:
+                    logger.debug("Shopee Mall conflict check skipped (%s): %s", status_tag, ex)
+
+        item_payload_by_id: Dict[int, Dict[str, Any]] = {}
+        applied_skus: List[str] = []
+        conflicts: List[Dict[str, Any]] = []
+
+        for item in resolved_items:
+            sku = str(item["sku"]).strip()
+            promo_price = int(item["channel_promo_price_vnd"])
+            mapped_variants = rows_by_sku.get(sku) or []
+            if not mapped_variants:
+                continue
+            for mv in mapped_variants:
+                key = (int(mv.item_id), int(mv.model_id))
+                if key in conflict_items or bool(mv.has_ongoing_promotion):
+                    conflicts.append({"sku": sku, "item_id": key[0], "model_id": key[1], "reason": "ACTIVE_PROMO_CONFLICT"})
+                    continue
+                entry = item_payload_by_id.setdefault(int(mv.item_id), {"item_id": int(mv.item_id), "purchase_limit": 0})
+                if int(mv.model_id) > 0:
+                    entry.setdefault("model_list", []).append({
+                        "model_id": int(mv.model_id),
+                        "model_promotion_price": float(promo_price),
+                    })
+                else:
+                    entry["item_promotion_price"] = float(promo_price)
+                if sku not in applied_skus:
+                    applied_skus.append(sku)
+
+        item_list = list(item_payload_by_id.values())
+        mapping.conflict_details_json = conflicts
+        mapping.effective_start_at = datetime.fromtimestamp(start_ts, tz=timezone.utc)
+        mapping.effective_end_at = datetime.fromtimestamp(end_ts, tz=timezone.utc)
+
+        if not item_list:
+            mapping.sync_status = "SKIPPED_CONFLICT" if conflicts else "SKIPPED_UNMAPPED"
+            mapping.applied_skus_json = []
+            mapping.last_synced_at = now_utc
+            return {"channel": "SHOPEE", "store": store_code, "status": mapping.sync_status, "conflicts": len(conflicts)}
+
+        campaign_name = f"UMP_{promo.promotion_code}_{promo.name}"[:100]
+        if dry_run:
+            mapping.sync_status = "DRY_RUN"
+            mapping.is_dry_run = True
+            mapping.external_campaign_name = campaign_name
+            mapping.applied_skus_json = applied_skus
+            mapping.dry_run_payload_json = {
+                "shop_id": shop_id,
+                "discount_name": campaign_name,
+                "start_time": start_ts,
+                "end_time": end_ts,
+                "item_list": item_list,
+            }
+            mapping.last_error = None
+            mapping.last_synced_at = now_utc
+            return {"channel": "SHOPEE", "store": store_code, "status": "DRY_RUN", "applied_skus": applied_skus}
+
+        try:
+            add_resp = await shopee_mall_client.add_discount(
+                discount_name=campaign_name,
+                start_time=start_ts,
+                end_time=end_ts,
+                shop_id=shop_id,
+            )
+            discount_id = (add_resp.get("response") or {}).get("discount_id")
+            if not discount_id:
+                raise RuntimeError(f"Shopee Mall add_discount không trả về discount_id: {add_resp}")
+
+            failed_items: List[Dict[str, Any]] = []
+            for idx in range(0, len(item_list), LIVE_SHOPEE_BATCH_LIMIT):
+                batch = item_list[idx : idx + LIVE_SHOPEE_BATCH_LIMIT]
+                item_resp = await shopee_mall_client.add_discount_item(
+                    discount_id=int(discount_id),
+                    item_list=batch,
+                    shop_id=shop_id,
+                )
+                failed_items.extend(_extract_shopee_failure_items(item_resp))
+
+            mapping.external_campaign_id = str(discount_id)
+            mapping.external_campaign_name = campaign_name
+            mapping.is_dry_run = False
+            mapping.applied_skus_json = applied_skus
+            mapping.sync_status = "PARTIAL" if (failed_items or conflicts) else "SYNCED"
+            mapping.last_error = str(failed_items[:5])[:500] if failed_items else None
+            mapping.last_synced_at = now_utc
+            return {
+                "channel": "SHOPEE",
+                "store": store_code,
+                "status": mapping.sync_status,
+                "discount_id": str(discount_id),
+                "applied_skus": applied_skus,
+            }
+        except Exception as ex:
+            mapping.sync_status = "FAILED"
+            mapping.is_dry_run = False
+            mapping.last_error = str(ex)[:1000]
+            mapping.last_synced_at = now_utc
+            return {"channel": "SHOPEE", "store": store_code, "status": "FAILED", "error": mapping.last_error}
+
     async def _safe_stop_shopee_discount(self, shop_id: str, discount_id: int) -> None:
         """Stop an ongoing Shopee discount via end_discount, falling back to delete_discount for upcoming."""
         try:
@@ -1765,6 +1958,18 @@ class PromotionSyncService:
                     )
                     results.append(res)
 
+        if "SHOPEE" in applicable_channels and bool(getattr(settings_row, "shopee_mall_enabled", False)):
+            res_mall = await self._sync_shopee_mall_shop(
+                db,
+                promo=promo,
+                settings_row=settings_row,
+                resolved_items=resolved_items,
+                dry_run=effective_dry_run,
+                force=force,
+                now_utc=now_utc,
+            )
+            results.append(res_mall)
+
         if not effective_dry_run and promo.sync_paused_manually and force:
             promo.sync_paused_manually = False
 
@@ -1832,6 +2037,14 @@ class PromotionSyncService:
                     except Exception as g_ex:
                         if "404" not in str(g_ex):
                             raise
+                elif mapping.channel_code == "SHOPEE":
+                    from app.modules.shopee.client import shopee_mall_client
+
+                    await shopee_mall_client.hydrate_from_db(db)
+                    await shopee_mall_client.end_discount(
+                        discount_id=int(ext_id),
+                        shop_id=mapping.partner_store_id,
+                    )
                 elif mapping.channel_code == "SHOPEEMART":
                     await shopeemart_client.hydrate_from_db(db)
                     eff_start = ensure_utc_datetime(mapping.effective_start_at)
@@ -2046,7 +2259,7 @@ class PromotionSyncService:
         ).all()
 
         mapping_counts: Dict[str, int] = {}
-        channel_counts: Dict[str, Dict[str, int]] = {"GRAB": {}, "SHOPEEMART": {}}
+        channel_counts: Dict[str, Dict[str, int]] = {"GRAB": {}, "SHOPEEMART": {}, "SHOPEE": {}}
         for ch_code, st, cnt in status_rows:
             mapping_counts[st] = mapping_counts.get(st, 0) + int(cnt)
             channel_counts.setdefault(ch_code, {})[st] = int(cnt)
@@ -2064,6 +2277,7 @@ class PromotionSyncService:
                 "auto_sync_enabled": settings_row.auto_sync_enabled,
                 "grab_enabled": settings_row.grab_enabled,
                 "shopeemart_enabled": settings_row.shopeemart_enabled,
+                "shopee_mall_enabled": bool(getattr(settings_row, "shopee_mall_enabled", False)),
                 "callback_enabled": settings_row.callback_enabled,
                 "last_pull_watermark": settings_row.last_pull_watermark,
                 "last_pull_at": settings_row.last_pull_at,

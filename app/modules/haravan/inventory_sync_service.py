@@ -1464,6 +1464,20 @@ class HaravanInventorySyncService:
                 )
             await db.commit()
 
+            if is_success and not effective_dry_run and stock_source == "ARITO_DIRECT":
+                try:
+                    await error_service.auto_resolve_by_code(
+                        db=db,
+                        module="HARAVAN",
+                        error_code="HARAVAN_ARITO_SQL_ERROR",
+                        resolution_notes=(
+                            "Đồng bộ tồn kho Haravan (Arito Direct) đã kết nối và chạy thành công trở lại."
+                        ),
+                    )
+                    await db.commit()
+                except Exception as resolve_ex:
+                    logger.warning("Could not auto-resolve HARAVAN_ARITO_SQL_ERROR: %s", resolve_ex)
+
             if stats["auth_stopped"]:
                 try:
                     await error_service.log_error(

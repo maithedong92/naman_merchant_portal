@@ -758,6 +758,48 @@ class ErrorService:
             )
         )
 
+        # 6c. Shopee Mall Open Platform API v2 (SHOPEE) dedicated telemetry
+        try:
+            from app.modules.shopee.client import shopee_mall_client
+            from app.modules.shopee.sync_worker import shopee_sync_worker
+
+            sm_configured = bool(shopee_mall_client.is_configured)
+            sm_shop_id = shopee_mall_client.get_active_shop_id()
+            sm_connected = bool(sm_shop_id and shopee_mall_client.has_valid_token(sm_shop_id))
+            sm_err = getattr(shopee_sync_worker, "last_error", None)
+            sm_fails = int(getattr(shopee_sync_worker, "consecutive_failures", 0) or 0)
+            sm_running = bool(getattr(shopee_sync_worker, "_is_running", False))
+
+            if sm_err or sm_fails > 0:
+                sh_status = "DEGRADED"
+                sh_details = f"Lỗi Shopee Mall worker ({sm_fails} lần): {str(sm_err or 'unknown')[:140]}"
+            elif is_test_env:
+                sh_status = "UP"
+                sh_details = "Shopee Mall API sẵn sàng (Test mode)"
+            elif not sm_configured:
+                sh_status = "UP"
+                sh_details = "Chưa cấu hình SHOPEE_PARTNER_ID / SHOPEE_PARTNER_KEY (Dry-Run an toàn)"
+            elif not sm_connected:
+                sh_status = "DEGRADED"
+                sh_details = f"Partner {shopee_mall_client.partner_id} chưa ủy quyền OAuth Shop"
+            else:
+                sh_status = "UP"
+                sh_details = (
+                    f"Shop {sm_shop_id} đã kết nối OAuth · "
+                    f"Worker {'đang chạy' if sm_running else 'đang chờ'}"
+                )
+        except Exception as sh_ex:
+            sh_status = "DEGRADED"
+            sh_details = f"Không thể đọc trạng thái Shopee Mall: {str(sh_ex)[:100]}"
+
+        components.append(
+            ComponentHealth(
+                name="Shopee Mall API (SHOPEE)",
+                status=sh_status,
+                details=sh_details,
+            )
+        )
+
         # 7. Aggregate Error Log Counts
         today_start = datetime(now.year, now.month, now.day, tzinfo=timezone.utc)
         try:

@@ -35,6 +35,7 @@ class ChannelRegistry:
             "NOW_VN": "SHOPEEFOOD",
             "SHOPEE_MART": "SHOPEEMART",
             "SHOPEE_FRESH": "SHOPEEMART",
+            "SHOPEE_MALL": "SHOPEE",
         }
         mapped_code = aliases.get(code)
         if mapped_code and mapped_code in cls._adapters:

@@ -1487,9 +1487,10 @@
         { id: 'SHOPEEFOOD', group: 'platform', label: 'ShopeeFood', sublabel: 'Sàn Q-Commerce', dot: 'bg-orange-500', platformCode: 'SHOPEEFOOD', sources: [] },
         { id: 'GRABMART', group: 'platform', label: 'GrabMart', sublabel: 'Sàn Q-Commerce', dot: 'bg-emerald-500', platformCode: 'GRABMART', sources: [] },
         { id: 'SHOPEEMART', group: 'platform', label: 'ShopeeMart', sublabel: 'Sàn Q-Commerce', dot: 'bg-rose-500', platformCode: 'SHOPEEMART', sources: [] },
+        { id: 'SHOPEE', group: 'platform', label: 'Shopee Mall (API)', sublabel: 'Shopee Open Platform', dot: 'bg-[#ee4d2d]', platformCode: 'SHOPEE', sources: [] },
         { id: 'HRV:website', group: 'haravan', label: 'Website', sublabel: 'web', dot: 'bg-teal-600', platformCode: null, sources: ['web', 'omni_web'] },
         { id: 'HRV:zalo', group: 'haravan', label: 'Zalo', sublabel: 'zalo', dot: 'bg-sky-600', platformCode: null, sources: ['zalo'] },
-        { id: 'HRV:shopee', group: 'haravan', label: 'Shopee', sublabel: 'shopee', dot: 'bg-orange-500', platformCode: null, sources: ['shopee'] },
+        { id: 'HRV:shopee', group: 'haravan', label: 'Shopee (Haravan)', sublabel: 'shopee', dot: 'bg-orange-500', platformCode: null, sources: ['shopee'] },
         { id: 'HRV:lazada', group: 'haravan', label: 'Lazada', sublabel: 'lazada', dot: 'bg-blue-600', platformCode: null, sources: ['lazada'] },
         { id: 'HRV:tiktok', group: 'haravan', label: 'TikTok Shop', sublabel: 'tiktokshop', dot: 'bg-slate-900', platformCode: null, sources: ['tiktokshop'] },
         { id: 'HRV:facebook', group: 'haravan', label: 'Facebook / Social', sublabel: 'fb · ig', dot: 'bg-indigo-500', platformCode: null, sources: ['fb', 'harasocial', 'instagram'] },
@@ -1640,6 +1641,48 @@
     function isShopeeMartChannel(code) {
         const c = String(code || '').toUpperCase();
         return c === 'SHOPEEMART' || c === 'SHOPEE_MART' || c === 'SHOPEE_FRESH';
+    }
+
+    function isShopeeMallChannel(code) {
+        const c = String(code || '').toUpperCase();
+        return c === 'SHOPEE' || c === 'SHOPEE_MALL';
+    }
+
+    async function downloadShopeeMallAwbPdf(orderSn) {
+        try {
+            const res = await authFetch(`/api/v1/shopee/orders/${encodeURIComponent(orderSn)}/awb-pdf`);
+            if (!res.ok) {
+                const err = await res.json().catch(() => ({}));
+                showToast(err.detail || err.message || 'Không thể tải AWB PDF từ Shopee Mall.', 'error');
+                return;
+            }
+            const blob = await res.blob();
+            const url = URL.createObjectURL(blob);
+            window.open(url, '_blank');
+        } catch (e) {
+            showToast(`Lỗi tải AWB Shopee Mall: ${e.message}`, 'error');
+        }
+    }
+
+    async function promptReassignShopeeMallStore(orderSn) {
+        const target = prompt(`Nhập mã chi nhánh điều phối cho đơn Shopee Mall ${orderSn} (10001, 10004, 10005, 10006, 10008):`, '10008');
+        if (!target || !target.trim()) return;
+        try {
+            const res = await authFetch(`/api/v1/shopee/orders/${encodeURIComponent(orderSn)}/reassign-store`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ store_code: target.trim(), note: 'CS điều phối trên UMP' })
+            });
+            const json = await res.json().catch(() => ({}));
+            if (!res.ok || !json.success) {
+                showToast(json.message || json.detail || 'Điều phối chi nhánh thất bại.', 'error');
+                return;
+            }
+            showToast(json.message || 'Đã chuyển chi nhánh xử lý đơn Shopee Mall!', 'success');
+            if (typeof loadOrders === 'function') loadOrders();
+        } catch (e) {
+            showToast(`Lỗi: ${e.message}`, 'error');
+        }
     }
 
     function getEffectiveHaravanStatus(order) {
@@ -5568,6 +5611,14 @@
         // FOOTER ACTIONS
         let footerHtml = `
             <div class="flex flex-wrap items-center gap-2">
+                ${isShopeeMallChannel(order.channel_code) ? `
+                    <button data-sn="${safeSn}" onclick="downloadShopeeMallAwbPdf(this.dataset.sn)" class="px-3 py-1.5 rounded-lg bg-[#FFF1EB] hover:bg-[#FFE2D6] text-[12px] font-semibold text-[#EE4D2D] border border-[#FFD6C8] transition-colors flex items-center space-x-1">
+                        <span>🏷️</span><span>Tải AWB PDF Shopee Mall</span>
+                    </button>
+                    <button data-sn="${safeSn}" onclick="promptReassignShopeeMallStore(this.dataset.sn)" class="px-3 py-1.5 rounded-lg bg-white hover:bg-slate-50 border border-slate-300 text-[12px] font-semibold text-slate-700 transition-colors flex items-center space-x-1">
+                        <span>🏬</span><span>Chuyển Chi Nhánh</span>
+                    </button>
+                ` : ''}
                 ${isShopeeMartChannel(order.channel_code) ? `
                     <button data-sn="${safeSn}" onclick="openShopeeAwbModal(this.dataset.sn)" class="px-3 py-1.5 rounded-lg bg-pink-50 hover:bg-pink-100 text-[12px] font-semibold text-pink-800 border border-pink-200 transition-colors flex items-center space-x-1">
                         <span>📄</span>

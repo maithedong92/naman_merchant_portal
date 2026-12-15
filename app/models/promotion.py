@@ -16,6 +16,7 @@ class PromotionSyncSetting(Base, TimestampMixin):
     auto_sync_enabled: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     grab_enabled: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
     shopeemart_enabled: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    shopee_mall_enabled: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     callback_enabled: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
     last_pull_watermark: Mapped[Optional[str]] = mapped_column(String(64), nullable=True)
     last_pull_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)

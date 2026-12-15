@@ -574,37 +574,16 @@ class ShopeeMartClient:
             return mock_resp
 
         try:
-            from sqlalchemy import text
-            from app.core.database import AsyncSessionLocal
+            from app.core.database import AsyncSessionLocal, pg_advisory_lock
 
             async with AsyncSessionLocal() as lock_session:
-                is_pg = (
-                    getattr(lock_session, "bind", None) is not None
-                    and lock_session.bind.dialect.name == "postgresql"
-                )
-                if not is_pg:
+                async with pg_advisory_lock(
+                    TOKEN_REFRESH_ADVISORY_LOCK_KEY, lock_session, blocking=True
+                ):
                     return await self._do_refresh_access_token_locked(
                         shop_id=shop_id,
                         min_remaining_seconds=min_remaining_seconds,
                     )
-
-                await lock_session.execute(
-                    text("SELECT pg_advisory_lock(:lock_id)"),
-                    {"lock_id": TOKEN_REFRESH_ADVISORY_LOCK_KEY},
-                )
-                try:
-                    return await self._do_refresh_access_token_locked(
-                        shop_id=shop_id,
-                        min_remaining_seconds=min_remaining_seconds,
-                    )
-                finally:
-                    try:
-                        await lock_session.execute(
-                            text("SELECT pg_advisory_unlock(:lock_id)"),
-                            {"lock_id": TOKEN_REFRESH_ADVISORY_LOCK_KEY},
-                        )
-                    except Exception:
-                        pass
         except Exception as lock_ex:
             # Re-raise Shopee/config errors directly; fall back only if DB lock layer itself failed
             if isinstance(lock_ex, (ValueError, RuntimeError)):
@@ -2307,6 +2286,8 @@ class ShopeeMartClient:
         page_size: int = 50,
         shop_id: Optional[str] = None,
         time_range_field: str = "create_time",
+        cursor: Optional[str] = None,
+        response_optional_fields: Optional[str] = "order_status",
     ) -> Dict[str, Any]:
         """
         Query order list by time range and status for reconciliation.
@@ -2320,6 +2301,10 @@ class ShopeeMartClient:
         }
         if order_status:
             params["order_status"] = order_status
+        if cursor:
+            params["cursor"] = str(cursor)
+        if response_optional_fields:
+            params["response_optional_fields"] = response_optional_fields
 
         return await self.call_api(
             method="GET",

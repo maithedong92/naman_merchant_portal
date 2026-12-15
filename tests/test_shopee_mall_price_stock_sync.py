@@ -1,0 +1,186 @@
+from __future__ import annotations
+
+from unittest.mock import AsyncMock
+
+import pytest
+import pytest_asyncio
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
+
+from app.core.database import Base
+from app.models.channel import Channel
+from app.models.inventory import StoreInventory
+from app.models.operational_error import OperationalErrorLog
+from app.models.product import ChannelProductMapping, Product
+from app.models.shopee_mapping import ShopeeItemMapping
+from app.models.store import Store
+from app.modules.shopee.client import ShopeeMallClient
+from app.modules.shopee.inventory_price_service import ShopeeCatalogPriceStockService
+from app.services.arito_sql_client import AritoSQLClient, AritoSQLError
+
+
+@pytest_asyncio.fixture
+async def db_session():
+    engine = create_async_engine("sqlite+aiosqlite:///:memory:", echo=False)
+    async with engine.begin() as conn:
+        await conn.run_sync(Base.metadata.create_all)
+    factory = async_sessionmaker(engine, class_=AsyncSession, expire_on_commit=False)
+    async with factory() as session:
+        yield session
+    await engine.dispose()
+
+
+async def _seed_stock_price_env(db: AsyncSession):
+    ch = Channel(id="ch-shopee", code="SHOPEE", name="Shopee Mall", is_active=True, config={})
+    s1 = Store(id="st-10008", code="10008", name="Kho Ecom", is_active=True)
+    s2 = Store(id="st-10006", code="10006", name="303 NVT", is_active=True)
+
+    p1 = Product(id="p1", sku="SKU001", name="Sản phẩm 1", base_price=50000.0, conversion_rate=2.0, is_active=True)
+    p2 = Product(id="p2", sku="SKU002", name="Sản phẩm 2 (disabled)", base_price=80000.0, conversion_rate=1.0, is_active=True)
+    p3 = Product(id="p3", sku="SKU003", name="Sản phẩm 3 (promo)", base_price=100000.0, conversion_rate=1.0, is_active=True)
+    p4 = Product(id="p4", sku="SKU004", name="Sản phẩm 4 (giá lỗi)", base_price=20000.0, conversion_rate=1.0, is_active=True)
+
+    db.add_all([
+        ch, s1, s2, p1, p2, p3, p4,
+        ChannelProductMapping(product_id="p1", channel_id="ch-shopee", custom_price=40000.0, is_enabled=True),
+        ChannelProductMapping(product_id="p2", channel_id="ch-shopee", custom_price=80000.0, is_enabled=False),
+        ChannelProductMapping(product_id="p3", channel_id="ch-shopee", custom_price=95000.0, is_enabled=True),
+        ChannelProductMapping(product_id="p4", channel_id="ch-shopee", custom_price=15000.0, is_enabled=True),
+        # SKU001: 10008 has 11 - 1 reserved - 0 safety = 10; 10006 has 5 -> total 15 base -> floor(15/2)=7 packs
+        StoreInventory(store_id="st-10008", product_id="p1", sku="SKU001", total_stock=11.0, reserved_stock=1.0, safety_stock=0.0),
+        StoreInventory(store_id="st-10006", product_id="p1", sku="SKU001", total_stock=5.0, reserved_stock=0.0, safety_stock=0.0),
+        StoreInventory(store_id="st-10008", product_id="p2", sku="SKU002", total_stock=25.0, reserved_stock=0.0, safety_stock=0.0),
+        ShopeeItemMapping(
+            shop_id="555111", item_id=101, model_id=1001, matched_sku="SKU001", product_id="p1",
+            item_status="NORMAL", current_shopee_price=75000.0, current_shopee_stock=2, has_ongoing_promotion=False,
+        ),
+        ShopeeItemMapping(
+            shop_id="555111", item_id=101, model_id=1002, matched_sku="SKU002", product_id="p2",
+            item_status="NORMAL", current_shopee_price=80000.0, current_shopee_stock=10, has_ongoing_promotion=False,
+        ),
+        ShopeeItemMapping(
+            shop_id="555111", item_id=102, model_id=0, matched_sku="SKU003", product_id="p3",
+            item_status="NORMAL", current_shopee_price=100000.0, current_shopee_stock=5, has_ongoing_promotion=True,
+        ),
+        ShopeeItemMapping(
+            shop_id="555111", item_id=103, model_id=0, matched_sku="SKU004", product_id="p4",
+            item_status="NORMAL", current_shopee_price=100000.0, current_shopee_stock=5, has_ongoing_promotion=False,
+        ),
+    ])
+    await db.commit()
+
+
+@pytest.mark.asyncio
+async def test_stock_sync_single_and_multi_warehouse_modes(db_session: AsyncSession, tmp_path, monkeypatch):
+    monkeypatch.setattr("app.modules.shopee.client.SHOPEE_CREDENTIALS_STORE_PATH", tmp_path / "creds.json")
+    monkeypatch.setattr("app.modules.shopee.client.SHOPEE_TOKEN_STORE_PATH", tmp_path / "tokens.json")
+    await _seed_stock_price_env(db_session)
+
+    client = ShopeeMallClient()
+    client.default_shop_id = "555111"
+    client.update_stock = AsyncMock(return_value={"response": {"success_list": [], "failure_list": []}})
+    svc = ShopeeCatalogPriceStockService(client=client)
+
+    # 1. Default Dry-Run: evaluates without calling Shopee API
+    await svc.update_settings(db_session, {"shop_id": "555111", "source_store_codes": ["10008", "10006"]})
+    dry_res = await svc.sync_stock(db_session)
+    assert dry_res["dry_run"] is True
+    assert client.update_stock.await_count == 0
+    by_sku = {p["sku"]: p for p in dry_res["preview"]}
+    assert by_sku["SKU001"]["target_stock"] == 7  # floor((10 + 5) / 2)
+    assert by_sku["SKU002"]["target_stock"] == 0  # disabled on SHOPEE -> forced 0
+
+    # 2. Live SINGLE warehouse push
+    live_res = await svc.sync_stock(db_session, dry_run=False, skus=["SKU001", "SKU002"])
+    assert live_res["dry_run"] is False
+    assert live_res["pushed"] == 2
+    assert client.update_stock.await_count == 1
+    call_args = client.update_stock.await_args
+    assert call_args.args[0] == 101
+    stock_payload = {row["model_id"]: row["seller_stock"] for row in call_args.args[1]}
+    assert stock_payload[1001] == [{"stock": 7}]
+    assert stock_payload[1002] == [{"stock": 0}]
+
+    # 3. Live MULTI_WAREHOUSE push with user warehouse_store_map
+    client.update_stock.reset_mock()
+    await svc.update_settings(
+        db_session,
+        {
+            "warehouse_mode": "MULTI_WAREHOUSE",
+            "warehouse_store_map": {"10008": "VN_ECOM", "10006": "VN_NVT"},
+        },
+    )
+    mw_res = await svc.sync_stock(db_session, dry_run=False, skus=["SKU001"], force_all=True)
+    assert mw_res["warehouse_mode"] == "MULTI_WAREHOUSE"
+    assert mw_res["pushed"] == 1
+    mw_payload = client.update_stock.await_args.args[1][0]["seller_stock"]
+    # 10008: floor(10/2)=5; 10006: floor(5/2)=2
+    assert {"location_id": "VN_ECOM", "stock": 5} in mw_payload
+    assert {"location_id": "VN_NVT", "stock": 2} in mw_payload
+
+
+@pytest.mark.asyncio
+async def test_stock_sync_arito_direct_fail_closed(db_session: AsyncSession, tmp_path, monkeypatch):
+    monkeypatch.setattr("app.modules.shopee.client.SHOPEE_CREDENTIALS_STORE_PATH", tmp_path / "creds.json")
+    monkeypatch.setattr("app.modules.shopee.client.SHOPEE_TOKEN_STORE_PATH", tmp_path / "tokens.json")
+    await _seed_stock_price_env(db_session)
+
+    client = ShopeeMallClient()
+    client.default_shop_id = "555111"
+    client.update_stock = AsyncMock()
+
+    arito = AritoSQLClient()
+    arito.fetch_stock_by_branches = AsyncMock(side_effect=AritoSQLError("SQL timeout"))
+
+    svc = ShopeeCatalogPriceStockService(client=client, arito_client=arito)
+    await svc.update_settings(db_session, {"shop_id": "555111", "stock_source": "ARITO_DIRECT"})
+
+    with pytest.raises(AritoSQLError):
+        await svc.sync_stock(db_session, dry_run=False, skus=["SKU001"])
+
+    assert client.update_stock.await_count == 0
+    err_log = (
+        await db_session.execute(
+            select(OperationalErrorLog).where(OperationalErrorLog.error_code == "SHOPEE_ARITO_SQL_ERROR")
+        )
+    ).scalar_one_or_none()
+    assert err_log is not None
+
+
+@pytest.mark.asyncio
+async def test_price_sync_guardrails_promo_lock_and_partial_failure(db_session: AsyncSession, tmp_path, monkeypatch):
+    monkeypatch.setattr("app.modules.shopee.client.SHOPEE_CREDENTIALS_STORE_PATH", tmp_path / "creds.json")
+    monkeypatch.setattr("app.modules.shopee.client.SHOPEE_TOKEN_STORE_PATH", tmp_path / "tokens.json")
+    await _seed_stock_price_env(db_session)
+
+    client = ShopeeMallClient()
+    client.default_shop_id = "555111"
+    client.update_price = AsyncMock(
+        return_value={
+            "response": {
+                "success_list": [{"model_id": 1001, "original_price": 80000.0}],
+                "failure_list": [{"model_id": 1002, "failed_reason": "price locked by campaign"}],
+            }
+        }
+    )
+    svc = ShopeeCatalogPriceStockService(client=client)
+    await svc.update_settings(db_session, {"shop_id": "555111", "max_price_drop_percent": 50.0})
+
+    # SKU001: 40000 * 2.0 = 80000 (vs 75000 -> OK)
+    # SKU002: 80000 (unchanged unless force_all=True)
+    # SKU003: has_ongoing_promotion=True -> skipped_promo_locked=1
+    # SKU004: 15000 vs 100000 (85% drop > 50% guard!) -> blocked_anomalies=1
+    res = await svc.sync_price(db_session, dry_run=False, force_all=True)
+
+    assert res["skipped_promo_locked"] == 1
+    assert res["blocked_anomalies"] == 1
+    assert res["blocked_samples"][0]["sku"] == "SKU004"
+    assert res["pushed"] == 1
+    assert res["failed"] == 1  # model 1002 failure isolated
+
+    # Bypass drop guard explicitly pushes SKU004
+    client.update_price.reset_mock()
+    client.update_price = AsyncMock(return_value={"response": {"success_list": [], "failure_list": []}})
+    bypass_res = await svc.sync_price(db_session, dry_run=False, skus=["SKU004"], bypass_drop_guard=True)
+    assert bypass_res["blocked_anomalies"] == 0
+    assert bypass_res["pushed"] == 1

@@ -6,15 +6,19 @@ Combines Master Data / CTTK pull sync with Canonical 13-Channel Pricing Governan
 from datetime import datetime, timezone
 import logging
 from typing import Any, Dict, List, Optional, Tuple
-from sqlalchemy import select
-from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy import or_, select
+from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
 from sqlalchemy.orm import defer
 from sqlalchemy.orm.attributes import flag_modified
 
+from app.core.database import AsyncSessionLocal
 from app.models.channel import Channel
 from app.models.inventory import StoreInventory
+from app.models.operational_error import ErrorSeverity
 from app.models.product import Category, ChannelProductMapping, Product
 from app.models.store import Store
+from app.services.arito_sql_client import AritoSQLError, arito_sql_client
+from app.services.error_service import error_service
 from app.services.inventory_service import InventoryService
 from app.services.poppies_channels import (
     CANONICAL_CHANNEL_META_MAP,
@@ -198,6 +202,7 @@ class PoppiesMasterDataSyncService(PoppiesMatchingMixin, PoppiesPricingGovernanc
 
     def __init__(self):
         self.client = PoppiesClient()
+        self.arito_sql_client = arito_sql_client
 
     async def check_health(self) -> Dict[str, Any]:
         """Get live health status of Poppies Master Data Gateway."""
@@ -528,21 +533,11 @@ class PoppiesMasterDataSyncService(PoppiesMatchingMixin, PoppiesPricingGovernanc
                     for ch_k, ch_vals in _extract_item_channel_names(item).items():
                         pending_channel_names[(sku_code, ch_k)] = ch_vals
 
-                    # Multi-Store Inventory Calculation (respecting tthh.khoaRieng & status=="01")
-                    inv_cttk = item.get("inventoryCttk") or {}
-                    cttk_details: List[Dict[str, Any]] = inv_cttk.get("details", [])
-
-                    store_stock_sums: Dict[str, float] = {}
-                    for d in cttk_details:
-                        sc = str(d.get("storeCode") or "").strip()
-                        sl = float(d.get("slTon") or 0.0)
-                        store_stock_sums[sc] = store_stock_sums.get(sc, 0.0) + sl
-
+                    # Seed missing StoreInventory rows only (do NOT overwrite existing Arito stock from Poppies).
                     tthh_info = item.get("tthh") or {}
                     khoa_rieng_dict = tthh_info.get("khoaRieng") or {}
 
                     for sc, store_obj in store_map_by_code.items():
-                        qty = store_stock_sums.get(sc, 0.0)
                         is_branch_locked = bool(khoa_rieng_dict.get(sc, False))
 
                         inv_key = (str(store_obj.id), str(product.id))
@@ -553,42 +548,26 @@ class PoppiesMasterDataSyncService(PoppiesMatchingMixin, PoppiesPricingGovernanc
                                 2.0 * normalize_conversion_rate(getattr(product, "conversion_rate", 1.0)),
                                 4,
                             )
-                            avail_qty = (
-                                InventoryService.compute_available_stock(qty, 0.0, default_safety)
-                                if (not is_branch_locked and is_active)
-                                else 0.0
-                            )
-                            is_oos = avail_qty <= 0.0 or is_branch_locked or not is_active
                             store_inv = StoreInventory(
                                 store_id=store_obj.id,
                                 product_id=product.id,
                                 sku=product.sku,
-                                total_stock=max(0.0, qty),
+                                total_stock=0.0,
                                 reserved_stock=0.0,
-                                available_stock=avail_qty,
+                                available_stock=0.0,
                                 safety_stock=default_safety,
-                                is_out_of_stock=is_oos,
+                                is_out_of_stock=True,
                                 last_synced_at=datetime.now(timezone.utc),
                             )
                             db.add(store_inv)
                             inv_cache[inv_key] = store_inv
-                        else:
-                            avail_qty = (
-                                InventoryService.compute_available_stock(
-                                    qty,
-                                    float(store_inv.reserved_stock or 0.0),
-                                    float(store_inv.safety_stock or 0.0),
-                                )
-                                if (not is_branch_locked and is_active)
-                                else 0.0
-                            )
-                            is_oos = avail_qty <= 0.0 or is_branch_locked or not is_active
-                            store_inv.total_stock = max(0.0, qty)
-                            store_inv.available_stock = avail_qty
-                            store_inv.is_out_of_stock = is_oos
-                            store_inv.last_synced_at = datetime.now(timezone.utc)
-
-                        inventories_updated += 1
+                            inventories_updated += 1
+                        elif is_branch_locked or not is_active:
+                            if float(store_inv.available_stock or 0.0) > 0.0 or not store_inv.is_out_of_stock:
+                                store_inv.available_stock = 0.0
+                                store_inv.is_out_of_stock = True
+                                store_inv.last_synced_at = datetime.now(timezone.utc)
+                                inventories_updated += 1
 
                 await db.flush()
                 logger.info(
@@ -622,6 +601,51 @@ class PoppiesMasterDataSyncService(PoppiesMatchingMixin, PoppiesPricingGovernanc
         logger.info(f"Completed Poppies Master Data sync: {result_summary}")
         return result_summary
 
+    async def _log_arito_stock_error_isolated(
+        self,
+        *,
+        db: AsyncSession,
+        message: str,
+        store_code: Optional[str],
+        target_branches: List[str],
+    ) -> None:
+        """Record ARITO_STOCK_SYNC_ERROR in an isolated session when on a real DB engine."""
+        if not isinstance(getattr(db, "bind", None), AsyncEngine):
+            return
+        try:
+            async with AsyncSessionLocal() as err_db:
+                await error_service.log_error(
+                    db=err_db,
+                    error_code="ARITO_STOCK_SYNC_ERROR",
+                    message=message,
+                    severity=ErrorSeverity.ERROR,
+                    module="INVENTORY",
+                    endpoint="arito:dbo.cttk",
+                    http_method="SQL",
+                    request_payload={
+                        "store_code": store_code,
+                        "target_branches": target_branches,
+                    },
+                )
+        except Exception as log_ex:
+            logger.warning("Could not log ARITO_STOCK_SYNC_ERROR: %s", log_ex)
+
+    async def _resolve_arito_stock_error_isolated(self, *, db: AsyncSession) -> None:
+        """Auto-resolve ARITO_STOCK_SYNC_ERROR after a successful Arito SQL stock sync."""
+        if not isinstance(getattr(db, "bind", None), AsyncEngine):
+            return
+        try:
+            async with AsyncSessionLocal() as err_db:
+                await error_service.auto_resolve_by_code(
+                    db=err_db,
+                    module="INVENTORY",
+                    error_code="ARITO_STOCK_SYNC_ERROR",
+                    resolution_notes="Đồng bộ tồn kho trực tiếp từ Arito SQL Server (dbo.cttk) đã khôi phục thành công.",
+                )
+                await err_db.commit()
+        except Exception as res_ex:
+            logger.warning("Could not auto-resolve ARITO_STOCK_SYNC_ERROR: %s", res_ex)
+
     async def sync_stock_cttk_realtime(
         self,
         db: AsyncSession,
@@ -630,62 +654,104 @@ class PoppiesMasterDataSyncService(PoppiesMatchingMixin, PoppiesPricingGovernanc
         batch_size: int = 5000,
     ) -> Dict[str, Any]:
         """
-        Fast synchronization of real-time CTTK inventory stock across branches.
-        Calls /cttk-records?only_positive=false and updates store_inventories
-        only for rows whose stock or availability actually changed.
+        Single-Source-of-Truth real-time stock synchronization directly from Arito SQL Server
+        (`dbo.cttk WITH (NOLOCK)`). Strictly FAIL-CLOSED: if Arito SQL is unreachable, returns
+        an error, or returns an unexpectedly empty snapshot, existing `store_inventories` rows
+        are preserved untouched (no fallback to Poppies CTTK, no accidental zeroing).
         """
         start_time = datetime.now(timezone.utc)
-        logger.info(f"Starting real-time CTTK stock sync for store={store_code}")
-
-        # Fetch all CTTK HTTP pages FIRST before opening a DB read/write transaction
-        # so PostgreSQL never hits idle_in_transaction_session_timeout during pagination.
-        limit = max(100, int(batch_size or 5000))
-        offset = 0
-        total_records_processed = 0
-        stock_updated_count = 0
-        units_updated_count = 0
-        global_sums: Dict[Tuple[str, str], float] = {}
-        unit_by_sku: Dict[str, str] = {}
-
-        while True:
-            data = await self.client.get_cttk_records(
-                store_code=store_code,
-                only_positive=False,
-                limit=limit,
-                offset=offset,
-            )
-            items = data.get("items", [])
-            if not items:
-                break
-
-            total_records_processed += len(items)
-
-            for row in items:
-                sku = str(row.get("sku") or "").strip()
-                sc = str(row.get("storeCode") or "").strip()
-                sl = float(row.get("slTon") or 0.0)
-                u_name = str(row.get("unitName") or "").strip()
-                if sku and u_name and sku not in unit_by_sku:
-                    unit_by_sku[sku] = u_name
-                if sku and sc:
-                    key = (sku, sc)
-                    global_sums[key] = global_sums.get(key, 0.0) + sl
-
-            if len(items) < limit:
-                break
-            offset += len(items)
+        logger.info(f"Starting Arito direct CTTK stock sync for store={store_code}")
 
         stores_stmt = select(Store).order_by(Store.code)
         stores_res = await db.execute(stores_stmt)
         all_stores = stores_res.scalars().all()
         store_map_by_code: Dict[str, Store] = {s.code: s for s in all_stores}
+        store_code_by_id: Dict[str, str] = {str(s.id): s.code for s in all_stores}
+
+        if store_code:
+            clean_sc = str(store_code).strip()
+            target_branch_codes = [clean_sc] if clean_sc else []
+        else:
+            target_branch_codes = [s.code for s in all_stores if getattr(s, "is_active", True)]
+            if not target_branch_codes:
+                target_branch_codes = list(store_map_by_code.keys())
+
+        if not target_branch_codes:
+            elapsed = (datetime.now(timezone.utc) - start_time).total_seconds()
+            return {
+                "success": True,
+                "source": "ARITO_DIRECT",
+                "fail_closed": False,
+                "store_code": store_code,
+                "total_cttk_records": 0,
+                "inventories_updated": 0,
+                "availability_changed_skus": [],
+                "quantity_changed_skus": [],
+                "elapsed_seconds": round(elapsed, 2),
+            }
+
+        # Read Arito SQL Server (dbo.cttk WITH (NOLOCK)) — FAIL-CLOSED on any error.
+        try:
+            global_sums = await self.arito_sql_client.fetch_stock_by_branches(
+                branch_codes=target_branch_codes,
+                skus=None,
+            )
+        except AritoSQLError as exc:
+            err_msg = str(exc)
+            logger.error("FAIL-CLOSED: Arito SQL stock sync failed (store=%s): %s", store_code, err_msg)
+            await self._log_arito_stock_error_isolated(
+                db=db,
+                message=f"Đồng bộ tồn kho UMP (Arito Direct) bị dừng an toàn (Fail-Closed): {err_msg}",
+                store_code=store_code,
+                target_branches=target_branch_codes,
+            )
+            elapsed = (datetime.now(timezone.utc) - start_time).total_seconds()
+            return {
+                "success": False,
+                "source": "ARITO_DIRECT",
+                "fail_closed": True,
+                "store_code": store_code,
+                "error": err_msg,
+                "total_cttk_records": 0,
+                "inventories_updated": 0,
+                "availability_changed_skus": [],
+                "quantity_changed_skus": [],
+                "elapsed_seconds": round(elapsed, 2),
+            }
+
+        total_records_processed = len(global_sums)
+        if not global_sums:
+            err_msg = (
+                f"Arito SQL trả về 0 dòng tồn kho cho chi nhánh {target_branch_codes} "
+                "(Fail-Closed: giữ nguyên tồn kho hiện tại)."
+            )
+            logger.warning("FAIL-CLOSED: %s", err_msg)
+            await self._log_arito_stock_error_isolated(
+                db=db,
+                message=err_msg,
+                store_code=store_code,
+                target_branches=target_branch_codes,
+            )
+            elapsed = (datetime.now(timezone.utc) - start_time).total_seconds()
+            return {
+                "success": False,
+                "source": "ARITO_DIRECT",
+                "fail_closed": True,
+                "store_code": store_code,
+                "error": err_msg,
+                "total_cttk_records": 0,
+                "inventories_updated": 0,
+                "availability_changed_skus": [],
+                "quantity_changed_skus": [],
+                "elapsed_seconds": round(elapsed, 2),
+            }
 
         affected_skus = list({sku for (sku, _sc) in global_sums.keys()})
-        affected_store_ids = list({
+        target_store_ids = [
             store_map_by_code[sc].id
-            for (_sku, sc) in global_sums.keys()
+            for sc in target_branch_codes
             if sc in store_map_by_code
-        })
+        ]
 
         prod_by_sku: Dict[str, Product] = {}
         if create_missing_inventories and affected_skus:
@@ -704,14 +770,20 @@ class PoppiesMasterDataSyncService(PoppiesMatchingMixin, PoppiesPricingGovernanc
                     prod_by_sku[p.sku] = p
 
         inv_by_store_sku: Dict[Tuple[str, str], StoreInventory] = {}
-        if affected_store_ids and affected_skus:
+        is_real_engine = isinstance(getattr(db, "bind", None), AsyncEngine)
+        if target_store_ids and affected_skus:
             for idx in range(0, len(affected_skus), 10000):
                 sku_chunk = affected_skus[idx : idx + 10000]
+                where_clause = (
+                    or_(StoreInventory.sku.in_(sku_chunk), StoreInventory.total_stock > 0)
+                    if (is_real_engine and idx == 0)
+                    else StoreInventory.sku.in_(sku_chunk)
+                )
                 inv_res = await db.execute(
                     select(StoreInventory)
                     .where(
-                        StoreInventory.store_id.in_(affected_store_ids),
-                        StoreInventory.sku.in_(sku_chunk),
+                        StoreInventory.store_id.in_(target_store_ids),
+                        where_clause,
                     )
                     .order_by(StoreInventory.store_id, StoreInventory.sku)
                     .with_for_update()
@@ -719,18 +791,13 @@ class PoppiesMasterDataSyncService(PoppiesMatchingMixin, PoppiesPricingGovernanc
                 for i in inv_res.scalars().all():
                     inv_by_store_sku[(str(i.store_id), i.sku)] = i
 
-        if prod_by_sku and unit_by_sku:
-            for sku_k, u_val in unit_by_sku.items():
-                p_obj = prod_by_sku.get(sku_k)
-                if p_obj and u_val and p_obj.unit in ("Cái", ""):
-                    p_obj.unit = u_val[:50]
-                    units_updated_count += 1
-
         now_utc = datetime.now(timezone.utc)
+        stock_updated_count = 0
         availability_changed_skus: List[str] = []
         seen_changed_skus = set()
         quantity_changed_skus: List[str] = []
         seen_qty_changed_skus = set()
+
         for (sku, sc), total_sl in global_sums.items():
             store_obj = store_map_by_code.get(sc)
             if not store_obj:
@@ -740,7 +807,7 @@ class PoppiesMasterDataSyncService(PoppiesMatchingMixin, PoppiesPricingGovernanc
             if inv:
                 prev_oos = bool(inv.is_out_of_stock)
                 prev_avail = float(inv.available_stock or 0.0)
-                new_total = max(0.0, total_sl)
+                new_total = max(0.0, float(total_sl or 0.0))
                 new_avail = InventoryService.compute_available_stock(
                     new_total,
                     float(inv.reserved_stock or 0.0),
@@ -765,7 +832,7 @@ class PoppiesMasterDataSyncService(PoppiesMatchingMixin, PoppiesPricingGovernanc
                         availability_changed_skus.append(sku)
             elif create_missing_inventories and sku in prod_by_sku:
                 p_obj = prod_by_sku[sku]
-                new_total = max(0.0, total_sl)
+                new_total = max(0.0, float(total_sl or 0.0))
                 safety = round(2.0 * normalize_conversion_rate(getattr(p_obj, "conversion_rate", 1.0)), 4)
                 avail = InventoryService.compute_available_stock(new_total, 0.0, safety)
                 new_inv = StoreInventory(
@@ -786,8 +853,32 @@ class PoppiesMasterDataSyncService(PoppiesMatchingMixin, PoppiesPricingGovernanc
                     seen_qty_changed_skus.add(sku)
                     quantity_changed_skus.append(sku)
 
-        if stock_updated_count > 0 or units_updated_count > 0:
+        # Reconcile SKUs that previously had positive stock in DB but disappeared from Arito dbo.cttk
+        for (st_id_str, sku), inv in inv_by_store_sku.items():
+            sc = store_code_by_id.get(st_id_str)
+            if not sc or (sku, sc) in global_sums:
+                continue
+            prev_total = float(inv.total_stock or 0.0)
+            prev_avail = float(inv.available_stock or 0.0)
+            prev_oos = bool(inv.is_out_of_stock)
+            if prev_total <= 0.0 and prev_avail <= 0.0 and prev_oos:
+                continue
+            inv.total_stock = 0.0
+            inv.available_stock = 0.0
+            inv.is_out_of_stock = True
+            inv.last_synced_at = now_utc
+            stock_updated_count += 1
+            if sku not in seen_qty_changed_skus:
+                seen_qty_changed_skus.add(sku)
+                quantity_changed_skus.append(sku)
+            if (not prev_oos or prev_avail >= 1.0) and sku not in seen_changed_skus:
+                seen_changed_skus.add(sku)
+                availability_changed_skus.append(sku)
+
+        if stock_updated_count > 0:
             await db.commit()
+
+        await self._resolve_arito_stock_error_isolated(db=db)
 
         if quantity_changed_skus:
             try:
@@ -800,6 +891,8 @@ class PoppiesMasterDataSyncService(PoppiesMatchingMixin, PoppiesPricingGovernanc
         elapsed = (datetime.now(timezone.utc) - start_time).total_seconds()
         return {
             "success": True,
+            "source": "ARITO_DIRECT",
+            "fail_closed": False,
             "store_code": store_code,
             "total_cttk_records": total_records_processed,
             "inventories_updated": stock_updated_count,

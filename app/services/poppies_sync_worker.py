@@ -12,7 +12,7 @@ from typing import Any, Dict, Optional
 from sqlalchemy import select, text
 
 from app.core.config import get_settings
-from app.core.database import AsyncSessionLocal
+from app.core.database import AsyncSessionLocal, pg_advisory_lock
 from app.models.channel import Channel
 from app.models.store import Store
 from app.services.channel_service import is_delivery_app_store
@@ -49,248 +49,240 @@ class PoppiesSyncWorker:
         """Run one coordinated sync cycle under PostgreSQL advisory lock across Uvicorn workers."""
         async with AsyncSessionLocal() as db:
             # Ensure only 1 Uvicorn worker executes the periodic sync at a time
-            lock_res = await db.execute(
-                text("SELECT pg_try_advisory_lock(:key)"),
-                {"key": ADVISORY_LOCK_KEY},
-            )
-            acquired = bool(lock_res.scalar())
-            if not acquired:
-                return {"success": True, "skipped": True, "reason": "another_worker_running"}
+            async with pg_advisory_lock(ADVISORY_LOCK_KEY, db, fallback_for_mock=True) as acquired:
+                if not acquired:
+                    return {"success": True, "skipped": True, "reason": "another_worker_running"}
 
-            try:
-                self._cycle_count += 1
-                is_full_cycle = force_full or (
-                    self._cycle_count % FULL_RECONCILE_EVERY_N_CYCLES == 0
-                )
-
-                if not self._channels_reconciled:
-                    await poppies_service.reconcile_channels_from_poppies(
-                        db=db, sync_store_outlets=True
+                try:
+                    self._cycle_count += 1
+                    is_full_cycle = force_full or (
+                        self._cycle_count % FULL_RECONCILE_EVERY_N_CYCLES == 0
                     )
-                    self._channels_reconciled = True
 
-                target_channels = (
-                    "STORE",
-                    "GRAB",
-                    "SHOPEEFOOD",
-                    "SHOPEEMART",
-                    "WEB",
-                    "SHOPEE",
-                    "LAZADA",
-                    "TIKTOK",
-                )
-                ch_rows = (
-                    await db.execute(
-                        select(Channel).where(Channel.code.in_(target_channels))
+                    if not self._channels_reconciled:
+                        await poppies_service.reconcile_channels_from_poppies(
+                            db=db, sync_store_outlets=True
+                        )
+                        self._channels_reconciled = True
+
+                    target_channels = (
+                        "STORE",
+                        "GRAB",
+                        "SHOPEEFOOD",
+                        "SHOPEEMART",
+                        "WEB",
+                        "SHOPEE",
+                        "LAZADA",
+                        "TIKTOK",
                     )
-                ).scalars().all()
-
-                if not force_full:
-                    store_ch = next((c for c in ch_rows if c.code == "STORE"), None)
-                    last_at_raw = (store_ch.config or {}).get("last_snapshot_at") if store_ch else None
-                    if isinstance(last_at_raw, str) and last_at_raw:
-                        try:
-                            last_dt = datetime.fromisoformat(last_at_raw.replace("Z", "+00:00"))
-                            if last_dt.tzinfo is None:
-                                last_dt = last_dt.replace(tzinfo=timezone.utc)
-                            interval_sec = max(60, int(getattr(self.settings, "POPPIES_SYNC_INTERVAL_SECONDS", 300)))
-                            cooldown_sec = min(240, max(30, interval_sec - 45))
-                            age_sec = (datetime.now(timezone.utc) - last_dt).total_seconds()
-                            if 0 <= age_sec < cooldown_sec:
-                                return {
-                                    "success": True,
-                                    "skipped": True,
-                                    "reason": "recently_synced_by_peer_worker",
-                                    "age_seconds": round(age_sec, 1),
-                                }
-                        except Exception:
-                            pass
-
-                last_ver_by_code: Dict[str, Optional[str]] = {
-                    c.code: (c.config or {}).get("last_snapshot_version")
-                    for c in ch_rows
-                }
-                # Snapshot configs as plain dicts before loop commits/rollbacks expire ORM rows.
-                config_by_code: Dict[str, Dict[str, Any]] = {
-                    c.code: dict(c.config or {}) for c in ch_rows
-                }
-
-                raw_branch_codes = list(
-                    (
+                    ch_rows = (
                         await db.execute(
-                            select(Store.code).where(Store.is_active == True).order_by(Store.code)
+                            select(Channel).where(Channel.code.in_(target_channels))
                         )
                     ).scalars().all()
-                )
-                branch_codes = [c for c in raw_branch_codes if is_delivery_app_store(c)]
-                if not branch_codes:
-                    logger.warning("Poppies sync skipped: no active branches found.")
-                    return {"success": True, "skipped": True, "reason": "no_active_branches"}
 
-                synced_channels = {}
-                overdue_full_used = False
-                for ch_code in target_channels:
-                    channel_full = False
-                    if (
-                        not is_full_cycle
-                        and not overdue_full_used
-                        and last_ver_by_code.get(ch_code)
-                    ):
-                        ch_obj_cfg = config_by_code.get(ch_code) or {}
-                        last_full_raw = ch_obj_cfg.get("last_full_snapshot_at")
-                        is_overdue = (
-                            not isinstance(last_full_raw, str)
-                            or not last_full_raw.strip()
-                        )
-                        if not is_overdue:
+                    if not force_full:
+                        store_ch = next((c for c in ch_rows if c.code == "STORE"), None)
+                        last_at_raw = (store_ch.config or {}).get("last_snapshot_at") if store_ch else None
+                        if isinstance(last_at_raw, str) and last_at_raw:
                             try:
-                                full_dt = datetime.fromisoformat(
-                                    last_full_raw.replace("Z", "+00:00")
-                                )
-                                if full_dt.tzinfo is None:
-                                    full_dt = full_dt.replace(tzinfo=timezone.utc)
-                                is_overdue = (
-                                    (datetime.now(timezone.utc) - full_dt).total_seconds()
-                                    >= FULL_RECONCILE_MAX_AGE_SECONDS
-                                )
+                                last_dt = datetime.fromisoformat(last_at_raw.replace("Z", "+00:00"))
+                                if last_dt.tzinfo is None:
+                                    last_dt = last_dt.replace(tzinfo=timezone.utc)
+                                interval_sec = max(60, int(getattr(self.settings, "POPPIES_SYNC_INTERVAL_SECONDS", 300)))
+                                cooldown_sec = min(240, max(30, interval_sec - 45))
+                                age_sec = (datetime.now(timezone.utc) - last_dt).total_seconds()
+                                if 0 <= age_sec < cooldown_sec:
+                                    return {
+                                        "success": True,
+                                        "skipped": True,
+                                        "reason": "recently_synced_by_peer_worker",
+                                        "age_seconds": round(age_sec, 1),
+                                    }
                             except Exception:
-                                is_overdue = True
-                        if is_overdue:
-                            channel_full = True
-                            overdue_full_used = True
+                                pass
 
-                    try:
-                        since_ver = (
-                            None
-                            if (is_full_cycle or channel_full)
-                            else last_ver_by_code.get(ch_code)
-                        )
-                        ch_meta = get_canonical_channel_meta(ch_code) or {}
-                        ch_cfg = config_by_code.get(ch_code)
-                        ch_has_partner_pricing = bool(
-                            ch_cfg.get(
-                                "has_partner_pricing",
-                                ch_meta.get("has_partner_pricing", False),
-                            )
-                            if ch_cfg is not None
-                            else ch_meta.get("has_partner_pricing", False)
-                        )
-                        # Only prefer lightweight `/price-book` for STORE-inherited channels;
-                        # partner-priced channels must pull full `/snapshots` to preserve channel overrides.
-                        use_price_book = (since_ver is None) and (not ch_has_partner_pricing)
-                        total_prices_updated = 0
-                        total_blocked_skus = 0
-                        for b_code in branch_codes:
-                            res = await poppies_service.sync_channel_pricing_snapshot(
-                                db=db,
-                                branch_code=b_code,
-                                channel_code=ch_code,
-                                since_version=since_ver,
-                                fmt="map",
-                                auto_propagate=True,
-                                prefer_price_book=use_price_book,
-                            )
-                            total_prices_updated += res.get("prices_updated", 0)
-                            total_blocked_skus += res.get("blocked_skus_count", 0)
-                        synced_channels[ch_code] = {
-                            "mode": (
-                                "delta"
-                                if since_ver
-                                else ("full_price_book" if use_price_book else "full_snapshot")
-                            ),
-                            "branches_synced": len(branch_codes),
-                            "prices_updated": total_prices_updated,
-                            "blocked_skus_count": total_blocked_skus,
-                        }
-                    except Exception as ch_ex:
-                        logger.warning(f"Poppies background pricing sync skipped {ch_code}: {ch_ex}")
-                        try:
-                            await db.rollback()
-                        except Exception:
-                            pass
-                        synced_channels[ch_code] = {"error": str(ch_ex)}
-                    if since_ver is None:
-                        gc.collect()
-                    await asyncio.sleep(0.15)
+                    last_ver_by_code: Dict[str, Optional[str]] = {
+                        c.code: (c.config or {}).get("last_snapshot_version")
+                        for c in ch_rows
+                    }
+                    # Snapshot configs as plain dicts before loop commits/rollbacks expire ORM rows.
+                    config_by_code: Dict[str, Dict[str, Any]] = {
+                        c.code: dict(c.config or {}) for c in ch_rows
+                    }
 
-                await db.commit()
-                cttk_res = await poppies_service.sync_stock_cttk_realtime(
-                    db=db, create_missing_inventories=True, batch_size=10000
-                )
-                channel_names_updated = 0
-                try:
-                    cname_res = await poppies_service.sync_channel_names_from_poppies(
-                        db=db, only_custom=True, auto_propagate=True
+                    raw_branch_codes = list(
+                        (
+                            await db.execute(
+                                select(Store.code).where(Store.is_active == True).order_by(Store.code)
+                            )
+                        ).scalars().all()
                     )
-                    channel_names_updated = int((cname_res or {}).get("updated_count", 0) or 0)
-                except Exception as cname_ex:
-                    logger.warning(f"Poppies channel names delta/custom sync skipped: {cname_ex}")
-                flipped_skus = cttk_res.get("availability_changed_skus") or []
-                if flipped_skus:
-                    for ext_ch in ("GRAB", "SHOPEEFOOD", "SHOPEEMART"):
-                        if len(flipped_skus) > 100:
-                            await propagate_channel_menu_to_external_channel(
-                                db=db, raw_channel_code=ext_ch
-                            )
-                        else:
-                            await propagate_skus_to_external_channel(
-                                db=db, raw_channel_code=ext_ch, skus=flipped_skus
-                            )
+                    branch_codes = [c for c in raw_branch_codes if is_delivery_app_store(c)]
+                    if not branch_codes:
+                        logger.warning("Poppies sync skipped: no active branches found.")
+                        return {"success": True, "skipped": True, "reason": "no_active_branches"}
 
-                self.last_sync_time = datetime.now(timezone.utc)
-                self.last_error = None
-                if self.consecutive_failures > 0 or not getattr(self, "_recovery_checked", False):
+                    synced_channels = {}
+                    overdue_full_used = False
+                    for ch_code in target_channels:
+                        channel_full = False
+                        if (
+                            not is_full_cycle
+                            and not overdue_full_used
+                            and last_ver_by_code.get(ch_code)
+                        ):
+                            ch_obj_cfg = config_by_code.get(ch_code) or {}
+                            last_full_raw = ch_obj_cfg.get("last_full_snapshot_at")
+                            is_overdue = (
+                                not isinstance(last_full_raw, str)
+                                or not last_full_raw.strip()
+                            )
+                            if not is_overdue:
+                                try:
+                                    full_dt = datetime.fromisoformat(
+                                        last_full_raw.replace("Z", "+00:00")
+                                    )
+                                    if full_dt.tzinfo is None:
+                                        full_dt = full_dt.replace(tzinfo=timezone.utc)
+                                    is_overdue = (
+                                        (datetime.now(timezone.utc) - full_dt).total_seconds()
+                                        >= FULL_RECONCILE_MAX_AGE_SECONDS
+                                    )
+                                except Exception:
+                                    is_overdue = True
+                            if is_overdue:
+                                channel_full = True
+                                overdue_full_used = True
+
+                        try:
+                            since_ver = (
+                                None
+                                if (is_full_cycle or channel_full)
+                                else last_ver_by_code.get(ch_code)
+                            )
+                            ch_meta = get_canonical_channel_meta(ch_code) or {}
+                            ch_cfg = config_by_code.get(ch_code)
+                            ch_has_partner_pricing = bool(
+                                ch_cfg.get(
+                                    "has_partner_pricing",
+                                    ch_meta.get("has_partner_pricing", False),
+                                )
+                                if ch_cfg is not None
+                                else ch_meta.get("has_partner_pricing", False)
+                            )
+                            # Only prefer lightweight `/price-book` for STORE-inherited channels;
+                            # partner-priced channels must pull full `/snapshots` to preserve channel overrides.
+                            use_price_book = (since_ver is None) and (not ch_has_partner_pricing)
+                            total_prices_updated = 0
+                            total_blocked_skus = 0
+                            for b_code in branch_codes:
+                                res = await poppies_service.sync_channel_pricing_snapshot(
+                                    db=db,
+                                    branch_code=b_code,
+                                    channel_code=ch_code,
+                                    since_version=since_ver,
+                                    fmt="map",
+                                    auto_propagate=True,
+                                    prefer_price_book=use_price_book,
+                                )
+                                total_prices_updated += res.get("prices_updated", 0)
+                                total_blocked_skus += res.get("blocked_skus_count", 0)
+                            synced_channels[ch_code] = {
+                                "mode": (
+                                    "delta"
+                                    if since_ver
+                                    else ("full_price_book" if use_price_book else "full_snapshot")
+                                ),
+                                "branches_synced": len(branch_codes),
+                                "prices_updated": total_prices_updated,
+                                "blocked_skus_count": total_blocked_skus,
+                            }
+                        except Exception as ch_ex:
+                            logger.warning(f"Poppies background pricing sync skipped {ch_code}: {ch_ex}")
+                            try:
+                                await db.rollback()
+                            except Exception:
+                                pass
+                            synced_channels[ch_code] = {"error": str(ch_ex)}
+                        if since_ver is None:
+                            gc.collect()
+                        await asyncio.sleep(0.15)
+
+                    await db.commit()
+                    cttk_res = await poppies_service.sync_stock_cttk_realtime(
+                        db=db, create_missing_inventories=True, batch_size=10000
+                    )
+                    channel_names_updated = 0
+                    try:
+                        cname_res = await poppies_service.sync_channel_names_from_poppies(
+                            db=db, only_custom=True, auto_propagate=True
+                        )
+                        channel_names_updated = int((cname_res or {}).get("updated_count", 0) or 0)
+                    except Exception as cname_ex:
+                        logger.warning(f"Poppies channel names delta/custom sync skipped: {cname_ex}")
+                    flipped_skus = cttk_res.get("availability_changed_skus") or []
+                    if flipped_skus:
+                        for ext_ch in ("GRAB", "SHOPEEFOOD", "SHOPEEMART"):
+                            if len(flipped_skus) > 100:
+                                await propagate_channel_menu_to_external_channel(
+                                    db=db, raw_channel_code=ext_ch
+                                )
+                            else:
+                                await propagate_skus_to_external_channel(
+                                    db=db, raw_channel_code=ext_ch, skus=flipped_skus
+                                )
+
+                    self.last_sync_time = datetime.now(timezone.utc)
+                    self.last_error = None
+                    if self.consecutive_failures > 0 or not getattr(self, "_recovery_checked", False):
+                        from app.services.error_service import error_service
+
+                        self.consecutive_failures = 0
+                        self._recovery_checked = True
+                        await error_service.report_worker_recovery(
+                            module="POPPIES",
+                            error_code="POPPIES_SYNC_FAILED",
+                            resolution_notes="Poppies Sync Worker đã khôi phục đồng bộ bình thường.",
+                        )
+                    summary = {
+                        "success": True,
+                        "cycle": self._cycle_count,
+                        "sync_mode": "full_reconcile" if is_full_cycle else "delta_fast",
+                        "channels": synced_channels,
+                        "stock_source": cttk_res.get("source", "ARITO_DIRECT"),
+                        "stock_fail_closed": bool(cttk_res.get("fail_closed", False)),
+                        "stock_error": cttk_res.get("error"),
+                        "inventories_updated": cttk_res.get("inventories_updated", 0),
+                        "channel_names_updated": channel_names_updated,
+                        "availability_flipped_count": len(flipped_skus),
+                        "timestamp": self.last_sync_time.isoformat(),
+                    }
+                    self.last_summary = summary
+                    logger.info(f"✅ Poppies Sync Worker hoàn tất: {summary}")
+                    return summary
+                except Exception as ex:
+                    import traceback
                     from app.services.error_service import error_service
 
-                    self.consecutive_failures = 0
-                    self._recovery_checked = True
-                    await error_service.report_worker_recovery(
+                    self.last_error = str(ex)
+                    self.consecutive_failures += 1
+                    logger.error(f"Lỗi trong chu kỳ Poppies Sync Worker: {ex}")
+                    await error_service.report_worker_failure(
                         module="POPPIES",
+                        worker_name="poppies_sync_worker",
                         error_code="POPPIES_SYNC_FAILED",
-                        resolution_notes="Poppies Sync Worker đã khôi phục đồng bộ bình thường.",
+                        error_message=f"Lỗi chu kỳ Poppies Sync Worker: {ex}",
+                        consecutive_failures=self.consecutive_failures,
+                        stack_trace=traceback.format_exc(),
                     )
-                summary = {
-                    "success": True,
-                    "cycle": self._cycle_count,
-                    "sync_mode": "full_reconcile" if is_full_cycle else "delta_fast",
-                    "channels": synced_channels,
-                    "inventories_updated": cttk_res.get("inventories_updated", 0),
-                    "channel_names_updated": channel_names_updated,
-                    "availability_flipped_count": len(flipped_skus),
-                    "timestamp": self.last_sync_time.isoformat(),
-                }
-                self.last_summary = summary
-                logger.info(f"✅ Poppies Sync Worker hoàn tất: {summary}")
-                return summary
-            except Exception as ex:
-                import traceback
-                from app.services.error_service import error_service
-
-                self.last_error = str(ex)
-                self.consecutive_failures += 1
-                logger.error(f"Lỗi trong chu kỳ Poppies Sync Worker: {ex}")
-                await error_service.report_worker_failure(
-                    module="POPPIES",
-                    worker_name="poppies_sync_worker",
-                    error_code="POPPIES_SYNC_FAILED",
-                    error_message=f"Lỗi chu kỳ Poppies Sync Worker: {ex}",
-                    consecutive_failures=self.consecutive_failures,
-                    stack_trace=traceback.format_exc(),
-                )
-                return {"success": False, "error": str(ex)}
-            finally:
-                try:
-                    await db.execute(
-                        text("SELECT pg_advisory_unlock(:key)"),
-                        {"key": ADVISORY_LOCK_KEY},
-                    )
-                except Exception:
-                    pass
-                try:
-                    db.expunge_all()
-                except Exception:
-                    pass
-                gc.collect()
+                    return {"success": False, "error": str(ex)}
+                finally:
+                    try:
+                        db.expunge_all()
+                    except Exception:
+                        pass
+                    gc.collect()
 
     async def _background_loop(self) -> None:
         interval = max(60, int(getattr(self.settings, "POPPIES_SYNC_INTERVAL_SECONDS", 300)))

@@ -75,8 +75,9 @@ def test_normalize_14_canonical_channels_and_shopeemart_separation():
     # SHOPEEMART is its own Canonical channel, strictly separate from SHOPEE (Shopee Mall)!
     assert normalize_channel_code("SHOPEEMART") == "SHOPEEMART"
     assert normalize_channel_code("SHOPEE_MART") == "SHOPEEMART"
-    assert channel_registry.get("SHOPEEMART") is not None
-    assert channel_registry.get("SHOPEE") is None
+    assert isinstance(channel_registry.get("SHOPEEMART"), ShopeeMartChannelAdapter)
+    shopee_adapter = channel_registry.get("SHOPEE")
+    assert shopee_adapter is None or not isinstance(shopee_adapter, ShopeeMartChannelAdapter)
 
     assert normalize_channel_code("GRAB_MART") == "GRAB"
     assert normalize_channel_code("grabmart") == "GRAB"
@@ -834,12 +835,7 @@ async def test_master_data_sync_falls_back_to_store_pricing_snapshot_on_500():
             }
         },
     }
-    cttk_payload = {
-        "success": True,
-        "items": [
-            {"sku": "290003357000", "storeCode": "10001", "slTon": 18.5, "unitName": "Kg"}
-        ],
-    }
+    arito_stock = {("290003357000", "10001"): 18.5}
 
     with patch.object(
         poppies_service.client,
@@ -852,10 +848,10 @@ async def test_master_data_sync_falls_back_to_store_pricing_snapshot_on_500():
         new_callable=AsyncMock,
         return_value=store_snapshot,
     ), patch.object(
-        poppies_service.client,
-        "get_cttk_records",
+        poppies_service.arito_sql_client,
+        "fetch_stock_by_branches",
         new_callable=AsyncMock,
-        return_value=cttk_payload,
+        return_value=arito_stock,
     ):
         res = await poppies_service.sync_master_data_from_poppies(
             db=mock_db, branch_code="10001", fetch_all=True
@@ -1022,11 +1018,11 @@ async def test_price_book_fallback_and_store_base_price_propagation():
         _scalars_result([st_10001]),
         _scalars_result([inv_950]),
     ]
-    page1 = {"items": [{"sku": "290000791000", "storeCode": "10001", "slTon": 896.0}] + [{"sku": f"FILL_{i}", "storeCode": "10001", "slTon": 1.0} for i in range(4999)]}
-    page2 = {"items": [{"sku": "290000791000", "storeCode": "10001", "slTon": -885.0}]}
-    with patch.object(poppies_service.client, "get_cttk_records", new_callable=AsyncMock, side_effect=[page1, page2]):
+    arito_sums = {("290000791000", "10001"): 11.0}
+    with patch.object(poppies_service.arito_sql_client, "fetch_stock_by_branches", new_callable=AsyncMock, return_value=arito_sums):
         cttk_res = await poppies_service.sync_stock_cttk_realtime(db=mock_cttk_db, create_missing_inventories=False)
         assert cttk_res["success"] is True
+        assert cttk_res["source"] == "ARITO_DIRECT"
         assert inv_950.available_stock == 11.0
         assert inv_950.is_out_of_stock is False
         assert "290000791000" in cttk_res["availability_changed_skus"]
@@ -1165,10 +1161,10 @@ async def test_resource_optimizations_empty_delta_noop_and_unchanged_cttk_skip()
         _scalars_result([inv_same]),
     ]
     with patch.object(
-        poppies_service.client,
-        "get_cttk_records",
+        poppies_service.arito_sql_client,
+        "fetch_stock_by_branches",
         new_callable=AsyncMock,
-        return_value={"items": [{"sku": "SKU_LOCKED", "storeCode": "10001", "slTon": 12.0}]},
+        return_value={("SKU_LOCKED", "10001"): 12.0},
     ):
         res_cttk = await poppies_service.sync_stock_cttk_realtime(db=mock_cttk_db, batch_size=10000)
         assert res_cttk["inventories_updated"] == 0

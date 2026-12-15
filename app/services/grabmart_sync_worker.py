@@ -14,7 +14,7 @@ from typing import Any, Dict, Optional
 from sqlalchemy import text
 
 from app.core.config import get_settings
-from app.core.database import AsyncSessionLocal
+from app.core.database import AsyncSessionLocal, pg_advisory_lock
 from app.modules.grabmart.adapter import GrabMartChannelAdapter
 from app.modules.grabmart.service import grabmart_client
 
@@ -59,87 +59,66 @@ class GrabMartSyncWorker:
         )
 
         async with AsyncSessionLocal() as db:
-            acquired_lock = False
-            is_pg = db.bind is not None and db.bind.dialect.name == "postgresql"
-            if is_pg:
-                lock_res = await db.execute(
-                    text("SELECT pg_try_advisory_lock(:lock_id)"),
-                    {"lock_id": GRABMART_RECONCILE_ADVISORY_LOCK_KEY},
-                )
-                acquired_lock = bool(lock_res.scalar())
+            async with pg_advisory_lock(GRABMART_RECONCILE_ADVISORY_LOCK_KEY, db) as acquired_lock:
                 if not acquired_lock:
                     return {"success": True, "skipped": True, "reason": "advisory_lock_busy"}
 
-            try:
-                if is_pg and acquired_lock:
+                try:
+                    adapter = GrabMartChannelAdapter()
+                    async with AsyncSessionLocal() as work_db:
+                        try:
+                            result = await adapter.reconcile_stale_orders(
+                                db=work_db,
+                                min_age_minutes=effective_min_age,
+                                limit=limit,
+                            )
+                            await work_db.commit()
+                        except Exception:
+                            try:
+                                await work_db.rollback()
+                            except Exception:
+                                pass
+                            raise
+                    self.last_sync_time = datetime.now(timezone.utc)
+                    self.last_error = None
+                    if (self.consecutive_failures > 0 or not getattr(self, "_recovery_checked", False)) and not result.get("errors"):
+                        from app.services.error_service import error_service
+
+                        self.consecutive_failures = 0
+                        self._recovery_checked = True
+                        await error_service.report_worker_recovery(
+                            module="GRABMART",
+                            error_code="GRABMART_RECONCILE_FAILED",
+                            resolution_notes="GrabMart Reconcile Worker đã khôi phục đối soát đơn hàng.",
+                        )
+                    summary = {"success": True, **result}
+                    self.last_summary = summary
+                    if result.get("updated", 0) > 0:
+                        logger.info(
+                            f"GrabMartReconciler reconciled {result['checked']} orders, updated {result['updated']}."
+                        )
+                    return summary
+                except Exception as ex:
+                    import traceback
+                    from app.services.error_service import error_service
+
                     try:
                         await db.rollback()
                     except Exception:
                         pass
-                adapter = GrabMartChannelAdapter()
-                async with AsyncSessionLocal() as work_db:
-                    try:
-                        result = await adapter.reconcile_stale_orders(
-                            db=work_db,
-                            min_age_minutes=effective_min_age,
-                            limit=limit,
-                        )
-                        await work_db.commit()
-                    except Exception:
-                        try:
-                            await work_db.rollback()
-                        except Exception:
-                            pass
-                        raise
-                self.last_sync_time = datetime.now(timezone.utc)
-                self.last_error = None
-                if (self.consecutive_failures > 0 or not getattr(self, "_recovery_checked", False)) and not result.get("errors"):
-                    from app.services.error_service import error_service
-
-                    self.consecutive_failures = 0
-                    self._recovery_checked = True
-                    await error_service.report_worker_recovery(
+                    self.last_sync_time = datetime.now(timezone.utc)
+                    self.last_error = str(ex)
+                    self.consecutive_failures += 1
+                    logger.error(f"GrabMartSyncWorker cycle failed: {ex}")
+                    await error_service.report_worker_failure(
                         module="GRABMART",
+                        worker_name="grabmart_sync_worker",
                         error_code="GRABMART_RECONCILE_FAILED",
-                        resolution_notes="GrabMart Reconcile Worker đã khôi phục đối soát đơn hàng.",
+                        error_message=f"Lỗi GrabMart Reconcile Worker: {ex}",
+                        consecutive_failures=self.consecutive_failures,
+                        stack_trace=traceback.format_exc(),
                     )
-                summary = {"success": True, **result}
-                self.last_summary = summary
-                if result.get("updated", 0) > 0:
-                    logger.info(
-                        f"GrabMartReconciler reconciled {result['checked']} orders, updated {result['updated']}."
-                    )
-                return summary
-            except Exception as ex:
-                import traceback
-                from app.services.error_service import error_service
-
-                try:
-                    await db.rollback()
-                except Exception:
-                    pass
-                self.last_sync_time = datetime.now(timezone.utc)
-                self.last_error = str(ex)
-                self.consecutive_failures += 1
-                logger.error(f"GrabMartSyncWorker cycle failed: {ex}")
-                await error_service.report_worker_failure(
-                    module="GRABMART",
-                    worker_name="grabmart_sync_worker",
-                    error_code="GRABMART_RECONCILE_FAILED",
-                    error_message=f"Lỗi GrabMart Reconcile Worker: {ex}",
-                    consecutive_failures=self.consecutive_failures,
-                    stack_trace=traceback.format_exc(),
-                )
-                return {"success": False, "error": str(ex)}
-            finally:
-                if is_pg and acquired_lock:
-                    try:
-                        await db.execute(
-                            text("SELECT pg_advisory_unlock(:lock_id)"),
-                            {"lock_id": GRABMART_RECONCILE_ADVISORY_LOCK_KEY},
-                        )
-                    except Exception:
-                        pass
+                    return {"success": False, "error": str(ex)}
 
     async def _run_loop(self) -> None:
         assert self._stop_event is not None

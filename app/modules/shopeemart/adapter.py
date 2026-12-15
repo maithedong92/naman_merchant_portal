@@ -6,7 +6,7 @@ import traceback
 from typing import Any, Dict, List, Optional, Tuple
 from sqlalchemy import select
 from sqlalchemy.exc import InterfaceError, OperationalError, PendingRollbackError
-from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
 from sqlalchemy.orm import selectinload
 from sqlalchemy.orm.attributes import flag_modified
 
@@ -1604,33 +1604,83 @@ class ShopeeMartChannelAdapter(BaseChannelAdapter):
         newly_created = 0
         status_synced = 0
         errors: List[Dict[str, str]] = []
+        terminal_db_statuses = {UnifiedOrderStatus.DELIVERED, UnifiedOrderStatus.CANCELLED}
+        terminal_shopee_statuses = {"COMPLETED", "CANCELLED", "IN_CANCEL", "TO_RETURN"}
 
         for s_id in target_shops:
             try:
-                try:
-                    list_resp = await shopeemart_client.get_order_list(
-                        time_from=time_from,
-                        time_to=now_ts,
-                        page_size=50,
-                        shop_id=s_id,
-                        time_range_field="update_time",
-                    )
-                except Exception as first_ex:
-                    if "HTTP Exception" in str(first_ex):
-                        raise
-                    list_resp = await shopeemart_client.get_order_list(
-                        time_from=time_from,
-                        time_to=now_ts,
-                        page_size=50,
-                        shop_id=s_id,
-                        time_range_field="create_time",
-                    )
-                order_entries = (list_resp.get("response") or {}).get("order_list") or []
+                order_entries: List[Dict[str, Any]] = []
+                seen_order_sns = set()
+                cursor: Optional[str] = None
+                for _page_idx in range(5):
+                    list_kwargs: Dict[str, Any] = {
+                        "time_from": time_from,
+                        "time_to": now_ts,
+                        "page_size": 50,
+                        "shop_id": s_id,
+                    }
+                    if cursor:
+                        list_kwargs["cursor"] = cursor
+                    try:
+                        list_resp = await shopeemart_client.get_order_list(
+                            time_range_field="update_time",
+                            **list_kwargs,
+                        )
+                    except Exception as first_ex:
+                        if "HTTP Exception" in str(first_ex):
+                            raise
+                        list_resp = await shopeemart_client.get_order_list(
+                            time_range_field="create_time",
+                            **list_kwargs,
+                        )
+                    resp_body = list_resp.get("response") or {}
+                    page_entries = resp_body.get("order_list") or []
+                    for entry in page_entries:
+                        if not isinstance(entry, dict):
+                            continue
+                        o_sn_key = str(entry.get("order_sn") or "").strip()
+                        if not o_sn_key or o_sn_key in seen_order_sns:
+                            continue
+                        seen_order_sns.add(o_sn_key)
+                        order_entries.append(entry)
+                    has_more = bool(resp_body.get("more"))
+                    next_cursor = str(resp_body.get("next_cursor") or "").strip()
+                    if not has_more or not next_cursor or next_cursor == cursor:
+                        break
+                    cursor = next_cursor
+
+                existing_statuses: Dict[str, UnifiedOrderStatus] = {}
+                if (
+                    order_entries
+                    and isinstance(db, AsyncSession)
+                    and isinstance(getattr(db, "bind", None), AsyncEngine)
+                ):
+                    sn_list = [str(e.get("order_sn") or "").strip() for e in order_entries if e.get("order_sn")]
+                    if sn_list:
+                        status_rows = (
+                            await db.execute(
+                                select(UnifiedOrder.channel_order_id, UnifiedOrder.status)
+                                .join(Channel, Channel.id == UnifiedOrder.channel_id)
+                                .where(
+                                    Channel.code == self.channel_code,
+                                    UnifiedOrder.channel_order_id.in_(sn_list),
+                                )
+                            )
+                        ).all()
+                        existing_statuses = {str(oid): st for oid, st in status_rows}
+
                 for entry in order_entries:
                     o_sn = str(entry.get("order_sn") or "").strip()
                     if not o_sn:
                         continue
                     total_checked += 1
+                    raw_entry_status = str(entry.get("order_status") or "").strip().upper()
+                    db_status = existing_statuses.get(o_sn)
+                    if (
+                        db_status in terminal_db_statuses
+                        and raw_entry_status in terminal_shopee_statuses
+                    ):
+                        continue
                     synth_payload = json.dumps({
                         "shop_id": s_id,
                         "data": {

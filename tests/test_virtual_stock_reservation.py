@@ -389,13 +389,11 @@ async def test_poppies_cttk_sync_preserves_reserved_and_safety_stock(db_session:
     )
 
     svc = PoppiesMasterDataSyncService()
-    svc.client = MagicMock()
-    svc.client.get_cttk_records = AsyncMock(
+    svc.arito_sql_client = MagicMock()
+    svc.arito_sql_client.fetch_stock_by_branches = AsyncMock(
         return_value={
-            "items": [
-                {"sku": "SKU-A", "storeCode": "10001", "slTon": 15.0, "unitName": "Hộp"},
-                {"sku": "SKU-B", "storeCode": "10001", "slTon": 4.0, "unitName": "Gói"},
-            ]
+            ("SKU-A", "10001"): 15.0,
+            ("SKU-B", "10001"): 4.0,
         }
     )
 

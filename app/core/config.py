@@ -94,7 +94,17 @@ class Settings(BaseSettings):
     SHOPEEMART_SHOP_ID: str = ""
     SHOPEEMART_BASE_URL: str = "https://partner.shopeemobile.com"
     SHOPEEMART_POLL_ENABLED: bool = True
-    SHOPEEMART_POLL_INTERVAL_SECONDS: int = 180
+    SHOPEEMART_POLL_INTERVAL_SECONDS: int = 30
+
+    # Shopee Mall / Standard Seller Open Platform v2 Settings (isolated from ShopeeMart)
+    SHOPEE_ENABLED: bool = True
+    SHOPEE_PARTNER_ID: str = ""
+    SHOPEE_PARTNER_KEY: str = ""
+    SHOPEE_SHOP_ID: str = ""
+    SHOPEE_BASE_URL: str = "https://partner.shopeemobile.com"
+    SHOPEE_POLL_ENABLED: bool = True
+    SHOPEE_POLL_INTERVAL_SECONDS: int = 30
+    SHOPEE_WEBHOOK_SECRET_VERIFY: bool = True
 
     # Haravan Omnichannel Sync Settings
     HARAVAN_ENABLED: bool = True

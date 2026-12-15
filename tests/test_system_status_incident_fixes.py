@@ -239,9 +239,9 @@ async def test_fractional_conversion_rate_virtual_stock_reserve_edit_release_and
     await db_session.commit()
 
     svc = PoppiesMasterDataSyncService()
-    svc.client = MagicMock()
-    svc.client.get_cttk_records = AsyncMock(
-        return_value={"items": [{"sku": "290001361000", "storeCode": "10006", "slTon": 1.64, "unitName": "KG"}]}
+    svc.arito_sql_client = MagicMock()
+    svc.arito_sql_client.fetch_stock_by_branches = AsyncMock(
+        return_value={("290001361000", "10006"): 1.64}
     )
     await svc.sync_stock_cttk_realtime(db=db_session, store_code="10006", create_missing_inventories=True)
     inv2 = (await db_session.execute(select(StoreInventory).where(StoreInventory.sku == "290001361000"))).scalar_one()

@@ -287,8 +287,8 @@ async def sync_poppies_master_data(
 
 @router.post(
     "/poppies/sync-stock",
-    summary="Đồng bộ nhanh tồn kho tức thời CTTK từ Poppies ERP",
-    description="Truy vấn dữ liệu tồn kho tức thời từ Poppies CTTK (/cttk-records) và cập nhật số lượng tồn cho tất cả các chi nhánh.",
+    summary="Đồng bộ nhanh tồn kho tức thời từ Arito SQL Server (dbo.cttk)",
+    description="Truy vấn dữ liệu tồn kho trực tiếp từ Arito SQL Server (dbo.cttk WITH (NOLOCK), Fail-Closed) và cập nhật số lượng tồn cho các chi nhánh.",
 )
 async def sync_poppies_stock_realtime(
     store_code: Optional[str] = Query(None, description="Mã chi nhánh cần đồng bộ tồn kho (để trống nếu đồng bộ toàn bộ)"),
@@ -306,9 +306,14 @@ async def sync_poppies_stock_realtime(
         db=db,
         store_code=effective_store_code
     )
+    if result.get("fail_closed"):
+        return APIResponse.ok(
+            data=result,
+            message=f"Đồng bộ tồn kho từ Arito bị dừng an toàn (Fail-Closed): {result.get('error') or 'Không thể kết nối Arito SQL Server.'}",
+        )
     return APIResponse.ok(
         data=result,
-        message=f"Đã cập nhật tồn kho tức thời cho {result.get('inventories_updated', 0)} bản ghi tồn kho."
+        message=f"Đã cập nhật tồn kho trực tiếp từ Arito cho {result.get('inventories_updated', 0)} bản ghi tồn kho."
     )
 
 

@@ -139,7 +139,7 @@
             </div>
         </div>
 
-        <div class="grid grid-cols-1 lg:grid-cols-3 gap-4">
+        <div class="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-4">
 
             <!-- 1. ShopeeFood Card -->
             <div class="bg-white rounded-lg border border-[#E9E9E7] p-4 shadow-2xs flex flex-col justify-between" id="card-SHOPEEFOOD">
@@ -434,6 +434,195 @@
                 </div>
             </div>
 
+            <!-- 4. Shopee Mall (Standard Seller Shop, SHOPEE) Card -->
+            <div class="bg-white rounded-lg border border-[#E9E9E7] p-4 shadow-2xs flex flex-col justify-between" id="card-SHOPEE">
+                <div>
+                    <div class="flex items-center justify-between mb-3 pb-3 border-b border-[#E9E9E7]/60">
+                        <div class="flex items-center space-x-2.5">
+                            <div class="w-8 h-8 rounded bg-[#FFF1EB] text-[#EE4D2D] font-semibold flex items-center justify-center text-xs border border-[#FFD6C8]">
+                                SP
+                            </div>
+                            <div>
+                                <h3 class="font-semibold text-[#37352F] text-xs">Shopee Mall (SHOPEE)</h3>
+                                <p class="text-[11px] text-[#9B9A97] font-mono">Open Platform v2 · Độc lập</p>
+                            </div>
+                        </div>
+                        <span id="shopee-mall-mode-badge" class="inline-flex items-center px-2 py-0.5 rounded text-[11px] font-medium bg-[#FDECC8] text-[#D9730D]">Dry-Run</span>
+                    </div>
+
+                    <p class="text-xs text-[#787774] leading-relaxed mb-3">
+                        Kết nối trực tiếp <strong>Shopee Mall Nam An</strong> (App riêng, tách biệt 100% với ShopeeMart): đồng bộ tồn kho Arito, giá Poppies, đơn hàng, AWB PDF &amp; khuyến mãi.
+                    </p>
+
+                    <div class="bg-[#F7F6F3] rounded-md p-3 space-y-2 border border-[#E9E9E7]/60 text-[11px]">
+                        <div class="flex items-center justify-between">
+                            <span class="text-[#787774]">Chế độ kho</span>
+                            <span id="shopee-mall-wh-mode" class="font-mono font-semibold text-[#37352F]">SINGLE</span>
+                        </div>
+                        <div class="flex items-center justify-between">
+                            <span class="text-[#787774]">Nguồn tồn</span>
+                            <span id="shopee-mall-stock-src" class="font-mono font-semibold text-[#37352F]">UMP_POSTGRES</span>
+                        </div>
+                        <div class="flex items-center justify-between">
+                            <span class="text-[#787774]">Kho nhận đơn mặc định</span>
+                            <span id="shopee-mall-order-store" class="font-mono font-semibold text-[#37352F]">10008</span>
+                        </div>
+                        <div class="flex items-center justify-between">
+                            <span class="text-[#787774]">SKU đã khớp</span>
+                            <span id="shopee-mall-mapping-summary" class="font-mono font-semibold text-[#0F7B6C]">0 / 0</span>
+                        </div>
+                    </div>
+
+                    <div class="mt-2.5 grid grid-cols-2 gap-1.5">
+                        <button type="button" onclick="triggerShopeeMallCatalogSync()" class="px-2 py-1.5 rounded text-[11px] font-medium bg-white border border-[#E9E9E7] hover:bg-[#F7F6F3] text-[#37352F] transition-colors">
+                            🔄 Khớp Danh Mục
+                        </button>
+                        <button type="button" onclick="openShopeeMallModal()" class="px-2 py-1.5 rounded text-[11px] font-medium bg-[#2F3437] hover:bg-[#474C50] text-white transition-colors">
+                            ⚙️ Cấu hình Kho &amp; API
+                        </button>
+                        <button type="button" onclick="triggerShopeeMallDryRun('stock')" class="px-2 py-1.5 rounded text-[11px] font-medium bg-[#F7F6F3] hover:bg-[#E9E9E7]/70 text-[#37352F] border border-[#E9E9E7] transition-colors">
+                            🧪 Dry-Run Tồn
+                        </button>
+                        <button type="button" onclick="triggerShopeeMallDryRun('price')" class="px-2 py-1.5 rounded text-[11px] font-medium bg-[#F7F6F3] hover:bg-[#E9E9E7]/70 text-[#37352F] border border-[#E9E9E7] transition-colors">
+                            🧪 Dry-Run Giá
+                        </button>
+                    </div>
+                </div>
+
+                <!-- Shopee Mall OAuth Status & 1-Click Connect -->
+                <div class="mt-3 pt-2.5 border-t border-[#E9E9E7]/60 flex items-center justify-between gap-2">
+                    <span id="shopee-mall-oauth-badge" class="inline-flex items-center px-2 py-0.5 rounded text-[11px] font-medium bg-[#F1F1EF] text-[#787774] truncate">
+                        Đang kiểm tra OAuth...
+                    </span>
+                    <button id="btn-shopee-mall-oauth" type="button" onclick="startShopeeMallOAuth()" class="px-2.5 py-1 rounded text-[11px] font-medium bg-[#FFF1EB] text-[#EE4D2D] border border-[#FFD6C8] hover:bg-[#FFE2D6] transition-colors shrink-0 inline-flex items-center gap-1">
+                        <span>🔑</span>
+                        <span>Kết nối OAuth</span>
+                    </button>
+                </div>
+
+                <div class="mt-2.5 pt-2.5 border-t border-[#E9E9E7]/60 flex items-center justify-between text-xs">
+                    <span class="text-[#9B9A97] font-mono text-[11px]">Partner App Riêng</span>
+                    <button type="button" onclick="openShopeeMallModal()" class="text-xs font-medium text-[#2F3437] hover:underline transition-colors">
+                        Thiết lập chi tiết &rarr;
+                    </button>
+                </div>
+            </div>
+
+        </div>
+    </div>
+
+    <!-- Shopee Mall Configuration & Partner Credentials Modal -->
+    <div id="shopee-mall-modal" class="hidden fixed inset-0 z-50 bg-black/40 backdrop-blur-[1px] flex items-center justify-center p-4" onclick="closeShopeeMallModal()">
+        <div class="bg-white rounded-xl border border-[#E9E9E7] max-w-2xl w-full max-h-[90vh] overflow-y-auto shadow-xl p-5 space-y-4" onclick="event.stopPropagation()">
+            <div class="flex items-center justify-between pb-3 border-b border-[#E9E9E7]">
+                <div>
+                    <h3 class="text-sm font-semibold text-[#37352F]">Cấu Hình Kết Nối Shopee Mall (SHOPEE)</h3>
+                    <p class="text-xs text-[#787774] mt-0.5">Tách biệt 100% với ShopeeMart. Toàn bộ tính năng ghi dữ liệu mặc định ở chế độ Dry-Run an toàn.</p>
+                </div>
+                <button type="button" onclick="closeShopeeMallModal()" class="text-[#787774] hover:text-[#37352F] text-sm px-2 py-1">✕</button>
+            </div>
+
+            <!-- Section 1: Partner App Credentials -->
+            <div class="bg-[#F7F6F3] rounded-lg p-3.5 border border-[#E9E9E7]/80 space-y-2.5">
+                <div class="text-xs font-semibold text-[#37352F]">1. Thông Tin Partner App Riêng (Shopee Open Platform)</div>
+                <div class="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                    <div>
+                        <label class="block text-[11px] font-medium text-[#787774] mb-1">Partner ID</label>
+                        <input id="sm-partner-id" type="text" placeholder="Ví dụ: 2012345" class="w-full px-2.5 py-1.5 text-xs bg-white border border-[#E9E9E7] rounded">
+                    </div>
+                    <div>
+                        <label class="block text-[11px] font-medium text-[#787774] mb-1">Partner Key (Secret)</label>
+                        <input id="sm-partner-key" type="password" placeholder="Nhập mới để cập nhật..." class="w-full px-2.5 py-1.5 text-xs bg-white border border-[#E9E9E7] rounded">
+                    </div>
+                    <div>
+                        <label class="block text-[11px] font-medium text-[#787774] mb-1">Shop ID (tùy chọn)</label>
+                        <input id="sm-shop-id" type="text" placeholder="Tự nhận sau OAuth" class="w-full px-2.5 py-1.5 text-xs bg-white border border-[#E9E9E7] rounded">
+                    </div>
+                </div>
+                <div class="flex items-center justify-between pt-1">
+                    <span class="text-[11px] text-[#787774]">Sau khi lưu Partner ID/Key, bấm <strong>Kết nối OAuth</strong> trên thẻ Shopee Mall.</span>
+                    <button type="button" onclick="saveShopeeMallCredentials()" class="px-3 py-1.5 rounded text-xs font-medium bg-[#EE4D2D] hover:bg-[#D63E20] text-white">
+                        Lưu Partner App
+                    </button>
+                </div>
+            </div>
+
+            <!-- Section 2: Warehouse, Stock Source & Order Routing -->
+            <div class="bg-[#F7F6F3] rounded-lg p-3.5 border border-[#E9E9E7]/80 space-y-3">
+                <div class="text-xs font-semibold text-[#37352F]">2. Cấu Hình Kho, Nguồn Tồn &amp; Điều Phối Đơn Hàng</div>
+                <div class="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                    <div>
+                        <label class="block text-[11px] font-medium text-[#787774] mb-1">Chế độ kho Shopee</label>
+                        <select id="sm-warehouse-mode" class="w-full px-2.5 py-1.5 text-xs bg-white border border-[#E9E9E7] rounded">
+                            <option value="SINGLE">SINGLE (Gộp tồn 1 kho)</option>
+                            <option value="MULTI_WAREHOUSE">MULTI_WAREHOUSE (Map theo location_id)</option>
+                        </select>
+                    </div>
+                    <div>
+                        <label class="block text-[11px] font-medium text-[#787774] mb-1">Nguồn tồn kho</label>
+                        <select id="sm-stock-source" class="w-full px-2.5 py-1.5 text-xs bg-white border border-[#E9E9E7] rounded">
+                            <option value="UMP_POSTGRES">UMP_POSTGRES (Arito SSOT)</option>
+                            <option value="ARITO_DIRECT">ARITO_DIRECT (SQL trực tiếp)</option>
+                        </select>
+                    </div>
+                    <div>
+                        <label class="block text-[11px] font-medium text-[#787774] mb-1">Chi nhánh nhận đơn mặc định</label>
+                        <select id="sm-default-order-store" class="w-full px-2.5 py-1.5 text-xs bg-white border border-[#E9E9E7] rounded">
+                            <option value="10008">10008 - Kho Online Ecom</option>
+                            <option value="10006">10006 - 303 Nguyễn Văn Trỗi</option>
+                            <option value="10004">10004 - 46 Hưng Phúc</option>
+                            <option value="10005">10005 - 17 Mai Chí Thọ</option>
+                            <option value="10001">10001 - 21 Thảo Điền</option>
+                        </select>
+                    </div>
+                </div>
+
+                <div>
+                    <label class="block text-[11px] font-medium text-[#787774] mb-1">Chi nhánh góp tồn (chế độ SINGLE)</label>
+                    <div class="flex flex-wrap gap-3 text-xs text-[#37352F]">
+                        <label class="inline-flex items-center gap-1.5"><input type="checkbox" class="sm-src-store" value="10001"> 10001 (Thảo Điền)</label>
+                        <label class="inline-flex items-center gap-1.5"><input type="checkbox" class="sm-src-store" value="10004"> 10004 (Hưng Phúc)</label>
+                        <label class="inline-flex items-center gap-1.5"><input type="checkbox" class="sm-src-store" value="10005"> 10005 (Mai Chí Thọ)</label>
+                        <label class="inline-flex items-center gap-1.5"><input type="checkbox" class="sm-src-store" value="10006"> 10006 (NVT)</label>
+                        <label class="inline-flex items-center gap-1.5"><input type="checkbox" class="sm-src-store" value="10008"> 10008 (Kho Ecom)</label>
+                    </div>
+                </div>
+
+                <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                    <div>
+                        <label class="block text-[11px] font-medium text-[#787774] mb-1">Default location_id (tùy chọn)</label>
+                        <input id="sm-default-location-id" type="text" placeholder="Ví dụ: VNZ..." class="w-full px-2.5 py-1.5 text-xs bg-white border border-[#E9E9E7] rounded font-mono">
+                    </div>
+                    <div>
+                        <label class="block text-[11px] font-medium text-[#787774] mb-1">Chặn giảm giá đột ngột tối đa (%)</label>
+                        <input id="sm-max-price-drop" type="number" min="5" max="90" step="1" value="50" class="w-full px-2.5 py-1.5 text-xs bg-white border border-[#E9E9E7] rounded font-mono">
+                    </div>
+                </div>
+
+                <div>
+                    <div class="flex items-center justify-between mb-1">
+                        <label class="text-[11px] font-medium text-[#787774]">Map Multi-Warehouse JSON (<code>{"10008": "loc_id"}</code>)</label>
+                        <button type="button" onclick="fetchShopeeMallWarehouses()" class="text-[11px] text-[#0F7B6C] hover:underline font-medium">Lấy kho từ Shopee API</button>
+                    </div>
+                    <textarea id="sm-warehouse-map-json" rows="2" placeholder='{"10008": "VN_LOC_1"}' class="w-full px-2.5 py-1.5 text-xs bg-white border border-[#E9E9E7] rounded font-mono"></textarea>
+                </div>
+
+                <!-- Safety & Live Sync Toggles -->
+                <div class="pt-2 border-t border-[#E9E9E7]/60 grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs">
+                    <label class="inline-flex items-center gap-2"><input id="sm-flag-stock" type="checkbox"> <span>Bật Đồng Bộ Tồn Kho Live</span></label>
+                    <label class="inline-flex items-center gap-2"><input id="sm-flag-price" type="checkbox"> <span>Bật Đồng Bộ Giá Live</span></label>
+                    <label class="inline-flex items-center gap-2"><input id="sm-flag-orders" type="checkbox"> <span>Bật Nhận Đơn Trực Tiếp (Phương án A)</span></label>
+                    <label class="inline-flex items-center gap-2"><input id="sm-flag-dedupe" type="checkbox" checked> <span>Ẩn đơn Haravan trùng nguồn Shopee</span></label>
+                    <label class="inline-flex items-center gap-2"><input id="sm-flag-promo" type="checkbox"> <span>Bật Đồng Bộ Khuyến Mãi Shopee Mall</span></label>
+                </div>
+
+                <div class="flex items-center justify-end gap-2 pt-2">
+                    <button type="button" onclick="closeShopeeMallModal()" class="px-3 py-1.5 rounded text-xs font-medium bg-white border border-[#E9E9E7] text-[#37352F]">Đóng</button>
+                    <button type="button" onclick="saveShopeeMallSettings()" class="px-3.5 py-1.5 rounded text-xs font-medium bg-[#0F7B6C] hover:bg-[#0B6256] text-white">
+                        Lưu Cấu Hình Shopee Mall
+                    </button>
+                </div>
+            </div>
         </div>
     </div>
 
@@ -1253,11 +1442,240 @@
         applyDashboardRbac(e.detail);
     });
 
+    // Shopee Mall (SHOPEE) Isolated Connection, Settings & Dry-Run Controls
+    let _shopeeMallStatusCache = null;
+
+    async function loadShopeeMallStatus() {
+        const badgeEl = document.getElementById('shopee-mall-oauth-badge');
+        const modeEl = document.getElementById('shopee-mall-mode-badge');
+        if (!badgeEl) return;
+        try {
+            const res = await authFetch('/api/v1/shopee/status');
+            if (!res.ok) throw new Error('HTTP ' + res.status);
+            const json = await res.json();
+            const d = (json && json.data) || {};
+            _shopeeMallStatusCache = d;
+            const st = d.settings || {};
+            const stats = d.mapping_stats || {};
+
+            const whEl = document.getElementById('shopee-mall-wh-mode');
+            const srcEl = document.getElementById('shopee-mall-stock-src');
+            const ordEl = document.getElementById('shopee-mall-order-store');
+            const mapEl = document.getElementById('shopee-mall-mapping-summary');
+            if (whEl) whEl.textContent = st.warehouse_mode || 'SINGLE';
+            if (srcEl) srcEl.textContent = st.stock_source || 'UMP_POSTGRES';
+            if (ordEl) ordEl.textContent = st.default_order_store_code || '10008';
+            if (mapEl) mapEl.textContent = `${stats.matched_variants || 0} / ${stats.total_variants || 0}`;
+
+            const anyLive = Boolean(st.auto_stock_sync_enabled || st.auto_price_sync_enabled || st.order_sync_enabled);
+            if (modeEl) {
+                modeEl.textContent = anyLive ? 'LIVE' : 'Dry-Run';
+                modeEl.className = anyLive
+                    ? 'inline-flex items-center px-2 py-0.5 rounded text-[11px] font-medium bg-[#DBEDDB] text-[#0F7B6C]'
+                    : 'inline-flex items-center px-2 py-0.5 rounded text-[11px] font-medium bg-[#FDECC8] text-[#D9730D]';
+            }
+
+            if (!d.is_configured) {
+                badgeEl.textContent = '⚙️ Chưa nhập Partner ID/Key';
+                badgeEl.className = 'inline-flex items-center px-2 py-0.5 rounded text-[11px] font-medium bg-[#F1F1EF] text-[#787774] truncate';
+            } else if (d.connected) {
+                badgeEl.textContent = `🟢 OAuth hợp lệ #${d.shop_id || ''}`;
+                badgeEl.className = 'inline-flex items-center px-2 py-0.5 rounded text-[11px] font-medium bg-[#DBEDDB] text-[#0F7B6C] truncate';
+            } else {
+                badgeEl.textContent = '🟠 Cần kết nối OAuth';
+                badgeEl.className = 'inline-flex items-center px-2 py-0.5 rounded text-[11px] font-medium bg-[#FDECC8] text-[#D9730D] truncate';
+            }
+        } catch (e) {
+            badgeEl.textContent = '⚪ Chưa rõ trạng thái';
+        }
+    }
+
+    function openShopeeMallModal() {
+        const modal = document.getElementById('shopee-mall-modal');
+        if (!modal) return;
+        const d = _shopeeMallStatusCache || {};
+        const st = d.settings || {};
+        const pidEl = document.getElementById('sm-partner-id');
+        const pkeyEl = document.getElementById('sm-partner-key');
+        const sidEl = document.getElementById('sm-shop-id');
+        if (pidEl) pidEl.value = d.partner_id || '';
+        if (pkeyEl) pkeyEl.value = '';
+        if (sidEl) sidEl.value = st.shop_id || d.shop_id || '';
+        const whModeEl = document.getElementById('sm-warehouse-mode');
+        if (whModeEl) whModeEl.value = st.warehouse_mode || 'SINGLE';
+        const srcEl = document.getElementById('sm-stock-source');
+        if (srcEl) srcEl.value = st.stock_source || 'UMP_POSTGRES';
+        const ordStoreEl = document.getElementById('sm-default-order-store');
+        if (ordStoreEl) ordStoreEl.value = st.default_order_store_code || '10008';
+        const locEl = document.getElementById('sm-default-location-id');
+        if (locEl) locEl.value = st.default_location_id || '';
+        const dropEl = document.getElementById('sm-max-price-drop');
+        if (dropEl) dropEl.value = st.max_price_drop_percent || 50;
+        const mapEl = document.getElementById('sm-warehouse-map-json');
+        if (mapEl) mapEl.value = JSON.stringify(st.warehouse_store_map || {}, null, 2);
+
+        const activeStores = new Set(st.source_store_codes || ['10001', '10004', '10005', '10006', '10008']);
+        document.querySelectorAll('.sm-src-store').forEach(cb => {
+            cb.checked = activeStores.has(cb.value);
+        });
+        document.getElementById('sm-flag-stock').checked = Boolean(st.auto_stock_sync_enabled);
+        document.getElementById('sm-flag-price').checked = Boolean(st.auto_price_sync_enabled);
+        document.getElementById('sm-flag-orders').checked = Boolean(st.order_sync_enabled);
+        document.getElementById('sm-flag-dedupe').checked = st.dedupe_haravan_shopee_orders !== false;
+        document.getElementById('sm-flag-promo').checked = Boolean(st.promo_sync_enabled);
+        modal.classList.remove('hidden');
+    }
+
+    function closeShopeeMallModal() {
+        const modal = document.getElementById('shopee-mall-modal');
+        if (modal) modal.classList.add('hidden');
+    }
+
+    async function saveShopeeMallCredentials() {
+        const partner_id = (document.getElementById('sm-partner-id').value || '').trim();
+        const partner_key = (document.getElementById('sm-partner-key').value || '').trim();
+        const shop_id = (document.getElementById('sm-shop-id').value || '').trim() || null;
+        if (!partner_id || !partner_key) {
+            showToast('Vui lòng nhập đầy đủ Partner ID và Partner Key Shopee Mall.', 'warning');
+            return;
+        }
+        try {
+            const res = await authFetch('/api/v1/shopee/credentials', {
+                method: 'PUT',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ partner_id, partner_key, shop_id })
+            });
+            const json = await res.json();
+            if (!res.ok || !json.success) {
+                showToast((json && (json.message || json.detail)) || 'Lỗi lưu Partner App.', 'error');
+                return;
+            }
+            showToast(json.message || 'Đã lưu Partner App Shopee Mall.', 'success');
+            loadShopeeMallStatus();
+        } catch (e) {
+            showToast(`Lỗi kết nối: ${e.message}`, 'error');
+        }
+    }
+
+    async function saveShopeeMallSettings() {
+        const source_store_codes = Array.from(document.querySelectorAll('.sm-src-store:checked')).map(cb => cb.value);
+        let warehouse_store_map = {};
+        const rawMap = (document.getElementById('sm-warehouse-map-json').value || '').trim();
+        if (rawMap) {
+            try {
+                warehouse_store_map = JSON.parse(rawMap);
+            } catch (err) {
+                showToast('JSON Map Multi-Warehouse không hợp lệ.', 'error');
+                return;
+            }
+        }
+        const payload = {
+            warehouse_mode: document.getElementById('sm-warehouse-mode').value,
+            stock_source: document.getElementById('sm-stock-source').value,
+            default_order_store_code: document.getElementById('sm-default-order-store').value,
+            default_location_id: (document.getElementById('sm-default-location-id').value || '').trim() || null,
+            source_store_codes,
+            warehouse_store_map,
+            max_price_drop_percent: Number(document.getElementById('sm-max-price-drop').value || 50),
+            auto_stock_sync_enabled: document.getElementById('sm-flag-stock').checked,
+            auto_price_sync_enabled: document.getElementById('sm-flag-price').checked,
+            order_sync_enabled: document.getElementById('sm-flag-orders').checked,
+            dedupe_haravan_shopee_orders: document.getElementById('sm-flag-dedupe').checked,
+            promo_sync_enabled: document.getElementById('sm-flag-promo').checked,
+        };
+        try {
+            const res = await authFetch('/api/v1/shopee/settings', {
+                method: 'PUT',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify(payload)
+            });
+            const json = await res.json();
+            if (!res.ok || !json.success) {
+                showToast((json && (json.message || json.detail)) || 'Lỗi lưu cấu hình Shopee Mall.', 'error');
+                return;
+            }
+            showToast('Đã lưu cấu hình Shopee Mall thành công!', 'success');
+            closeShopeeMallModal();
+            loadShopeeMallStatus();
+        } catch (e) {
+            showToast(`Lỗi kết nối: ${e.message}`, 'error');
+        }
+    }
+
+    async function fetchShopeeMallWarehouses() {
+        try {
+            const res = await authFetch('/api/v1/shopee/warehouses');
+            const json = await res.json();
+            if (!res.ok || !json.success) {
+                showToast((json && (json.message || json.detail)) || 'Không thể lấy danh sách kho Shopee.', 'error');
+                return;
+            }
+            const whs = (json.data && json.data.warehouses) || [];
+            showToast(`Tìm thấy ${whs.length} kho trên Shopee: ${whs.map(w => w.location_id || w.warehouse_name).join(', ')}`, 'info');
+        } catch (e) {
+            showToast(`Lỗi: ${e.message}`, 'error');
+        }
+    }
+
+    async function startShopeeMallOAuth() {
+        try {
+            const redirectUrl = `${window.location.origin}/api/v1/shopee/auth/callback`;
+            const res = await authFetch(`/api/v1/shopee/auth/url?redirect_url=${encodeURIComponent(redirectUrl)}`);
+            const json = await res.json();
+            if (!res.ok || !json.success || !json.data || !json.data.auth_url) {
+                showToast((json && (json.message || json.detail)) || 'Vui lòng cấu hình Partner ID/Key Shopee Mall trước.', 'warning');
+                openShopeeMallModal();
+                return;
+            }
+            const popup = window.open(json.data.auth_url, 'shopee_mall_oauth_popup', 'width=980,height=720');
+            if (!popup) window.location.href = json.data.auth_url;
+        } catch (e) {
+            showToast(`Lỗi tạo link OAuth Shopee Mall: ${e.message}`, 'error');
+        }
+    }
+
+    async function triggerShopeeMallCatalogSync() {
+        showToast('Đang quét danh mục Shopee Mall và khớp SKU...', 'info');
+        try {
+            const res = await authFetch('/api/v1/shopee/catalog/sync', { method: 'POST' });
+            const json = await res.json();
+            if (!res.ok || !json.success) {
+                showToast((json && (json.message || json.detail)) || 'Khớp danh mục Shopee Mall thất bại.', 'error');
+                return;
+            }
+            showToast(json.message || 'Khớp danh mục Shopee Mall thành công!', 'success');
+            loadShopeeMallStatus();
+        } catch (e) {
+            showToast(`Lỗi: ${e.message}`, 'error');
+        }
+    }
+
+    async function triggerShopeeMallDryRun(kind) {
+        const endpoint = kind === 'price' ? '/api/v1/shopee/sync/price' : '/api/v1/shopee/sync/stock';
+        showToast(`Đang chạy thử (Dry-Run) đồng bộ ${kind === 'price' ? 'giá' : 'tồn kho'} Shopee Mall...`, 'info');
+        try {
+            const res = await authFetch(endpoint, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ dry_run: true })
+            });
+            const json = await res.json();
+            if (!res.ok || !json.success) {
+                showToast((json && (json.message || json.detail)) || 'Dry-Run thất bại.', 'error');
+                return;
+            }
+            showToast(json.message || 'Chạy Dry-Run Shopee Mall thành công!', 'success');
+        } catch (e) {
+            showToast(`Lỗi: ${e.message}`, 'error');
+        }
+    }
+
     document.addEventListener('DOMContentLoaded', () => {
         applyDashboardRbac();
         loadDashboardMetrics();
         loadChannelFeatureFlags();
         loadShopeeMartOAuthStatus();
+        loadShopeeMallStatus();
         loadPoppiesMatchingTable();
 
         const params = new URLSearchParams(window.location.search);

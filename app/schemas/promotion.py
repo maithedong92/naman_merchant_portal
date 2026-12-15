@@ -11,6 +11,7 @@ class PromotionSettingsResponse(BaseModel):
     auto_sync_enabled: bool = False
     grab_enabled: bool = True
     shopeemart_enabled: bool = True
+    shopee_mall_enabled: bool = False
     callback_enabled: bool = True
     last_pull_watermark: Optional[str] = None
     last_pull_at: Optional[datetime] = None
@@ -24,6 +25,7 @@ class PromotionSettingsUpdateRequest(BaseModel):
     auto_sync_enabled: Optional[bool] = None
     grab_enabled: Optional[bool] = None
     shopeemart_enabled: Optional[bool] = None
+    shopee_mall_enabled: Optional[bool] = None
     callback_enabled: Optional[bool] = None
 
 

@@ -15,7 +15,7 @@ from typing import Any, Dict, List, Optional
 from sqlalchemy import text
 
 from app.core.config import get_settings
-from app.core.database import AsyncSessionLocal
+from app.core.database import AsyncSessionLocal, pg_advisory_lock
 from app.modules.shopeemart.adapter import ShopeeMartChannelAdapter
 from app.modules.shopeemart.service import shopeemart_client
 
@@ -38,6 +38,7 @@ class ShopeeMartSyncWorker:
         self.last_error: Optional[str] = None
         self.consecutive_failures: int = 0
         self._recovery_checked: bool = False
+        self._poll_cycle_count: int = 0
 
     async def sync_once(self, hours_back: int = 24) -> Dict[str, Any]:
         """Execute one ShopeeMart token-refresh + order-poll cycle under a PG advisory lock."""
@@ -51,168 +52,154 @@ class ShopeeMartSyncWorker:
             return {"success": True, "skipped": True, "reason": "shopeemart_not_configured"}
 
         async with AsyncSessionLocal() as db:
-            acquired_lock = False
-            is_pg = db.bind is not None and db.bind.dialect.name == "postgresql"
-            if is_pg:
-                lock_res = await db.execute(
-                    text("SELECT pg_try_advisory_lock(:lock_id)"),
-                    {"lock_id": SHOPEEMART_SYNC_ADVISORY_LOCK_KEY},
-                )
-                acquired_lock = bool(lock_res.scalar())
+            async with pg_advisory_lock(SHOPEEMART_SYNC_ADVISORY_LOCK_KEY, db) as acquired_lock:
                 if not acquired_lock:
                     return {"success": True, "skipped": True, "reason": "advisory_lock_busy"}
 
-            try:
-                await shopeemart_client.hydrate_from_db(db)
                 try:
-                    await db.rollback()
-                except Exception:
-                    pass
-                now = time.time()
-                refreshed_shops: List[str] = []
-                refresh_errors: List[Dict[str, str]] = []
-
-                for sid, entry in list(shopeemart_client._token_cache.items()):
-                    if not isinstance(entry, dict) or entry.get("unlinked"):
-                        continue
-                    rt = str(entry.get("refresh_token") or "").strip()
-                    if not rt:
-                        continue
-                    exp_ts = float(entry.get("expires_at") or 0.0)
-                    if exp_ts <= (now + TOKEN_REFRESH_LEAD_SECONDS):
-                        try:
-                            await shopeemart_client.refresh_access_token(
-                                shop_id=str(sid),
-                                min_remaining_seconds=TOKEN_REFRESH_LEAD_SECONDS,
-                            )
-                            refreshed_shops.append(str(sid))
-                        except Exception as ex:
-                            refresh_errors.append({"shop_id": str(sid), "error": str(ex)})
-                            logger.warning(f"ShopeeMart keepalive refresh failed for shop {sid}: {ex}")
-
-                valid_shops: List[str] = []
-                now_after = time.time()
-                for sid, entry in list(shopeemart_client._token_cache.items()):
-                    if not isinstance(entry, dict) or entry.get("unlinked"):
-                        continue
-                    tok = str(entry.get("access_token") or "").strip()
-                    exp_ts = float(entry.get("expires_at") or 0.0)
-                    if tok and not tok.startswith("mock_") and exp_ts > now_after:
-                        valid_shops.append(str(sid))
-
-                poll_results: List[Dict[str, Any]] = []
-                total_checked = 0
-                newly_created = 0
-                status_synced = 0
-                if valid_shops:
-                    adapter = ShopeeMartChannelAdapter()
-                    for sid in valid_shops:
-                        async with AsyncSessionLocal() as shop_db:
-                            try:
-                                res = await adapter.poll_recent_orders(
-                                    db=shop_db,
-                                    shop_id=sid,
-                                    hours_back=hours_back,
-                                )
-                                await shop_db.commit()
-                                poll_results.append(res)
-                                total_checked += int(res.get("total_checked", 0) or 0)
-                                newly_created += int(res.get("newly_created", 0) or 0)
-                                status_synced += int(res.get("status_synced", 0) or 0)
-                            except Exception as shop_ex:
-                                try:
-                                    await shop_db.rollback()
-                                except Exception:
-                                    pass
-                                logger.warning(f"Polling ShopeeMart shop {sid} failed: {shop_ex}")
-                                poll_results.append({
-                                    "shops_polled": [sid],
-                                    "total_checked": 0,
-                                    "newly_created": 0,
-                                    "status_synced": 0,
-                                    "errors": [{"shop_id": sid, "error": str(shop_ex)}],
-                                    "has_errors": True,
-                                })
-
-                poll_has_errors = any(bool(r.get("has_errors")) for r in poll_results)
-                if valid_shops and not poll_has_errors:
-                    from app.services.error_service import error_service
-
-                    await error_service.auto_resolve_by_code(
-                        db=db,
-                        module="SHOPEEMART",
-                        error_code="SHOPEEMART_ORDER_POLL_ERROR",
-                        resolution_notes="ShopeeMart order polling đã khôi phục và hoạt động bình thường trên tất cả gian hàng.",
-                    )
-                    await db.commit()
-
-                self.last_sync_time = datetime.now(timezone.utc)
-                self.last_error = None
-                if (self.consecutive_failures > 0 or not getattr(self, "_recovery_checked", False)) and not refresh_errors:
-                    from app.services.error_service import error_service
-
-                    self.consecutive_failures = 0
-                    self._recovery_checked = True
-                    await error_service.report_worker_recovery(
-                        module="SHOPEEMART",
-                        error_code="SHOPEEMART_SYNC_FAILED",
-                        resolution_notes="ShopeeMart Sync Worker đã khôi phục token keepalive & polling.",
-                    )
-                summary = {
-                    "success": True,
-                    "refreshed_shops": refreshed_shops,
-                    "refresh_errors": refresh_errors,
-                    "valid_shops": valid_shops,
-                    "total_checked": total_checked,
-                    "newly_created": newly_created,
-                    "status_synced": status_synced,
-                    "poll_results": poll_results,
-                }
-                self.last_summary = summary
-                return summary
-            except Exception as ex:
-                import traceback
-                from app.services.error_service import error_service
-
-                try:
-                    await db.rollback()
-                except Exception:
-                    pass
-                self.last_sync_time = datetime.now(timezone.utc)
-                self.last_error = str(ex)
-                self.consecutive_failures += 1
-                logger.error(f"ShopeeMartSyncWorker cycle failed: {ex}")
-                await error_service.report_worker_failure(
-                    module="SHOPEEMART",
-                    worker_name="shopeemart_sync_worker",
-                    error_code="SHOPEEMART_SYNC_FAILED",
-                    error_message=f"Lỗi ShopeeMart Sync Worker: {ex}",
-                    consecutive_failures=self.consecutive_failures,
-                    stack_trace=traceback.format_exc(),
-                )
-                return {"success": False, "error": str(ex)}
-            finally:
-                if is_pg and acquired_lock:
+                    await shopeemart_client.hydrate_from_db(db)
                     try:
-                        await db.execute(
-                            text("SELECT pg_advisory_unlock(:lock_id)"),
-                            {"lock_id": SHOPEEMART_SYNC_ADVISORY_LOCK_KEY},
-                        )
+                        await db.rollback()
                     except Exception:
                         pass
+                    now = time.time()
+                    refreshed_shops: List[str] = []
+                    refresh_errors: List[Dict[str, str]] = []
+
+                    for sid, entry in list(shopeemart_client._token_cache.items()):
+                        if not isinstance(entry, dict) or entry.get("unlinked"):
+                            continue
+                        rt = str(entry.get("refresh_token") or "").strip()
+                        if not rt:
+                            continue
+                        exp_ts = float(entry.get("expires_at") or 0.0)
+                        if exp_ts <= (now + TOKEN_REFRESH_LEAD_SECONDS):
+                            try:
+                                await shopeemart_client.refresh_access_token(
+                                    shop_id=str(sid),
+                                    min_remaining_seconds=TOKEN_REFRESH_LEAD_SECONDS,
+                                )
+                                refreshed_shops.append(str(sid))
+                            except Exception as ex:
+                                refresh_errors.append({"shop_id": str(sid), "error": str(ex)})
+                                logger.warning(f"ShopeeMart keepalive refresh failed for shop {sid}: {ex}")
+
+                    valid_shops: List[str] = []
+                    now_after = time.time()
+                    for sid, entry in list(shopeemart_client._token_cache.items()):
+                        if not isinstance(entry, dict) or entry.get("unlinked"):
+                            continue
+                        tok = str(entry.get("access_token") or "").strip()
+                        exp_ts = float(entry.get("expires_at") or 0.0)
+                        if tok and not tok.startswith("mock_") and exp_ts > now_after:
+                            valid_shops.append(str(sid))
+
+                    poll_results: List[Dict[str, Any]] = []
+                    total_checked = 0
+                    newly_created = 0
+                    status_synced = 0
+                    if valid_shops:
+                        adapter = ShopeeMartChannelAdapter()
+                        for sid in valid_shops:
+                            async with AsyncSessionLocal() as shop_db:
+                                try:
+                                    res = await adapter.poll_recent_orders(
+                                        db=shop_db,
+                                        shop_id=sid,
+                                        hours_back=hours_back,
+                                    )
+                                    await shop_db.commit()
+                                    poll_results.append(res)
+                                    total_checked += int(res.get("total_checked", 0) or 0)
+                                    newly_created += int(res.get("newly_created", 0) or 0)
+                                    status_synced += int(res.get("status_synced", 0) or 0)
+                                except Exception as shop_ex:
+                                    try:
+                                        await shop_db.rollback()
+                                    except Exception:
+                                        pass
+                                    logger.warning(f"Polling ShopeeMart shop {sid} failed: {shop_ex}")
+                                    poll_results.append({
+                                        "shops_polled": [sid],
+                                        "total_checked": 0,
+                                        "newly_created": 0,
+                                        "status_synced": 0,
+                                        "errors": [{"shop_id": sid, "error": str(shop_ex)}],
+                                        "has_errors": True,
+                                    })
+
+                    poll_has_errors = any(bool(r.get("has_errors")) for r in poll_results)
+                    if valid_shops and not poll_has_errors:
+                        from app.services.error_service import error_service
+
+                        await error_service.auto_resolve_by_code(
+                            db=db,
+                            module="SHOPEEMART",
+                            error_code="SHOPEEMART_ORDER_POLL_ERROR",
+                            resolution_notes="ShopeeMart order polling đã khôi phục và hoạt động bình thường trên tất cả gian hàng.",
+                        )
+                        await db.commit()
+
+                    self.last_sync_time = datetime.now(timezone.utc)
+                    self.last_error = None
+                    if (self.consecutive_failures > 0 or not getattr(self, "_recovery_checked", False)) and not refresh_errors:
+                        from app.services.error_service import error_service
+
+                        self.consecutive_failures = 0
+                        self._recovery_checked = True
+                        await error_service.report_worker_recovery(
+                            module="SHOPEEMART",
+                            error_code="SHOPEEMART_SYNC_FAILED",
+                            resolution_notes="ShopeeMart Sync Worker đã khôi phục token keepalive & polling.",
+                        )
+                    summary = {
+                        "success": True,
+                        "refreshed_shops": refreshed_shops,
+                        "refresh_errors": refresh_errors,
+                        "valid_shops": valid_shops,
+                        "total_checked": total_checked,
+                        "newly_created": newly_created,
+                        "status_synced": status_synced,
+                        "poll_results": poll_results,
+                    }
+                    self.last_summary = summary
+                    return summary
+                except Exception as ex:
+                    import traceback
+                    from app.services.error_service import error_service
+
+                    try:
+                        await db.rollback()
+                    except Exception:
+                        pass
+                    self.last_sync_time = datetime.now(timezone.utc)
+                    self.last_error = str(ex)
+                    self.consecutive_failures += 1
+                    logger.error(f"ShopeeMartSyncWorker cycle failed: {ex}")
+                    await error_service.report_worker_failure(
+                        module="SHOPEEMART",
+                        worker_name="shopeemart_sync_worker",
+                        error_code="SHOPEEMART_SYNC_FAILED",
+                        error_message=f"Lỗi ShopeeMart Sync Worker: {ex}",
+                        consecutive_failures=self.consecutive_failures,
+                        stack_trace=traceback.format_exc(),
+                    )
+                    return {"success": False, "error": str(ex)}
 
     async def _run_loop(self) -> None:
         assert self._stop_event is not None
         while self._is_running and not self._stop_event.is_set():
+            self._poll_cycle_count += 1
+            hours_back = 24 if (self._poll_cycle_count == 1 or self._poll_cycle_count % 20 == 0) else 2
             try:
-                await self.sync_once(hours_back=24)
+                await self.sync_once(hours_back=hours_back)
             except Exception as exc:
                 self.last_error = str(exc)
                 logger.error(f"ShopeeMartSyncWorker loop exception: {exc}")
 
             interval = max(
-                60,
-                int(getattr(self.settings, "SHOPEEMART_POLL_INTERVAL_SECONDS", 180) or 180),
+                20,
+                int(getattr(self.settings, "SHOPEEMART_POLL_INTERVAL_SECONDS", 30) or 30),
             )
             try:
                 await asyncio.wait_for(self._stop_event.wait(), timeout=interval)

@@ -613,6 +613,7 @@ class DailyAnomalyAuditService:
             }
 
             haravan_inventory = await self._snapshot_haravan_inventory_health(db)
+            shopee_mall = await self._snapshot_shopee_mall_health(db)
 
             return {
                 "products": products,
@@ -631,7 +632,85 @@ class DailyAnomalyAuditService:
                 "sm_default_shop_id": str(getattr(shopeemart_client, "default_shop_id", "") or ""),
                 "sm_is_configured": bool(shopeemart_client.is_configured),
                 "haravan_inventory": haravan_inventory,
+                "shopee_mall": shopee_mall,
             }
+
+    @staticmethod
+    async def _snapshot_shopee_mall_health(db: AsyncSession) -> Dict[str, Any]:
+        """Read-only snapshot of Shopee Mall (`SHOPEE`) sync settings & item mappings."""
+        empty_snap: Dict[str, Any] = {
+            "has_setting": False,
+            "shop_id": None,
+            "connected": False,
+            "total_mappings": 0,
+            "unmatched_count": 0,
+            "failed_count": 0,
+            "last_error": None,
+            "failed_samples": [],
+        }
+        try:
+            from app.models.shopee_mapping import ShopeeItemMapping, ShopeeSyncSetting
+            from app.modules.shopee.client import shopee_mall_client
+
+            setting = (
+                await db.execute(select(ShopeeSyncSetting).where(ShopeeSyncSetting.id == "default"))
+            ).scalar_one_or_none()
+            rows = (await db.execute(select(ShopeeItemMapping))).scalars().all()
+            if setting is None and not rows:
+                return empty_snap
+            sid = shopee_mall_client.get_active_shop_id(setting.shop_id if setting else None)
+            failed_rows = [r for r in rows if str(r.last_sync_status or "").upper() == "FAILED"]
+            return {
+                "has_setting": setting is not None,
+                "shop_id": sid or None,
+                "connected": bool(sid and shopee_mall_client.has_valid_token(sid)),
+                "total_mappings": len(rows),
+                "unmatched_count": sum(1 for r in rows if r.product_id is None),
+                "failed_count": len(failed_rows),
+                "last_error": setting.last_error if setting else None,
+                "failed_samples": [
+                    {
+                        "item_id": int(r.item_id),
+                        "model_id": int(r.model_id),
+                        "sku": r.matched_sku or r.item_sku,
+                        "error": r.last_sync_error,
+                    }
+                    for r in failed_rows[:MAX_SAMPLES_PER_CHECK]
+                ],
+            }
+        except Exception:
+            return empty_snap
+
+    @staticmethod
+    def _build_shopee_mall_finding(shopee_mall: Dict[str, Any]) -> Dict[str, Any]:
+        failed = int(shopee_mall.get("failed_count") or 0)
+        unmatched = int(shopee_mall.get("unmatched_count") or 0)
+        total = int(shopee_mall.get("total_mappings") or 0)
+        connected = bool(shopee_mall.get("connected"))
+        last_err = shopee_mall.get("last_error")
+        if not connected and shopee_mall.get("shop_id"):
+            sev = "CRITICAL"
+            summary = f"Shopee Mall (Shop {shopee_mall['shop_id']}) mất kết nối OAuth token."
+        elif failed > 0 or last_err:
+            sev = "WARNING"
+            summary = f"Shopee Mall có {failed}/{total} variants lỗi đồng bộ, {unmatched} chưa khớp SKU."
+        elif unmatched > 0:
+            sev = "INFO"
+            summary = f"Shopee Mall đã khớp {total - unmatched}/{total} variants ({unmatched} SKU chưa khớp)."
+        else:
+            sev = "OK"
+            summary = f"Shopee Mall hoạt động ổn định ({total} variants đã khớp SKU)."
+        return _make_finding(
+            check_code="SHOPEE_MALL_SYNC_HEALTH",
+            group="INTEGRATIONS",
+            module="SHOPEE",
+            severity=sev,
+            title="Sức khỏe tích hợp Shopee Mall (SHOPEE)",
+            summary=summary,
+            affected_count=failed + unmatched,
+            samples=list(shopee_mall.get("failed_samples") or []),
+            recommendation="Kiểm tra OAuth Shopee Mall và bảng Mapping SKU trong Quản trị tích hợp.",
+        )
 
     @staticmethod
     async def _snapshot_haravan_inventory_health(db: AsyncSession) -> Dict[str, Any]:
@@ -2011,6 +2090,10 @@ class DailyAnomalyAuditService:
             integration_findings.append(
                 self._build_haravan_inventory_finding(haravan_inv, now_utc)
             )
+
+        shopee_mall = snap.get("shopee_mall") or {}
+        if shopee_mall.get("has_setting") or int(shopee_mall.get("total_mappings") or 0) > 0:
+            integration_findings.append(self._build_shopee_mall_finding(shopee_mall))
 
         return integration_findings
 

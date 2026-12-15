@@ -1,5 +1,8 @@
+from contextlib import asynccontextmanager
 from typing import AsyncGenerator, Optional
+from sqlalchemy import text
 from sqlalchemy.ext.asyncio import (
+    AsyncEngine,
     AsyncSession,
     async_sessionmaker,
     create_async_engine,
@@ -92,4 +95,65 @@ async def get_optional_db() -> AsyncGenerator[Optional[AsyncSession], None]:
         raise
     finally:
         await session.close()
+
+
+@asynccontextmanager
+async def pg_advisory_lock(
+    lock_key: int,
+    db: Optional[AsyncSession] = None,
+    *,
+    blocking: bool = False,
+    fallback_for_mock: bool = False,
+) -> AsyncGenerator[bool, None]:
+    """
+    Acquire a PostgreSQL session-level advisory lock on a DEDICATED AUTOCOMMIT connection
+    so session commit()/rollback() on `db` never releases the underlying pooled connection
+    while the lock is still held. Always unlocks on the same connection, and invalidates
+    the connection if unlock fails so a locked connection can never leak back to the pool.
+    """
+    bind = getattr(db, "bind", None) if db is not None else engine
+    dialect_name = getattr(getattr(bind, "dialect", None), "name", None) if bind is not None else None
+
+    if isinstance(bind, AsyncEngine):
+        if dialect_name != "postgresql":
+            yield True
+            return
+        async with bind.connect() as raw_conn:
+            lock_conn = await raw_conn.execution_options(isolation_level="AUTOCOMMIT")
+            sql = "SELECT pg_advisory_lock(:key)" if blocking else "SELECT pg_try_advisory_lock(:key)"
+            res = await lock_conn.execute(text(sql), {"key": lock_key})
+            acquired = True if blocking else bool(res.scalar())
+            if not acquired:
+                yield False
+                return
+            try:
+                yield True
+            finally:
+                try:
+                    await lock_conn.execute(text("SELECT pg_advisory_unlock(:key)"), {"key": lock_key})
+                except Exception:
+                    try:
+                        await raw_conn.invalidate()
+                    except Exception:
+                        pass
+        return
+
+    # Non-AsyncEngine bind (unit tests using MagicMock/AsyncMock sessions)
+    if db is not None and (dialect_name == "postgresql" or fallback_for_mock):
+        sql = "SELECT pg_advisory_lock(:key)" if blocking else "SELECT pg_try_advisory_lock(:key)"
+        res = await db.execute(text(sql), {"key": lock_key})
+        acquired = True if blocking else bool(res.scalar())
+        if not acquired:
+            yield False
+            return
+        try:
+            yield True
+        finally:
+            try:
+                await db.execute(text("SELECT pg_advisory_unlock(:key)"), {"key": lock_key})
+            except Exception:
+                pass
+        return
+
+    yield True
 

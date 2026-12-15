@@ -160,6 +160,44 @@ class HaravanOrderService:
             return []
         return [tok.strip() for tok in str(value).split(",") if tok and tok.strip()]
 
+    async def _should_suppress_haravan_shopee_orders(
+        self,
+        session: AsyncSession,
+        requested_source: Optional[str] = None,
+    ) -> bool:
+        """
+        Suppress duplicate Haravan `source='shopee'` mirror orders when direct Shopee Mall
+        order ingestion (`order_sync_enabled` + `dedupe_haravan_shopee_orders`) is active,
+        unless the caller explicitly filters for Haravan `source=shopee`.
+        """
+        if requested_source and requested_source != "Tất cả nguồn":
+            req_tokens = [s.lower() for s in self._split_csv(requested_source)]
+            if "shopee" in req_tokens:
+                return False
+        try:
+            from app.models.shopee_mapping import ShopeeSyncSetting
+
+            row = (
+                await session.execute(
+                    select(
+                        ShopeeSyncSetting.order_sync_enabled,
+                        ShopeeSyncSetting.dedupe_haravan_shopee_orders,
+                    ).where(ShopeeSyncSetting.id == "default")
+                )
+            ).first()
+            if row and bool(row[0]) and bool(row[1]):
+                return True
+        except Exception:
+            return False
+        return False
+
+    @staticmethod
+    def _not_haravan_shopee_source_clause():
+        return or_(
+            HaravanOrder.source.is_(None),
+            func.lower(HaravanOrder.source) != "shopee",
+        )
+
     def _build_common_clauses(
         self,
         current_user: User,
@@ -255,6 +293,8 @@ class HaravanOrderService:
 
         skip = max(0, (page - 1) * page_size)
         async with self._session_scope(db) as (session, _owns):
+            if await self._should_suppress_haravan_shopee_orders(session, source):
+                clauses.append(self._not_haravan_shopee_source_clause())
             count_stmt = select(func.count(HaravanOrder.id))
             data_stmt = select(HaravanOrder)
             if clauses:
@@ -295,6 +335,8 @@ class HaravanOrderService:
         clauses.append(self._not_externally_cancelled_clause())
 
         async with self._session_scope(db) as (session, _owns):
+            if await self._should_suppress_haravan_shopee_orders(session, source):
+                clauses.append(self._not_haravan_shopee_source_clause())
             total = (
                 await session.execute(select(func.count(HaravanOrder.id)).where(*clauses))
             ).scalar()
@@ -358,6 +400,8 @@ class HaravanOrderService:
             }
 
         async with self._session_scope(db) as (session, _owns):
+            if await self._should_suppress_haravan_shopee_orders(session, source):
+                base_clauses.append(self._not_haravan_shopee_source_clause())
             async def _count_with(*extra: Any) -> int:
                 clauses = [*base_clauses, *extra]
                 stmt = select(func.count(HaravanOrder.id))
