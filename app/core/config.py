@@ -138,6 +138,9 @@ class Settings(BaseSettings):
     POPPIES_POS_PRICING_BASE_URL: str = "http://host.docker.internal:6515/api/v1/pos/pricing"
     POPPIES_API_KEY: str = ""
     POPPIES_WEBHOOK_KEY: str = ""
+    UMP_USER_SYNC_API_KEY: str = ""
+    POPPIES_USER_SYNC_ENABLED: bool = True
+    POPPIES_USER_SYNC_INTERVAL_SECONDS: int = 900
     POPPIES_TIMEOUT_SECONDS: float = 120.0
     POPPIES_SYNC_ENABLED: bool = True
     POPPIES_SYNC_INTERVAL_SECONDS: int = 300

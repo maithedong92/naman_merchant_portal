@@ -39,13 +39,13 @@ _BEARER_PATTERN = re.compile(
     r"(?i)(authorization\s*[:=]\s*['\"]?(?:bearer|basic)\s+)(?!\[REDACTED\])([^\s'\",;}\]]+)"
 )
 _KV_EQUALS_QUOTED_PATTERN = re.compile(
-    r"(?i)\b(access_token|refresh_token|partner_key|password|sign|ai_pos_api_key|api_key|x-pos-api-key|x-api-key)\s*=\s*(['\"])([^'\"]+)\2"
+    r"(?i)\b(access_token|refresh_token|partner_key|password|password_hash|sign|ai_pos_api_key|api_key|x-pos-api-key|x-api-key|x-ump-user-sync-key)\s*=\s*(['\"])([^'\"]+)\2"
 )
 _KV_EQUALS_UNQUOTED_PATTERN = re.compile(
-    r"(?i)\b(access_token|refresh_token|partner_key|password|sign|ai_pos_api_key|api_key|x-pos-api-key|x-api-key)\s*=\s*([^\s&'\",;}\]]+)"
+    r"(?i)\b(access_token|refresh_token|partner_key|password|password_hash|sign|ai_pos_api_key|api_key|x-pos-api-key|x-api-key|x-ump-user-sync-key)\s*=\s*([^\s&'\",;}\]]+)"
 )
 _KV_COLON_PATTERN = re.compile(
-    r"(?i)(['\"]?(?:access_token|refresh_token|partner_key|password|sign|ai_pos_api_key|api_key|x-pos-api-key|x-api-key)['\"]?\s*:\s*['\"])([^'\"]+)(['\"])"
+    r"(?i)(['\"]?(?:access_token|refresh_token|partner_key|password|password_hash|sign|ai_pos_api_key|api_key|x-pos-api-key|x-api-key|x-ump-user-sync-key)['\"]?\s*:\s*['\"])([^'\"]+)(['\"])"
 )
 
 

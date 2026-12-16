@@ -44,6 +44,7 @@ class PoppiesSyncWorker:
         self.last_error: Optional[str] = None
         self.consecutive_failures: int = 0
         self._recovery_checked: bool = False
+        self._last_user_sync_mono: float = 0.0
 
     async def sync_once(self, force_full: bool = False) -> Dict[str, Any]:
         """Run one coordinated sync cycle under PostgreSQL advisory lock across Uvicorn workers."""
@@ -303,6 +304,36 @@ class PoppiesSyncWorker:
                 break
             except Exception as ex:
                 logger.error(f"Ngoại lệ trong Poppies Sync Worker: {ex}")
+
+            # Periodic one-way Poppies -> UMP user & password hash sync (15m default, isolated lock)
+            try:
+                import time as _time
+                from app.services.poppies_user_sync_service import poppies_user_sync_service
+
+                self.settings = get_settings()
+                user_sync_enabled = bool(getattr(self.settings, "POPPIES_USER_SYNC_ENABLED", True))
+                user_sync_interval = max(
+                    300,
+                    int(getattr(self.settings, "POPPIES_USER_SYNC_INTERVAL_SECONDS", 900) or 900),
+                )
+                now_mono = _time.monotonic()
+                if (
+                    user_sync_enabled
+                    and poppies_user_sync_service.client.is_user_sync_configured
+                    and (self._last_user_sync_mono == 0.0 or (now_mono - self._last_user_sync_mono) >= user_sync_interval)
+                ):
+                    self._last_user_sync_mono = now_mono
+                    async with AsyncSessionLocal() as user_db:
+                        await poppies_user_sync_service.sync_users(
+                            user_db,
+                            full_sync=False,
+                            dry_run=False,
+                            triggered_by="POPPIES_WORKER",
+                        )
+            except asyncio.CancelledError:
+                break
+            except Exception as u_ex:
+                logger.warning(f"Chu kỳ đồng bộ User từ Poppies gặp lỗi: {u_ex}")
 
             try:
                 await asyncio.sleep(interval)

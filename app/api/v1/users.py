@@ -1,6 +1,7 @@
 import logging
-from typing import List, Optional
+from typing import Any, Dict, List, Optional
 from fastapi import APIRouter, Depends, Query
+from pydantic import BaseModel
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import require_super_admin
@@ -17,10 +18,18 @@ from app.schemas.user import (
     UserUpdate,
 )
 from app.services.auth_service import auth_service
+from app.services.poppies_user_sync_service import poppies_user_sync_service
 
 router = APIRouter(prefix="/users", tags=["Core - User Management & RBAC"])
 logger = logging.getLogger("naman_portal.users")
 settings = get_settings()
+
+
+class PoppiesUserSyncRequest(BaseModel):
+    full_sync: bool = False
+    dry_run: bool = False
+    username: Optional[str] = None
+    include_inactive_new: bool = False
 
 
 @router.get(
@@ -122,6 +131,62 @@ async def list_security_logs(
     return APIResponse.ok(
         data=log_responses,
         message="Lấy nhật ký kiểm toán bảo mật thành công."
+    )
+
+
+@router.get(
+    "/sync-poppies/status",
+    response_model=APIResponse[Dict[str, Any]],
+    summary="Trạng thái đồng bộ người dùng từ Poppies ERP",
+    description="Kiểm tra trạng thái cấu hình UMP_USER_SYNC_API_KEY, watermark và lần đồng bộ gần nhất từ Poppies.",
+)
+async def get_poppies_user_sync_status(
+    current_admin: User = Depends(require_super_admin),
+    db: AsyncSession = Depends(get_db),
+):
+    status_data = await poppies_user_sync_service.get_status(db)
+    return APIResponse.ok(
+        data=status_data,
+        message="Lấy trạng thái đồng bộ người dùng từ Poppies thành công.",
+    )
+
+
+@router.post(
+    "/sync-poppies",
+    response_model=APIResponse[Dict[str, Any]],
+    summary="Đồng bộ người dùng & mật khẩu (bcrypt) 1 chiều từ Poppies sang UMP",
+    description=(
+        "Kéo danh sách tài khoản từ Poppies (`GET /api/v1/ump/users`) theo `LOWER(username)`, "
+        "cập nhật mật khẩu bcrypt & trạng thái hoạt động, đồng thời giữ nguyên role và chi nhánh đã phân quyền trên UMP."
+    ),
+)
+async def trigger_poppies_user_sync(
+    payload: PoppiesUserSyncRequest = PoppiesUserSyncRequest(),
+    current_admin: User = Depends(require_super_admin),
+    db: AsyncSession = Depends(get_db),
+):
+    result = await poppies_user_sync_service.sync_users(
+        db,
+        full_sync=payload.full_sync,
+        dry_run=payload.dry_run,
+        username=payload.username,
+        include_inactive_new=payload.include_inactive_new,
+        triggered_by=f"ADMIN:{current_admin.username}",
+    )
+    if not result.get("success", True):
+        return APIResponse.fail(
+            message=str(result.get("reason") or "Chưa thể đồng bộ user từ Poppies."),
+            error_code="POPPIES_USER_SYNC_NOT_CONFIGURED",
+            data=result,
+        )
+    mode_tag = "Dry-Run" if result.get("dry_run") else "Live"
+    return APIResponse.ok(
+        data=result,
+        message=(
+            f"Đồng bộ User từ Poppies ({mode_tag}) hoàn tất: "
+            f"tạo mới {result.get('created', 0)}, cập nhật {result.get('updated', 0)}, "
+            f"đồng bộ mật khẩu {result.get('password_synced', 0)}, khóa {result.get('deactivated', 0)}."
+        ),
     )
 
 

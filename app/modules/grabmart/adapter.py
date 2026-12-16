@@ -946,6 +946,17 @@ class GrabMartChannelAdapter(BaseChannelAdapter):
                     log_fn=error_service.log_error,
                 )
 
+            if db is not None:
+                try:
+                    await error_service.auto_resolve_by_code(
+                        db=db,
+                        module="GRABMART",
+                        error_code="GRABMART_SYNC_STOCK_ERROR",
+                        resolution_notes=f"Đồng bộ tồn kho GrabMart ({grab_merchant_id}) đã hoạt động bình thường trở lại.",
+                    )
+                except Exception as rec_ex:
+                    logger.debug(f"Auto-resolve skipped for GRABMART_SYNC_STOCK_ERROR: {rec_ex}")
+
             return SyncResult(
                 channel_code=self.channel_code,
                 store_id=store_id,

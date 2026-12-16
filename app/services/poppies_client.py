@@ -1005,5 +1005,130 @@ class PoppiesClient:
         )
         return {"success": False, "error": str(last_err or "Callback failed")}
 
+    # ------------------------------------------------------------------
+    # Poppies -> NAM_UMP Scoped User & Password Hash Sync API (INQ-20261216-0042)
+    # ------------------------------------------------------------------
+    def _get_user_sync_api_key(self) -> str:
+        cfg = get_settings()
+        return str(getattr(cfg, "UMP_USER_SYNC_API_KEY", "") or "").strip()
+
+    @property
+    def is_user_sync_configured(self) -> bool:
+        key = self._get_user_sync_api_key()
+        return bool(key and len(key) >= 16 and not key.startswith("your_"))
+
+    def _get_user_sync_headers(self) -> Dict[str, str]:
+        key = self._get_user_sync_api_key()
+        if not key:
+            raise PoppiesUpstreamError(
+                "Thiếu cấu hình UMP_USER_SYNC_API_KEY (X-UMP-User-Sync-Key) để đồng bộ tài khoản từ Poppies.",
+                status_code=503,
+            )
+        return {
+            "X-UMP-User-Sync-Key": key,
+            "Accept": "application/json",
+            "User-Agent": "NAM-UMP/PoppiesUserSyncClient",
+        }
+
+    async def get_ump_users(
+        self,
+        *,
+        status: str = "all",
+        updated_since: Optional[str] = None,
+        search: Optional[str] = None,
+        include_unusable_passwords: bool = True,
+        limit: int = 200,
+        offset: int = 0,
+    ) -> Dict[str, Any]:
+        """Fetch paginated users + bcrypt hashes from Poppies `GET /api/v1/ump/users`."""
+        headers = self._get_user_sync_headers()
+        params: Dict[str, Any] = {
+            "status": str(status or "all").strip().lower(),
+            "include_unusable_passwords": "true" if include_unusable_passwords else "false",
+            "limit": max(1, min(500, int(limit))),
+            "offset": max(0, int(offset)),
+        }
+        if updated_since:
+            params["updated_since"] = str(updated_since).strip()
+        if search and search.strip():
+            params["search"] = search.strip()
+
+        client = self._get_client()
+        last_err: Optional[Exception] = None
+        last_status: int = 503
+        for url in self._get_ump_urls("users"):
+            try:
+                resp = await client.get(url, params=params, headers=headers)
+                if resp.status_code == 200:
+                    data = resp.json()
+                    if isinstance(data, dict):
+                        return data
+                    return {"items": data if isinstance(data, list) else []}
+                if resp.status_code == 404:
+                    continue
+                last_status = resp.status_code
+                if resp.status_code in (401, 403):
+                    raise PoppiesUpstreamError(
+                        f"Poppies từ chối X-UMP-User-Sync-Key (HTTP {resp.status_code}). Kiểm tra UMP_USER_SYNC_API_KEY.",
+                        status_code=resp.status_code,
+                    )
+                resp.raise_for_status()
+            except PoppiesUpstreamError:
+                raise
+            except httpx.TimeoutException as tex:
+                last_status = 504
+                last_err = tex
+            except Exception as ex:
+                last_err = ex
+
+        raise PoppiesUpstreamError(
+            f"Không thể kéo danh sách user từ Poppies /api/v1/ump/users ({last_err or 'HTTP error'}).",
+            status_code=last_status if last_status >= 500 else 503,
+        )
+
+    async def get_ump_user_by_identifier(self, identifier: str) -> Optional[Dict[str, Any]]:
+        """Fetch a single user from Poppies `GET /api/v1/ump/users/{identifier}`."""
+        clean_id = str(identifier or "").strip()
+        if not clean_id:
+            return None
+        headers = self._get_user_sync_headers()
+        encoded = quote(clean_id, safe="")
+        client = self._get_client()
+        last_err: Optional[Exception] = None
+        last_status: int = 503
+        saw_404 = False
+        for url in self._get_ump_urls(f"users/{encoded}"):
+            try:
+                resp = await client.get(url, headers=headers)
+                if resp.status_code == 200:
+                    data = resp.json()
+                    if isinstance(data, dict):
+                        return data.get("user") if isinstance(data.get("user"), dict) else data
+                    return None
+                if resp.status_code == 404:
+                    saw_404 = True
+                    continue
+                last_status = resp.status_code
+                if resp.status_code in (401, 403):
+                    raise PoppiesUpstreamError(
+                        f"Poppies từ chối X-UMP-User-Sync-Key (HTTP {resp.status_code}).",
+                        status_code=resp.status_code,
+                    )
+                resp.raise_for_status()
+            except PoppiesUpstreamError:
+                raise
+            except httpx.TimeoutException as tex:
+                last_status = 504
+                last_err = tex
+            except Exception as ex:
+                last_err = ex
+
+        if saw_404 and last_err is None:
+            return None
+        raise PoppiesUpstreamError(
+            f"Không thể kéo thông tin user '{clean_id}' từ Poppies ({last_err or 'HTTP error'}).",
+            status_code=last_status if last_status >= 500 else 503,
+        )
+
 
 poppies_client = PoppiesClient()

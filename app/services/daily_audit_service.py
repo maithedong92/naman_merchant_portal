@@ -10,6 +10,7 @@ import asyncio
 from collections import defaultdict
 import csv
 from datetime import datetime, timedelta, timezone
+import gc
 import io
 import logging
 import re
@@ -347,39 +348,69 @@ class DailyAnomalyAuditService:
                 except Exception as hyd_ex:
                     logger.debug(f"DailyAudit hydrate_from_db skipped: {hyd_ex}")
 
-            cat_rows = (await db.execute(select(Category))).scalars().all()
+            cat_rows = (
+                await db.execute(select(Category.id, Category.code, Category.name))
+            ).all()
             cat_by_id = {
-                str(c.id): {"id": str(c.id), "code": str(c.code or ""), "name": str(c.name or "")}
-                for c in cat_rows
+                str(cid): {"id": str(cid), "code": str(ccode or ""), "name": str(cname or "")}
+                for cid, ccode, cname in cat_rows
             }
 
-            prod_rows = (await db.execute(select(Product))).scalars().all()
+            prod_rows = (
+                await db.execute(
+                    select(
+                        Product.id,
+                        Product.sku,
+                        Product.name,
+                        Product.description,
+                        Product.unit,
+                        Product.base_price,
+                        Product.conversion_rate,
+                        Product.image_url,
+                        Product.category_id,
+                        Product.is_active,
+                        Product.metadata_json,
+                    )
+                )
+            ).all()
             products: List[Dict[str, Any]] = []
             prod_by_id: Dict[str, Dict[str, Any]] = {}
             prod_by_sku: Dict[str, Dict[str, Any]] = {}
-            for p in prod_rows:
-                meta = p.metadata_json if isinstance(p.metadata_json, dict) else {}
+            for (
+                p_id,
+                p_sku,
+                p_name,
+                p_desc,
+                p_unit,
+                p_base_price,
+                p_conv_rate,
+                p_img_url,
+                p_cat_id,
+                p_is_active,
+                p_meta,
+            ) in prod_rows:
+                meta = p_meta if isinstance(p_meta, dict) else {}
                 raw_by_shop = meta.get("shopee_items_by_shop")
                 by_shop = (
                     {str(k): v for k, v in raw_by_shop.items()}
                     if isinstance(raw_by_shop, dict)
                     else {}
                 )
-                cat_info = cat_by_id.get(str(p.category_id)) if p.category_id else None
+                cat_info = cat_by_id.get(str(p_cat_id)) if p_cat_id else None
                 item = {
-                    "id": str(p.id),
-                    "sku": str(p.sku or "").strip(),
-                    "name": str(p.name or "").strip(),
-                    "description": str(p.description or ""),
-                    "unit": str(p.unit or ""),
-                    "base_price": float(p.base_price or 0.0),
+                    "id": str(p_id),
+                    "sku": str(p_sku or "").strip(),
+                    "name": str(p_name or "").strip(),
+                    "description": str(p_desc or ""),
+                    "unit": str(p_unit or ""),
+                    "base_price": float(p_base_price or 0.0),
                     "conversion_rate": float(
-                        p.conversion_rate if p.conversion_rate is not None else 1.0
+                        p_conv_rate if p_conv_rate is not None else 1.0
                     ),
-                    "image_url": str(p.image_url or "").strip(),
-                    "category_id": str(p.category_id) if p.category_id else None,
+                    "image_url": str(p_img_url or "").strip(),
+                    "category_id": str(p_cat_id) if p_cat_id else None,
                     "category_code": cat_info["code"] if cat_info else "DEFAULT",
-                    "is_active": bool(p.is_active),
+                    "is_active": bool(p_is_active),
                     "shopee_mart_item_id": meta.get("shopee_mart_item_id"),
                     "shopee_items_by_shop": by_shop,
                 }
@@ -387,6 +418,7 @@ class DailyAnomalyAuditService:
                 prod_by_id[item["id"]] = item
                 if item["sku"]:
                     prod_by_sku[item["sku"]] = item
+            del prod_rows
 
             ch_rows = (await db.execute(select(Channel))).scalars().all()
             ch_by_id: Dict[str, Dict[str, Any]] = {}
@@ -425,13 +457,28 @@ class DailyAnomalyAuditService:
                     "last_snapshot_at": last_snap,
                 }
 
+            audit_cpm_channel_ids = [
+                cid
+                for cid, info in ch_by_id.items()
+                if normalize_channel_code(info["code"]) in ("GRAB", "SHOPEEFOOD", "SHOPEEMART")
+            ]
             all_cpm = (
-                await db.execute(
-                    select(ChannelProductMapping).options(
-                        defer(ChannelProductMapping.channel_sync_payload)
+                (
+                    await db.execute(
+                        select(
+                            ChannelProductMapping.channel_id,
+                            ChannelProductMapping.product_id,
+                            ChannelProductMapping.channel_item_id,
+                            ChannelProductMapping.custom_price,
+                            ChannelProductMapping.custom_name_vi,
+                            ChannelProductMapping.custom_name_en,
+                            ChannelProductMapping.is_enabled,
+                        ).where(ChannelProductMapping.channel_id.in_(audit_cpm_channel_ids))
                     )
-                )
-            ).scalars().all()
+                ).all()
+                if audit_cpm_channel_ids
+                else []
+            )
 
             mappings_by_canon_pid: Dict[str, Dict[str, Dict[str, Any]]] = {
                 "GRAB": {},
@@ -439,30 +486,31 @@ class DailyAnomalyAuditService:
                 "SHOPEEMART": {},
             }
             sf_legacy_mappings: List[Dict[str, Any]] = []
-            for m in all_cpm:
-                ch_info = ch_by_id.get(str(m.channel_id))
+            for m_ch_id, m_pid, m_item_id, m_price, m_name_vi, m_name_en, m_enabled in all_cpm:
+                ch_info = ch_by_id.get(str(m_ch_id))
                 if not ch_info:
                     continue
                 canon = normalize_channel_code(ch_info["code"])
                 is_canonical_row = ch_info["code"] == canon
-                pid = str(m.product_id)
+                pid = str(m_pid)
                 entry = {
-                    "channel_item_id": str(m.channel_item_id).strip() if m.channel_item_id else None,
-                    "custom_price": float(m.custom_price) if m.custom_price is not None else None,
-                    "custom_name_vi": str(m.custom_name_vi).strip() if m.custom_name_vi else None,
-                    "custom_name_en": str(m.custom_name_en).strip() if m.custom_name_en else None,
-                    "is_enabled": bool(m.is_enabled),
+                    "channel_item_id": str(m_item_id).strip() if m_item_id else None,
+                    "custom_price": float(m_price) if m_price is not None else None,
+                    "custom_name_vi": str(m_name_vi).strip() if m_name_vi else None,
+                    "custom_name_en": str(m_name_en).strip() if m_name_en else None,
+                    "is_enabled": bool(m_enabled),
                 }
                 if canon in mappings_by_canon_pid:
                     if pid not in mappings_by_canon_pid[canon] or is_canonical_row:
                         mappings_by_canon_pid[canon][pid] = entry
-                if canon == "SHOPEEFOOD" and m.channel_item_id is not None and str(m.channel_item_id).strip():
+                if canon == "SHOPEEFOOD" and m_item_id is not None and str(m_item_id).strip():
                     p_info = prod_by_id.get(pid)
                     sf_legacy_mappings.append({
                         "sku": p_info["sku"] if p_info else pid,
                         "product_id": pid,
-                        "channel_item_id": str(m.channel_item_id).strip(),
+                        "channel_item_id": str(m_item_id).strip(),
                     })
+            del all_cpm
 
             store_rows = (await db.execute(select(Store).where(Store.is_active == True))).scalars().all()
             stores = {
@@ -492,23 +540,53 @@ class DailyAnomalyAuditService:
                         "store_name": st_info["name"],
                     }
 
-            inv_rows = (await db.execute(select(StoreInventory))).scalars().all()
+            delivery_store_ids = list(stores.keys())
+            inv_rows = (
+                (
+                    await db.execute(
+                        select(
+                            StoreInventory.store_id,
+                            StoreInventory.product_id,
+                            StoreInventory.sku,
+                            StoreInventory.total_stock,
+                            StoreInventory.reserved_stock,
+                            StoreInventory.available_stock,
+                            StoreInventory.is_out_of_stock,
+                            StoreInventory.last_synced_at,
+                        ).where(StoreInventory.store_id.in_(delivery_store_ids))
+                    )
+                ).all()
+                if delivery_store_ids
+                else []
+            )
             inventories: List[Dict[str, Any]] = []
-            for inv in inv_rows:
-                st_info = stores.get(str(inv.store_id))
+            for (
+                inv_store_id,
+                inv_prod_id,
+                inv_sku,
+                inv_total,
+                inv_reserved,
+                inv_avail,
+                inv_oos,
+                inv_synced,
+            ) in inv_rows:
+                st_info = stores.get(str(inv_store_id))
                 if not st_info:
                     continue
                 inventories.append({
-                    "store_id": str(inv.store_id),
+                    "store_id": str(inv_store_id),
                     "store_code": st_info["code"],
-                    "product_id": str(inv.product_id),
-                    "sku": str(inv.sku or "").strip(),
-                    "total_stock": float(inv.total_stock or 0.0),
-                    "reserved_stock": float(inv.reserved_stock or 0.0),
-                    "available_stock": float(inv.available_stock or 0.0),
-                    "is_out_of_stock": bool(inv.is_out_of_stock),
-                    "last_synced_at": _as_utc(inv.last_synced_at),
+                    "product_id": str(inv_prod_id),
+                    "sku": str(inv_sku or "").strip(),
+                    "total_stock": float(inv_total or 0.0),
+                    "reserved_stock": float(inv_reserved or 0.0),
+                    "available_stock": float(inv_avail or 0.0),
+                    "is_out_of_stock": bool(inv_oos),
+                    "last_synced_at": _as_utc(inv_synced),
                 })
+            del inv_rows
+            db.expunge_all()
+            gc.collect()
 
             open_orders = (
                 await db.execute(

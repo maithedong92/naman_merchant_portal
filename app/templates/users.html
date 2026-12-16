@@ -21,6 +21,12 @@
 
         <!-- Action Buttons -->
         <div class="flex flex-wrap items-center gap-2 text-[12px]">
+            <button id="btn-sync-poppies-users" onclick="openPoppiesUserSyncModal()" class="px-2.5 py-1.5 rounded-md bg-[#EBF7F4] border border-[#0F7B6C]/30 text-[#0F7B6C] hover:bg-[#D9F0EA] transition-colors flex items-center space-x-1 font-medium" title="Đồng bộ 1 chiều tài khoản & mật khẩu từ Poppies ERP (giữ nguyên phân quyền UMP)">
+                <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15"/>
+                </svg>
+                <span>Đồng Bộ Poppies</span>
+            </button>
             <button onclick="openSecurityLogsModal()" class="px-2.5 py-1.5 rounded-md bg-white border border-[rgba(55,53,47,0.12)] text-[#37352F] hover:bg-[rgba(55,53,47,0.06)] transition-colors flex items-center space-x-1 font-medium">
                 <svg class="w-3.5 h-3.5 text-[#787774]" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                     <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z"/>
@@ -889,6 +895,109 @@
 
     function closeSecurityLogsModal() {
         document.getElementById('security-logs-modal').classList.add('hidden');
+    }
+
+    // Poppies -> UMP One-Way User & Password Hash Sync
+    async function openPoppiesUserSyncModal() {
+        let modal = document.getElementById('poppies-user-sync-modal');
+        if (!modal) {
+            const wrapper = document.createElement('div');
+            wrapper.innerHTML = `
+                <div id="poppies-user-sync-modal" class="hidden fixed inset-0 z-50 bg-black/40 flex items-center justify-center p-4" onclick="closePoppiesUserSyncModal()">
+                    <div class="bg-white rounded-xl border border-[#E9E9E7] max-w-lg w-full p-5 space-y-4 shadow-xl" onclick="event.stopPropagation()">
+                        <div class="flex items-center justify-between pb-2.5 border-b border-[#E9E9E7]">
+                            <div>
+                                <h3 class="text-sm font-bold text-[#37352F]">Đồng Bộ Tài Khoản Từ Poppies ERP</h3>
+                                <p class="text-[11px] text-[#787774] mt-0.5">Đồng bộ 1 chiều user &amp; mật khẩu (bcrypt). Giữ nguyên Role &amp; Chi nhánh đã gán trên UMP.</p>
+                            </div>
+                            <button type="button" onclick="closePoppiesUserSyncModal()" class="text-[#787774] hover:text-[#37352F] px-2 py-1 text-sm">✕</button>
+                        </div>
+                        <div id="poppies-user-sync-status-box" class="bg-[#F7F6F3] rounded-md p-3 text-xs text-[#37352F] space-y-1 border border-[#E9E9E7]">
+                            Đang kiểm tra trạng thái...
+                        </div>
+                        <div class="space-y-2">
+                            <label class="block text-[11px] font-medium text-[#787774]">Đồng bộ nhanh 1 username cụ thể (để trống để đồng bộ tất cả)</label>
+                            <input id="poppies-sync-single-username" type="text" placeholder="Ví dụ: maithedong hoặc buithithuytrang01866" class="w-full px-3 py-1.5 text-xs border border-[#E9E9E7] rounded bg-white">
+                        </div>
+                        <div id="poppies-user-sync-result-box" class="hidden bg-white rounded-md p-3 text-[11px] font-mono text-[#37352F] border border-[#E9E9E7] max-h-48 overflow-y-auto whitespace-pre-wrap"></div>
+                        <div class="flex flex-wrap items-center justify-end gap-2 pt-2 border-t border-[#E9E9E7]">
+                            <button type="button" onclick="closePoppiesUserSyncModal()" class="px-3 py-1.5 rounded text-xs font-medium bg-white border border-[#E9E9E7] text-[#37352F]">Đóng</button>
+                            <button type="button" onclick="runPoppiesUserSync(true, true)" class="px-3 py-1.5 rounded text-xs font-medium bg-[#F7F6F3] border border-[#E9E9E7] text-[#37352F] hover:bg-[#E9E9E7]">🧪 Chạy Thử (Dry-Run)</button>
+                            <button type="button" onclick="runPoppiesUserSync(false, false)" class="px-3 py-1.5 rounded text-xs font-medium bg-[#0F7B6C] hover:bg-[#0B6256] text-white">🔄 Đồng Bộ Delta</button>
+                            <button type="button" onclick="runPoppiesUserSync(true, false)" class="px-3 py-1.5 rounded text-xs font-medium bg-[#2F3437] hover:bg-[#191919] text-white">⚡ Full Sync</button>
+                        </div>
+                    </div>
+                </div>
+            `;
+            document.body.appendChild(wrapper.firstElementChild);
+            modal = document.getElementById('poppies-user-sync-modal');
+        }
+        modal.classList.remove('hidden');
+        const statusBox = document.getElementById('poppies-user-sync-status-box');
+        try {
+            const res = await authFetch('/api/v1/users/sync-poppies/status');
+            const json = await res.json();
+            const d = (json && json.data) || {};
+            statusBox.innerHTML = `
+                <div><strong>Trạng thái API Key:</strong> ${d.is_configured ? '<span class="text-[#0F7B6C] font-semibold">Đã cấu hình X-UMP-User-Sync-Key</span>' : '<span class="text-[#D44C47] font-semibold">Chưa cấu hình UMP_USER_SYNC_API_KEY</span>'}</div>
+                <div><strong>Chu kỳ tự động:</strong> Mỗi ${Math.round((d.interval_seconds || 900) / 60)} phút</div>
+                <div><strong>Lần đồng bộ gần nhất:</strong> ${escapeHtml(d.last_sync_at ? formatDateTime(d.last_sync_at) : 'Chưa chạy')}</div>
+                <div><strong>Watermark:</strong> <span class="font-mono text-[11px]">${escapeHtml(d.last_watermark || '--')}</span></div>
+            `;
+        } catch (e) {
+            statusBox.textContent = 'Không thể tải trạng thái đồng bộ Poppies.';
+        }
+    }
+
+    function closePoppiesUserSyncModal() {
+        const modal = document.getElementById('poppies-user-sync-modal');
+        if (modal) modal.classList.add('hidden');
+    }
+
+    async function runPoppiesUserSync(fullSync, dryRun) {
+        const username = (document.getElementById('poppies-sync-single-username')?.value || '').trim() || null;
+        const resultBox = document.getElementById('poppies-user-sync-result-box');
+        if (resultBox) {
+            resultBox.classList.remove('hidden');
+            resultBox.textContent = 'Đang kết nối Poppies ERP để đồng bộ tài khoản...';
+        }
+        try {
+            const res = await authFetch('/api/v1/users/sync-poppies', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ full_sync: fullSync, dry_run: dryRun, username })
+            });
+            const json = await res.json();
+            if (!res.ok || !json.success) {
+                const msg = (json && (json.message || json.detail)) || 'Đồng bộ thất bại.';
+                if (resultBox) resultBox.textContent = '❌ ' + msg;
+                if (typeof showToast === 'function') showToast(msg, 'error');
+                return;
+            }
+            const d = json.data || {};
+            if (typeof showToast === 'function') showToast(json.message || 'Đồng bộ thành công!', 'success');
+            if (resultBox) {
+                resultBox.textContent = JSON.stringify({
+                    mode: d.mode,
+                    dry_run: d.dry_run,
+                    fetched: d.fetched,
+                    created: d.created,
+                    updated: d.updated,
+                    password_synced: d.password_synced,
+                    deactivated: d.deactivated,
+                    reactivated: d.reactivated,
+                    skipped_inactive_new: d.skipped_inactive_new,
+                    skipped_portal_disabled: d.skipped_portal_disabled,
+                    next_updated_since: d.next_updated_since,
+                    preview: (d.preview || []).slice(0, 15)
+                }, null, 2);
+            }
+            if (!dryRun) {
+                await loadUsers();
+            }
+        } catch (e) {
+            if (resultBox) resultBox.textContent = '❌ Lỗi kết nối: ' + e.message;
+        }
     }
 
     function renderSecurityLogs(logs) {

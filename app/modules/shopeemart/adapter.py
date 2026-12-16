@@ -166,6 +166,19 @@ class ShopeeMartChannelAdapter(BaseChannelAdapter):
         )
 
     @staticmethod
+    def _is_platform_product_lock_error(err_msg: str) -> bool:
+        """True when Shopee temporarily locks an individual listing (anti-fraud / listing review lock)."""
+        low = str(err_msg or "").lower()
+        return (
+            "check_product_lock" in low
+            or "anti_fraud.rule_engine" in low
+            or "338300005" in low
+            or "product is locked" in low
+            or "item is locked" in low
+            or "product_under_review" in low
+        )
+
+    @staticmethod
     def _build_target_price_list(
         entry_models: List[Dict[str, Any]],
         target_price: float,
@@ -986,6 +999,12 @@ class ShopeeMartChannelAdapter(BaseChannelAdapter):
                             f"trên shop #{effective_shop_id} do item không còn tồn tại."
                         )
                         continue
+                    if self._is_platform_product_lock_error(err_str):
+                        logger.warning(
+                            f"Bỏ qua tạm thời SKU '{entry_sku}' (item_id={entry_item_id}) trên ShopeeMart "
+                            f"shop #{effective_shop_id} do sàn đang khóa chống gian lận/duyệt listing: {err_str}"
+                        )
+                        continue
                     if self._is_model_required_error(err_str) and entry_mids == [0]:
                         try:
                             fetched = await self._fetch_and_cache_shop_models(
@@ -1485,6 +1504,12 @@ class ShopeeMartChannelAdapter(BaseChannelAdapter):
                                     f"trên sàn (idempotent READY): {ship_ex}"
                                 )
                                 return True
+                            if live_status in ("UNPAID", "CANCELLED", "IN_CANCEL"):
+                                logger.warning(
+                                    f"Đơn ShopeeMart {channel_order_id} đang ở trạng thái '{live_status}' "
+                                    f"nên chưa thể gọi ship_order (không ghi lỗi nghiêm trọng): {ship_ex}"
+                                )
+                                return False
                         except Exception as det_ex:
                             logger.debug(
                                 f"ShopeeMart get_order_detail check failed for {channel_order_id}: {det_ex}"
