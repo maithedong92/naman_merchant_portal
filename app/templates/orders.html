@@ -2142,7 +2142,7 @@
     // Switch View Mode (Table vs Card)
     function switchViewMode(mode) {
         currentViewMode = mode;
-        localStorage.setItem('orders_view_mode', mode);
+        try { localStorage.setItem('orders_view_mode', mode); } catch (_) {}
         updateViewModeButtons();
         if (currentOrdersCache && currentOrdersCache.length > 0) {
             if (currentFilter.feed_mode === 'mixed') {

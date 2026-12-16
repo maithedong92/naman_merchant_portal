@@ -213,6 +213,20 @@
                 .replace(/'/g, '&#39;');
         };
 
+        // Safe Storage helpers (never throw SecurityError in strict-privacy / blocked-storage / WebView browsers)
+        function safeLocalRemove(key) {
+            try { window.localStorage.removeItem(key); } catch (_) {}
+        }
+        function safeSessionGet(key) {
+            try { return window.sessionStorage.getItem(key); } catch (_) { return null; }
+        }
+        function safeSessionSet(key, val) {
+            try { window.sessionStorage.setItem(key, val); } catch (_) {}
+        }
+        function safeSessionRemove(key) {
+            try { window.sessionStorage.removeItem(key); } catch (_) {}
+        }
+
         // API Base Session / Profile Manager (Auth relies on HttpOnly cookies)
         const TokenManager = {
             getToken() {
@@ -223,27 +237,27 @@
                 return "";
             },
             setTokens() {
-                localStorage.removeItem("naman_access_token");
-                localStorage.removeItem("naman_refresh_token");
+                safeLocalRemove("naman_access_token");
+                safeLocalRemove("naman_refresh_token");
             },
             clear() {
-                localStorage.removeItem("naman_access_token");
-                localStorage.removeItem("naman_refresh_token");
-                localStorage.removeItem("naman_user_profile");
-                sessionStorage.removeItem("naman_user_profile");
+                safeLocalRemove("naman_access_token");
+                safeLocalRemove("naman_refresh_token");
+                safeLocalRemove("naman_user_profile");
+                safeSessionRemove("naman_user_profile");
                 window.currentUser = {};
             },
             getUser() {
                 try {
-                    return JSON.parse(sessionStorage.getItem("naman_user_profile") || "{}");
-                } catch(e) {
-                    return {};
-                }
+                    const raw = safeSessionGet("naman_user_profile");
+                    if (raw) return JSON.parse(raw);
+                } catch(e) {}
+                return (window.currentUser && typeof window.currentUser === "object") ? window.currentUser : {};
             },
             setUser(user) {
                 window.currentUser = user || {};
-                localStorage.removeItem("naman_user_profile");
-                sessionStorage.setItem("naman_user_profile", JSON.stringify(user || {}));
+                safeLocalRemove("naman_user_profile");
+                safeSessionSet("naman_user_profile", JSON.stringify(user || {}));
             }
         };
         window.currentUser = TokenManager.getUser();
@@ -472,9 +486,9 @@
         // Auto load user profile & auth guard (verified via HttpOnly cookie session)
         document.addEventListener('DOMContentLoaded', async () => {
             setupMobileNavDrawer();
-            localStorage.removeItem("naman_access_token");
-            localStorage.removeItem("naman_refresh_token");
-            localStorage.removeItem("naman_user_profile");
+            safeLocalRemove("naman_access_token");
+            safeLocalRemove("naman_refresh_token");
+            safeLocalRemove("naman_user_profile");
 
             const path = window.location.pathname || '';
             const isLoginPage = path === '/login' || path.startsWith('/admin/login');
