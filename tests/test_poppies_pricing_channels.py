@@ -661,7 +661,7 @@ async def test_shopeefood_and_grabmart_adapters_honor_is_enabled_and_custom_pric
             stock_items=[{"sku": "SKU-OFF", "available_stock": 15.0, "is_out_of_stock": False}],
             db=mock_db_sync,
         )
-    assert mock_sf_upd.call_args.kwargs["dishes"] == [{"partner_dish_id": "SKU-OFF", "status": 2}]
+    assert mock_sf_upd.call_args.kwargs["dishes"] == [{"partner_dish_id": "SKU-OFF", "status": 3}]
 
     # Verify GrabMart build_catalog_menu also applies custom_price & is_enabled
     ch_gm = Channel(id="ch-gm", code="GRAB", name="GrabMart", is_active=True, config={"has_partner_pricing": True})

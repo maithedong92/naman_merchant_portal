@@ -148,7 +148,10 @@ class ShopeeFoodClient:
         dishes: List[Dict[str, Any]]
     ) -> Dict[str, Any]:
         """
-        Update availability status of dishes (AVAILABLE = 1, OUT_OF_STOCK = 2).
+        Update availability status of dishes (Foody External API v7.0.2 DishStatus):
+        - 1: AVAILABLE (active & sellable, also clears temporary out_of_service)
+        - 2: OUT_OF_STOCK (temporary OOS; requires from_time & to_time YYYY-MM-DD HH:MM:SS)
+        - 3: INACTIVE (disabled / is_active=False until explicitly re-enabled with status=1)
         Endpoint: POST /s2s/dish/set_statuses
         """
         return await self.call_api(
@@ -158,6 +161,24 @@ class ShopeeFoodClient:
                 "partner_restaurant_id": str(partner_restaurant_id),
                 "dishes": dishes
             }
+        )
+
+    async def get_out_of_service(
+        self,
+        partner_restaurant_id: str,
+        partner_dish_ids: List[str],
+    ) -> Dict[str, Any]:
+        """
+        Retrieve temporary out-of-service windows for dishes on ShopeeFood.
+        Endpoint: POST /s2s/dish/get_out_of_service
+        """
+        return await self.call_api(
+            method="POST",
+            endpoint="/s2s/dish/get_out_of_service",
+            body={
+                "partner_restaurant_id": str(partner_restaurant_id),
+                "partner_dish_ids": [str(pid) for pid in partner_dish_ids],
+            },
         )
 
     async def bulk_update_dishes(

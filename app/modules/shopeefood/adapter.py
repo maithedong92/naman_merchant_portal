@@ -57,6 +57,20 @@ _shopeefood_menu_cache_ts: Dict[str, float] = {}
 MENU_CACHE_TTL_SECONDS = 300.0
 MAX_MENU_CACHE_ENTRIES = 50
 
+# Short-lived cache of live ShopeeFood partner_dish_id sets per store (reduces error_dish_not_found retries)
+_shopeefood_live_pids_cache: Dict[str, Set[str]] = {}
+_shopeefood_live_pids_cache_ts: Dict[str, float] = {}
+LIVE_PIDS_CACHE_TTL_SECONDS = 300.0
+
+# Foody External API v7.0.2 DishStatus enum (Page 9 & Page 22):
+#   1 = AVAILABLE (active & sellable; also clears out_of_service)
+#   2 = OUT_OF_STOCK (temporary; requires from_time & to_time YYYY-MM-DD HH:MM:SS)
+#   3 = INACTIVE (disabled / is_active=False until explicitly re-enabled with status=1)
+SHOPEEFOOD_DISH_STATUS_AVAILABLE = 1
+SHOPEEFOOD_DISH_STATUS_OUT_OF_STOCK = 2
+SHOPEEFOOD_DISH_STATUS_INACTIVE = 3
+SHOPEEFOOD_SYNC_BATCH_SIZE = 50
+
 
 def _normalize_menu_cache_key(store_code: Any) -> str:
     return re.sub(r"[^A-Za-z0-9_-]", "", str(store_code or ""))
@@ -122,6 +136,159 @@ async def _retry_shopeefood_dishes_individually(
         except Exception:
             failed_ids.append(str(dish_entry.get("partner_dish_id") or ""))
     return succeeded > 0, succeeded, failed_ids
+
+
+def invalidate_shopeefood_live_pids_cache(*store_codes: str) -> None:
+    """Evict cached live partner_dish_id sets for given stores (or all stores when empty)."""
+    if not store_codes:
+        _shopeefood_live_pids_cache.clear()
+        _shopeefood_live_pids_cache_ts.clear()
+        return
+    for code in store_codes:
+        key = str(code or "").strip()
+        if key:
+            _shopeefood_live_pids_cache.pop(key, None)
+            _shopeefood_live_pids_cache_ts.pop(key, None)
+
+
+async def _get_cached_live_partner_dish_ids(partner_store_id: str) -> Optional[Set[str]]:
+    """Fetch & cache live ShopeeFood partner_dish_ids for a store (TTL 5m). Returns None on API failure."""
+    key = str(partner_store_id or "").strip()
+    if not key:
+        return None
+    cached_at = _shopeefood_live_pids_cache_ts.get(key)
+    if (
+        cached_at is not None
+        and key in _shopeefood_live_pids_cache
+        and (time.monotonic() - cached_at) <= LIVE_PIDS_CACHE_TTL_SECONDS
+    ):
+        return _shopeefood_live_pids_cache[key]
+    try:
+        resp = await shopeefood_client.get_dishes(partner_restaurant_id=key)
+        if not isinstance(resp, dict) or resp.get("result") != "success":
+            return None
+        live_dishes = (resp.get("reply") or {}).get("dishes") or []
+        pids = {
+            str(d.get("partner_dish_id") or "").strip()
+            for d in live_dishes
+            if isinstance(d, dict) and str(d.get("partner_dish_id") or "").strip()
+        }
+        _shopeefood_live_pids_cache[key] = pids
+        _shopeefood_live_pids_cache_ts[key] = time.monotonic()
+        return pids
+    except Exception as ex:
+        logger.warning(f"Không thể tải danh sách món live ShopeeFood ({key}): {ex}")
+        return None
+
+
+async def _push_shopeefood_chunk_with_split(
+    api_fn: Any,
+    partner_store_id: str,
+    chunk: List[Dict[str, Any]],
+) -> Tuple[int, List[str], Dict[str, Any]]:
+    """
+    Push a chunk of dishes to ShopeeFood S2S API; if the chunk fails with
+    `error_dish_not_found`, binary-split down to single items so one missing dish
+    never blocks valid dishes in the batch.
+    """
+    if not chunk:
+        return 0, [], {"result": "success", "reply": None}
+    resp = await api_fn(partner_restaurant_id=partner_store_id, dishes=chunk)
+    if isinstance(resp, dict) and resp.get("result") == "success":
+        return len(chunk), [], resp
+
+    if isinstance(resp, dict) and resp.get("result") == "error_dish_not_found":
+        if len(chunk) == 1:
+            return 0, [str(chunk[0].get("partner_dish_id") or "")], resp
+        if len(chunk) <= 8:
+            _, ok_cnt, failed = await _retry_shopeefood_dishes_individually(
+                api_fn, partner_store_id, chunk
+            )
+            return ok_cnt, failed, resp
+        mid = len(chunk) // 2
+        ok_l, fail_l, resp_l = await _push_shopeefood_chunk_with_split(
+            api_fn, partner_store_id, chunk[:mid]
+        )
+        ok_r, fail_r, resp_r = await _push_shopeefood_chunk_with_split(
+            api_fn, partner_store_id, chunk[mid:]
+        )
+        return ok_l + ok_r, fail_l + fail_r, (resp_r if ok_r > 0 else resp_l)
+
+    return 0, [str(d.get("partner_dish_id") or "") for d in chunk], resp
+
+
+async def _sync_shopeefood_dishes_batched(
+    api_fn: Any,
+    partner_store_id: str,
+    dishes: List[Dict[str, Any]],
+    *,
+    chunk_size: int = SHOPEEFOOD_SYNC_BATCH_SIZE,
+) -> Tuple[bool, int, List[str], Dict[str, Any], Optional[Dict[str, Any]], int]:
+    """
+    Push dish updates (status or price) cleanly to ShopeeFood:
+    - Small batches (<= 25): direct single call + per-dish retry on error_dish_not_found.
+    - Large batches (> 25): pre-filter against cached live partner_dish_ids (skipping non-SF SKUs),
+      then push in chunks of `chunk_size` with binary-split fallback.
+    Returns: (ok, succeeded_count, failed_ids, last_response, partial_summary, skipped_non_sf_count).
+    """
+    if not dishes:
+        return True, 0, [], {"result": "success", "reply": None}, None, 0
+
+    if len(dishes) <= 25:
+        resp = await api_fn(partner_restaurant_id=partner_store_id, dishes=dishes)
+        ok = isinstance(resp, dict) and resp.get("result") == "success"
+        if ok:
+            return True, len(dishes), [], resp, None, 0
+        if (
+            isinstance(resp, dict)
+            and resp.get("result") == "error_dish_not_found"
+            and len(dishes) > 1
+        ):
+            ok, ok_cnt, failed_ids = await _retry_shopeefood_dishes_individually(
+                api_fn, partner_store_id, dishes
+            )
+            return ok, ok_cnt, failed_ids, resp, {"succeeded": ok_cnt, "failed_ids": failed_ids}, 0
+        return False, 0, [str(d.get("partner_dish_id") or "") for d in dishes], resp, None, 0
+
+    # Large batch (> 25): pre-filter against live ShopeeFood partner_dish_ids to avoid wasted calls
+    skipped_non_sf = 0
+    filtered = dishes
+    live_pids = await _get_cached_live_partner_dish_ids(partner_store_id)
+    if live_pids is not None:
+        filtered = [
+            d for d in dishes
+            if str(d.get("partner_dish_id") or "").strip() in live_pids
+        ]
+        skipped_non_sf = len(dishes) - len(filtered)
+        if not filtered:
+            return (
+                True,
+                0,
+                [],
+                {"result": "success", "reply": None, "skipped_not_on_shopeefood": skipped_non_sf},
+                None,
+                skipped_non_sf,
+            )
+
+    safe_chunk = max(1, int(chunk_size or SHOPEEFOOD_SYNC_BATCH_SIZE))
+    total_ok = 0
+    all_failed: List[str] = []
+    last_resp: Dict[str, Any] = {"result": "success", "reply": None}
+    for idx in range(0, len(filtered), safe_chunk):
+        chunk = filtered[idx : idx + safe_chunk]
+        ok_c, fail_c, resp_c = await _push_shopeefood_chunk_with_split(
+            api_fn, partner_store_id, chunk
+        )
+        total_ok += ok_c
+        all_failed.extend(fail_c)
+        last_resp = resp_c
+
+    partial = (
+        {"succeeded": total_ok, "failed_ids": all_failed, "skipped_not_on_shopeefood": skipped_non_sf}
+        if (all_failed or skipped_non_sf)
+        else None
+    )
+    return total_ok > 0, total_ok, all_failed, last_resp, partial, skipped_non_sf
 
 
 class ShopeeFoodChannelAdapter(BaseChannelAdapter):
@@ -345,7 +512,38 @@ class ShopeeFoodChannelAdapter(BaseChannelAdapter):
                 for c in s.get("categories", [])
             )
 
-            # Notify ShopeeFood S2S API that new menu is ready
+            # By default, DO NOT invoke Foody /s2s/menu/sync because ShopeeFood's crawler URL
+            # may still point at legacy Haravan endpoints (which would wipe partner_dish_id back
+            # to 10-digit Haravan IDs). Reconcile live stock & prices in-place via S2S instead.
+            allow_crawler_notify = bool(
+                getattr(get_settings(), "SHOPEEFOOD_ALLOW_MENU_SYNC_FALLBACK", False)
+            )
+            if not allow_crawler_notify:
+                reconcile_res = await self.reconcile_store_live_stock_and_prices(
+                    store_id=store_id,
+                    partner_store_id=partner_store_id,
+                    db=db,
+                    sync_prices=True,
+                    dry_run=False,
+                )
+                return SyncResult(
+                    channel_code=self.channel_code,
+                    store_id=store_id,
+                    sync_type="MENU",
+                    success=reconcile_res.success,
+                    total_synced=reconcile_res.total_synced,
+                    message=(
+                        f"Đã làm mới cache thực đơn ({total_items} món) và đối soát trực tiếp S2S "
+                        f"tồn/giá ShopeeFood ({partner_store_id}): {reconcile_res.message}"
+                    ),
+                    details={
+                        "mode": "s2s_live_reconcile",
+                        "catalog_items_cached": total_items,
+                        "reconcile": reconcile_res.details,
+                    },
+                )
+
+            # Notify ShopeeFood S2S API that new menu is ready (only when crawler URL is verified)
             notify_resp = await shopeefood_client.notify_menu_sync(partner_restaurant_id=partner_store_id)
             if not isinstance(notify_resp, dict) or notify_resp.get("result") != "success":
                 err_msg = (
@@ -468,7 +666,13 @@ class ShopeeFoodChannelAdapter(BaseChannelAdapter):
                 is_out = item.get("is_out_of_stock", False)
                 dishes.append({
                     "partner_dish_id": partner_dish_id,
-                    "status": 2 if is_out else 1,  # 1: AVAILABLE, 2: OUT_OF_STOCK
+                    # Foody v7.0.2: status=1 (AVAILABLE), status=3 (INACTIVE / is_active=False).
+                    # Note: status=2 (OUT_OF_STOCK) requires from_time & to_time and auto-expires.
+                    "status": (
+                        SHOPEEFOOD_DISH_STATUS_INACTIVE
+                        if is_out
+                        else SHOPEEFOOD_DISH_STATUS_AVAILABLE
+                    ),
                 })
                 raw_p = item.get("price")
                 if has_price_updates and raw_p is not None and float(raw_p) > 0:
@@ -496,57 +700,41 @@ class ShopeeFoodChannelAdapter(BaseChannelAdapter):
                     log_fn=error_service.log_error,
                 )
 
-            response = await shopeefood_client.update_dish_status(
-                partner_restaurant_id=partner_store_id,
-                dishes=dishes,
+            (
+                status_ok,
+                status_synced_cnt,
+                _status_failed_ids,
+                response,
+                partial_status_sync,
+                _status_skipped_non_sf,
+            ) = await _sync_shopeefood_dishes_batched(
+                shopeefood_client.update_dish_status,
+                partner_store_id,
+                dishes,
             )
-            status_ok = isinstance(response, dict) and response.get("result") == "success"
-            partial_status_sync: Optional[Dict[str, Any]] = None
-            if (
-                not status_ok
-                and isinstance(response, dict)
-                and response.get("result") == "error_dish_not_found"
-                and 1 < len(dishes) <= 25
-            ):
-                status_ok, status_ok_cnt, status_failed_ids = await _retry_shopeefood_dishes_individually(
-                    shopeefood_client.update_dish_status,
-                    partner_store_id,
-                    dishes,
-                )
-                partial_status_sync = {
-                    "succeeded": status_ok_cnt,
-                    "failed_ids": status_failed_ids,
-                }
 
             price_resp: Optional[Dict[str, Any]] = None
             menu_notify_resp: Optional[Dict[str, Any]] = None
             menu_sync_fallback_skipped: Optional[str] = None
             price_ok = False
+            price_synced_cnt = 0
             menu_ok = False
             partial_price_sync: Optional[Dict[str, Any]] = None
             if has_price_updates:
                 self.invalidate_cached_menu(partner_store_id)
                 if price_dishes:
-                    price_resp = await shopeefood_client.bulk_update_dishes(
-                        partner_restaurant_id=partner_store_id,
-                        dishes=price_dishes,
+                    (
+                        price_ok,
+                        price_synced_cnt,
+                        _price_failed_ids,
+                        price_resp,
+                        partial_price_sync,
+                        _price_skipped_non_sf,
+                    ) = await _sync_shopeefood_dishes_batched(
+                        shopeefood_client.bulk_update_dishes,
+                        partner_store_id,
+                        price_dishes,
                     )
-                    price_ok = isinstance(price_resp, dict) and price_resp.get("result") == "success"
-                    if (
-                        not price_ok
-                        and isinstance(price_resp, dict)
-                        and price_resp.get("result") == "error_dish_not_found"
-                        and 1 < len(price_dishes) <= 25
-                    ):
-                        price_ok, price_ok_cnt, price_failed_ids = await _retry_shopeefood_dishes_individually(
-                            shopeefood_client.bulk_update_dishes,
-                            partner_store_id,
-                            price_dishes,
-                        )
-                        partial_price_sync = {
-                            "succeeded": price_ok_cnt,
-                            "failed_ids": price_failed_ids,
-                        }
                     if not price_ok:
                         allow_fallback = bool(
                             getattr(get_settings(), "SHOPEEFOOD_ALLOW_MENU_SYNC_FALLBACK", False)
@@ -611,8 +799,12 @@ class ShopeeFoodChannelAdapter(BaseChannelAdapter):
                 store_id=store_id,
                 sync_type="STOCK",
                 success=True,
-                total_synced=len(price_dishes) if has_price_updates and not status_ok else len(dishes),
-                message=f"Đã cập nhật trạng thái tồn {len(dishes)} món trên ShopeeFood ({partner_store_id})",
+                total_synced=(
+                    price_synced_cnt
+                    if (has_price_updates and not status_ok)
+                    else status_synced_cnt
+                ),
+                message=f"Đã cập nhật trạng thái tồn {status_synced_cnt} món trên ShopeeFood ({partner_store_id})",
                 details=details,
             )
         except Exception as ex:
@@ -641,6 +833,299 @@ class ShopeeFoodChannelAdapter(BaseChannelAdapter):
                 sync_type="STOCK",
                 success=False,
                 message=f"Lỗi cập nhật tồn kho ShopeeFood: {str(ex)}",
+            )
+
+    async def reconcile_store_live_stock_and_prices(
+        self,
+        store_id: str,
+        partner_store_id: str,
+        db: AsyncSession,
+        *,
+        sync_prices: bool = True,
+        dry_run: bool = False,
+        chunk_size: int = SHOPEEFOOD_SYNC_BATCH_SIZE,
+    ) -> SyncResult:
+        """
+        Safely reconcile live ShopeeFood dishes whose `partner_dish_id` is a Poppies SKU
+        against UMP Arito StoreInventory + Poppies effective prices via direct S2S
+        `/s2s/dish/set_statuses` (status=1 AVAILABLE / status=3 INACTIVE) and
+        `/s2s/dish/bulk_update` (price). Never triggers `/s2s/menu/sync`.
+        """
+        enabled = await channel_service.is_feature_enabled(self.channel_code, "stock_sync_enabled", db)
+        if not enabled:
+            return SyncResult(
+                channel_code=self.channel_code,
+                store_id=store_id,
+                sync_type="STOCK",
+                success=False,
+                message="Tính năng 'Đồng bộ tồn kho' cho ShopeeFood hiện đang TẮT trong cài đặt quản trị.",
+            )
+
+        try:
+            # Resolve real DB store_id when store_code is passed
+            resolved_store_id = store_id
+            store_res = await db.execute(
+                select(Store.id, Store.code).where(
+                    (Store.id == store_id) | (Store.code == partner_store_id)
+                )
+            )
+            store_row = store_res.first()
+            if store_row:
+                resolved_store_id = str(store_row[0])
+
+            dishes_resp = await shopeefood_client.get_dishes(partner_restaurant_id=partner_store_id)
+            if not isinstance(dishes_resp, dict) or dishes_resp.get("result") != "success":
+                return SyncResult(
+                    channel_code=self.channel_code,
+                    store_id=resolved_store_id,
+                    sync_type="STOCK",
+                    success=False,
+                    total_synced=0,
+                    message=f"Không thể tải danh sách món live ShopeeFood ({partner_store_id}): {dishes_resp}",
+                    details={"api_response": dishes_resp},
+                )
+
+            live_dishes = (dishes_resp.get("reply") or {}).get("dishes") or []
+            live_pids: Set[str] = {
+                str(d.get("partner_dish_id") or "").strip()
+                for d in live_dishes
+                if isinstance(d, dict) and str(d.get("partner_dish_id") or "").strip()
+            }
+            _shopeefood_live_pids_cache[str(partner_store_id).strip()] = set(live_pids)
+            _shopeefood_live_pids_cache_ts[str(partner_store_id).strip()] = time.monotonic()
+
+            if not live_pids:
+                return SyncResult(
+                    channel_code=self.channel_code,
+                    store_id=resolved_store_id,
+                    sync_type="STOCK",
+                    success=True,
+                    total_synced=0,
+                    message=f"ShopeeFood ({partner_store_id}) chưa có món live nào để đối soát.",
+                    details={"total_live_dishes": 0},
+                )
+
+            # Load ONLY Products matching live partner_dish_ids (low RAM footprint)
+            prod_rows = (
+                await db.execute(
+                    select(
+                        Product.id,
+                        Product.sku,
+                        Product.base_price,
+                        Product.conversion_rate,
+                        Product.is_active,
+                    ).where(Product.sku.in_(list(live_pids)))
+                )
+            ).all()
+            prod_by_sku: Dict[str, Dict[str, Any]] = {
+                str(r[1]).strip(): {
+                    "id": str(r[0]),
+                    "sku": str(r[1]).strip(),
+                    "base_price": float(r[2] or 0.0),
+                    "conversion_rate": float(r[3] or 1.0),
+                    "is_active": bool(r[4]),
+                }
+                for r in prod_rows
+                if r[1]
+            }
+            matched_pids = [p["id"] for p in prod_by_sku.values()]
+
+            inv_by_pid: Dict[str, Tuple[float, bool]] = {}
+            if matched_pids:
+                inv_rows = (
+                    await db.execute(
+                        select(
+                            StoreInventory.product_id,
+                            StoreInventory.available_stock,
+                            StoreInventory.is_out_of_stock,
+                        ).where(
+                            StoreInventory.store_id == resolved_store_id,
+                            StoreInventory.product_id.in_(matched_pids),
+                        )
+                    )
+                ).all()
+                inv_by_pid = {
+                    str(r[0]): (float(r[1] or 0.0), bool(r[2]))
+                    for r in inv_rows
+                }
+
+            ch_res = await db.execute(
+                select(Channel).where(Channel.code.in_(get_channel_family_codes("SHOPEEFOOD")))
+            )
+            sf_ch = await resolve_channel_from_db_result(ch_res, "SHOPEEFOOD")
+            has_partner_pricing = bool(
+                (sf_ch.config or {}).get("has_partner_pricing", False)
+                if sf_ch is not None
+                else False
+            )
+            cpm_by_pid: Dict[str, Tuple[Optional[float], bool]] = {}
+            if sf_ch is not None and matched_pids:
+                cpm_rows = (
+                    await db.execute(
+                        select(
+                            ChannelProductMapping.product_id,
+                            ChannelProductMapping.custom_price,
+                            ChannelProductMapping.is_enabled,
+                        ).where(
+                            ChannelProductMapping.channel_id == sf_ch.id,
+                            ChannelProductMapping.product_id.in_(matched_pids),
+                        )
+                    )
+                ).all()
+                cpm_by_pid = {
+                    str(r[0]): (
+                        float(r[1]) if r[1] is not None else None,
+                        bool(r[2]),
+                    )
+                    for r in cpm_rows
+                }
+
+            # Release read transaction before outbound HTTP calls
+            if hasattr(db, "rollback"):
+                try:
+                    await db.rollback()
+                except Exception:
+                    pass
+
+            status_updates: List[Dict[str, Any]] = []
+            price_updates: List[Dict[str, Any]] = []
+            turned_off_cnt = 0
+            turned_on_cnt = 0
+            unmatched_active_cnt = 0
+            live_sku_dishes = 0
+            seen_skus: Set[str] = set()
+
+            for dish in live_dishes:
+                if not isinstance(dish, dict):
+                    continue
+                pid = str(dish.get("partner_dish_id") or "").strip()
+                live_active = bool(dish.get("is_active"))
+                prod = prod_by_sku.get(pid)
+                if not prod:
+                    if live_active:
+                        unmatched_active_cnt += 1
+                    continue
+                if pid in seen_skus:
+                    continue
+                seen_skus.add(pid)
+                live_sku_dishes += 1
+
+                avail_raw, inv_oos = inv_by_pid.get(prod["id"], (0.0, True))
+                sellable = compute_channel_sellable_stock(avail_raw, prod["conversion_rate"])
+                custom_price, cpm_enabled = cpm_by_pid.get(prod["id"], (None, True))
+
+                raw_erp_price = (
+                    custom_price
+                    if (has_partner_pricing and custom_price is not None)
+                    else prod["base_price"]
+                )
+                eff_price = compute_channel_sale_price(raw_erp_price, prod["conversion_rate"])
+                anomalous, anomaly_reason = is_anomalous_channel_price(
+                    eff_price, raw_erp_price, prod["conversion_rate"]
+                )
+
+                should_be_active = (
+                    prod["is_active"]
+                    and cpm_enabled
+                    and (not inv_oos)
+                    and sellable > 0
+                    and not (anomalous and anomaly_reason == "below_min_channel_price")
+                )
+
+                if should_be_active != live_active:
+                    if should_be_active:
+                        turned_on_cnt += 1
+                    else:
+                        turned_off_cnt += 1
+                    status_updates.append({
+                        "partner_dish_id": pid,
+                        "status": (
+                            SHOPEEFOOD_DISH_STATUS_AVAILABLE
+                            if should_be_active
+                            else SHOPEEFOOD_DISH_STATUS_INACTIVE
+                        ),
+                    })
+
+                if sync_prices and (not anomalous) and eff_price >= float(MIN_SAFE_CHANNEL_PRICE_VND):
+                    rounded_target = int(round(eff_price))
+                    live_price = int(round(float(dish.get("price") or 0)))
+                    if rounded_target != live_price:
+                        price_updates.append({
+                            "partner_dish_id": pid,
+                            "price": rounded_target,
+                        })
+
+            status_ok_cnt = 0
+            status_failed: List[str] = []
+            price_ok_cnt = 0
+            price_failed: List[str] = []
+            safe_chunk = max(1, int(chunk_size or SHOPEEFOOD_SYNC_BATCH_SIZE))
+
+            if not dry_run:
+                for idx in range(0, len(status_updates), safe_chunk):
+                    chunk = status_updates[idx : idx + safe_chunk]
+                    ok_c, fail_c, _ = await _push_shopeefood_chunk_with_split(
+                        shopeefood_client.update_dish_status, partner_store_id, chunk
+                    )
+                    status_ok_cnt += ok_c
+                    status_failed.extend(fail_c)
+
+                for idx in range(0, len(price_updates), safe_chunk):
+                    chunk = price_updates[idx : idx + safe_chunk]
+                    ok_c, fail_c, _ = await _push_shopeefood_chunk_with_split(
+                        shopeefood_client.bulk_update_dishes, partner_store_id, chunk
+                    )
+                    price_ok_cnt += ok_c
+                    price_failed.extend(fail_c)
+
+                self.invalidate_cached_menu(partner_store_id)
+            else:
+                status_ok_cnt = len(status_updates)
+                price_ok_cnt = len(price_updates)
+
+            overall_ok = (len(status_failed) == 0 and len(price_failed) == 0) or (
+                status_ok_cnt + price_ok_cnt > 0
+            )
+            details = {
+                "dry_run": dry_run,
+                "total_live_dishes": len(live_dishes),
+                "live_sku_dishes": live_sku_dishes,
+                "unmatched_active_count": unmatched_active_cnt,
+                "status_drifted": len(status_updates),
+                "status_turned_off": turned_off_cnt,
+                "status_turned_on": turned_on_cnt,
+                "status_synced": status_ok_cnt,
+                "status_failed_count": len(status_failed),
+                "status_failed_ids": status_failed[:30],
+                "price_drifted": len(price_updates),
+                "price_synced": price_ok_cnt,
+                "price_failed_count": len(price_failed),
+                "price_failed_ids": price_failed[:30],
+            }
+            return SyncResult(
+                channel_code=self.channel_code,
+                store_id=resolved_store_id,
+                sync_type="STOCK",
+                success=overall_ok,
+                total_synced=status_ok_cnt + price_ok_cnt,
+                message=(
+                    f"{'[DRY-RUN] ' if dry_run else ''}Đối soát live ShopeeFood ({partner_store_id}): "
+                    f"{live_sku_dishes}/{len(live_dishes)} món chuẩn SKU · "
+                    f"Tồn kho cập nhật {status_ok_cnt}/{len(status_updates)} "
+                    f"(Tắt {turned_off_cnt}, Mở {turned_on_cnt}) · "
+                    f"Giá cập nhật {price_ok_cnt}/{len(price_updates)}"
+                ),
+                details=details,
+            )
+        except Exception as ex:
+            logger.error(f"Lỗi khi đối soát live ShopeeFood ({partner_store_id}): {ex}")
+            return SyncResult(
+                channel_code=self.channel_code,
+                store_id=store_id,
+                sync_type="STOCK",
+                success=False,
+                total_synced=0,
+                message=f"Lỗi đối soát live ShopeeFood ({partner_store_id}): {ex}",
             )
 
     # ==========================================================================
@@ -1171,6 +1656,13 @@ def _normalize_dish_name(value: Any) -> str:
     return re.sub(r"\s+", " ", cleaned)
 
 
+def _normalize_dish_name_loose(value: Any) -> str:
+    """Normalize dish/product titles ignoring trailing/inline punctuation differences (e.g. '50g..' vs '50G')."""
+    cleaned = unicodedata.normalize("NFC", str(value or "")).strip().lower()
+    cleaned = re.sub(r"[^a-z0-9\u00c0-\u1ef9]+", " ", cleaned)
+    return re.sub(r"\s+", " ", cleaned).strip()
+
+
 async def remap_shopeefood_partner_ids_to_sku(
     db: AsyncSession,
     *,
@@ -1178,10 +1670,12 @@ async def remap_shopeefood_partner_ids_to_sku(
     store_codes: Optional[List[str]] = None,
     batch_size: int = 100,
     dry_run: bool = False,
+    sync_stock_after: bool = False,
 ) -> Dict[str, Any]:
     """
     Migrate ShopeeFood `partner_dish_id` directly to Poppies `Product.sku` via S2S API
-    `POST /s2s/dish/update_partner_id_mappings`, and clear legacy `channel_item_id` values.
+    `POST /s2s/dish/update_partner_id_mappings`, clear legacy `channel_item_id` values,
+    and optionally reconcile live stock & prices immediately after remapping.
     """
     prod_res = await db.execute(
         select(Product).options(
@@ -1193,6 +1687,7 @@ async def remap_shopeefood_partner_ids_to_sku(
     products = prod_res.scalars().all()
     prod_id_by_sku: Dict[str, str] = {}
     active_by_norm_name: Dict[str, List[str]] = defaultdict(list)
+    active_by_loose_name: Dict[str, List[str]] = defaultdict(list)
     for prod in products:
         sku_val = str(getattr(prod, "sku", "") or "").strip()
         if not sku_val:
@@ -1202,6 +1697,9 @@ async def remap_shopeefood_partner_ids_to_sku(
             norm_n = _normalize_dish_name(getattr(prod, "name", ""))
             if norm_n:
                 active_by_norm_name[norm_n].append(sku_val)
+            loose_n = _normalize_dish_name_loose(getattr(prod, "name", ""))
+            if loose_n:
+                active_by_loose_name[loose_n].append(sku_val)
 
     legacy_map: Dict[str, str] = {}
     if isinstance(db, AsyncSession):
@@ -1308,6 +1806,10 @@ async def remap_shopeefood_partner_ids_to_sku(
                 name_cands = active_by_norm_name.get(_normalize_dish_name(dish.get("name")), [])
                 if len(name_cands) == 1:
                     resolved_sku = name_cands[0]
+                else:
+                    loose_cands = active_by_loose_name.get(_normalize_dish_name_loose(dish.get("name")), [])
+                    if len(loose_cands) == 1:
+                        resolved_sku = loose_cands[0]
 
             if not resolved_sku:
                 unmatched.append({
@@ -1444,6 +1946,7 @@ async def remap_shopeefood_partner_ids_to_sku(
 
     cleared_legacy_mappings = 0
     if not dry_run and any_store_succeeded:
+        invalidate_shopeefood_live_pids_cache(*target_stores)
         try:
             cleared_legacy_mappings = await _clear_legacy_db_mappings(db)
         except Exception as db_ex:
@@ -1455,7 +1958,27 @@ async def remap_shopeefood_partner_ids_to_sku(
             async with AsyncSessionLocal() as fresh_db:
                 cleared_legacy_mappings = await _clear_legacy_db_mappings(fresh_db)
 
-    return {
+    stock_reconcile: Dict[str, Any] = {}
+    if sync_stock_after and not dry_run and any_store_succeeded:
+        adapter_inst = ShopeeFoodChannelAdapter()
+        for store_code in target_stores:
+            if per_store.get(store_code, {}).get("error") is not None:
+                continue
+            rec = await adapter_inst.reconcile_store_live_stock_and_prices(
+                store_id=store_code,
+                partner_store_id=store_code,
+                db=db,
+                sync_prices=True,
+                dry_run=False,
+            )
+            stock_reconcile[store_code] = {
+                "success": rec.success,
+                "total_synced": rec.total_synced,
+                "message": rec.message,
+                "details": rec.details,
+            }
+
+    result_payload: Dict[str, Any] = {
         "success": any_store_succeeded,
         "dry_run": dry_run,
         "stores_processed": len(target_stores),
@@ -1463,3 +1986,6 @@ async def remap_shopeefood_partner_ids_to_sku(
         "cleared_legacy_mappings": cleared_legacy_mappings,
         "per_store": per_store,
     }
+    if sync_stock_after:
+        result_payload["stock_reconcile"] = stock_reconcile
+    return result_payload

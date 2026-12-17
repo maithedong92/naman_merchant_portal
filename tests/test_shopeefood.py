@@ -999,3 +999,172 @@ async def test_remap_shopeefood_auto_loads_haravan_mappings_and_preserves_unmatc
         await engine.dispose()
 
 
+@pytest.mark.asyncio
+async def test_shopeefood_sync_inventory_uses_status_3_inactive_for_oos_and_filters_large_batches():
+    """
+    1. Out-of-stock pushes DishStatus.INACTIVE (3), NOT bare status=2 (which requires from_time/to_time).
+    2. Batches > 25 SKUs pre-filter against live ShopeeFood partner_dish_ids and chunk cleanly.
+    """
+    from app.modules.shopeefood.adapter import (
+        SHOPEEFOOD_DISH_STATUS_AVAILABLE,
+        SHOPEEFOOD_DISH_STATUS_INACTIVE,
+        invalidate_shopeefood_live_pids_cache,
+    )
+
+    invalidate_shopeefood_live_pids_cache()
+    adapter = ShopeeFoodChannelAdapter()
+    mock_db = AsyncMock()
+    mock_res = MagicMock()
+    mock_res.scalars.return_value.all.return_value = []
+    mock_db.execute.return_value = mock_res
+
+    # 1. Single OOS item -> status=3 (INACTIVE)
+    with patch.object(channel_service, "is_feature_enabled", AsyncMock(return_value=True)), \
+         patch.object(shopeefood_client, "update_dish_status", AsyncMock(return_value={"result": "success"})) as mock_st:
+        res_oos = await adapter.sync_inventory(
+            "st-10001",
+            "10001",
+            [
+                {"sku": "290009739000", "available_stock": 0, "is_out_of_stock": True},
+                {"sku": "290000129000", "available_stock": 5, "is_out_of_stock": False},
+            ],
+            mock_db,
+        )
+    assert res_oos.success is True
+    sent_dishes = mock_st.await_args.kwargs["dishes"]
+    assert sent_dishes == [
+        {"partner_dish_id": "290009739000", "status": SHOPEEFOOD_DISH_STATUS_INACTIVE},
+        {"partner_dish_id": "290000129000", "status": SHOPEEFOOD_DISH_STATUS_AVAILABLE},
+    ]
+
+    # 2. Large batch (40 SKUs, only 3 live on ShopeeFood) -> pre-filters via get_dishes & pushes only 3
+    invalidate_shopeefood_live_pids_cache()
+    big_items = [
+        {"sku": f"290000{i:06d}", "available_stock": 0 if i % 2 == 0 else 4, "is_out_of_stock": (i % 2 == 0)}
+        for i in range(40)
+    ]
+    live_subset = [
+        {"dish_id": 100 + i, "partner_dish_id": f"290000{i:06d}", "is_active": True}
+        for i in (1, 10, 35)
+    ]
+    with patch.object(channel_service, "is_feature_enabled", AsyncMock(return_value=True)), \
+         patch.object(shopeefood_client, "get_dishes", AsyncMock(return_value={"result": "success", "reply": {"dishes": live_subset}})) as mock_get, \
+         patch.object(shopeefood_client, "update_dish_status", AsyncMock(return_value={"result": "success"})) as mock_st2:
+        res_big = await adapter.sync_inventory("st-10001", "10001", big_items, mock_db)
+
+    assert res_big.success is True
+    assert res_big.total_synced == 3
+    mock_get.assert_awaited_once_with(partner_restaurant_id="10001")
+    pushed = mock_st2.await_args.kwargs["dishes"]
+    assert [d["partner_dish_id"] for d in pushed] == ["290000000001", "290000000010", "290000000035"]
+    assert pushed[0]["status"] == SHOPEEFOOD_DISH_STATUS_AVAILABLE
+    assert pushed[1]["status"] == SHOPEEFOOD_DISH_STATUS_INACTIVE
+    assert pushed[2]["status"] == SHOPEEFOOD_DISH_STATUS_AVAILABLE
+
+
+@pytest.mark.asyncio
+async def test_shopeefood_sync_menu_defaults_to_safe_s2s_reconcile_without_crawler_wipe():
+    """
+    With default SHOPEEFOOD_ALLOW_MENU_SYNC_FALLBACK=False:
+    - sync_menu NEVER calls notify_menu_sync (which would trigger legacy Haravan crawl).
+    - Instead it reconciles live SKU dishes' status (1/3) and price via direct S2S APIs.
+    """
+    engine = create_async_engine("sqlite+aiosqlite:///:memory:", echo=False)
+    async with engine.begin() as conn:
+        await conn.run_sync(Base.metadata.create_all)
+    factory = async_sessionmaker(engine, class_=AsyncSession, expire_on_commit=False)
+
+    try:
+        async with factory() as db:
+            st = Store(id="st-10001", code="10001", name="Nam An Thảo Điền", is_active=True)
+            ch = Channel(
+                id="ch-sf",
+                code="SHOPEEFOOD",
+                name="ShopeeFood",
+                is_active=True,
+                config={"stock_sync_enabled": True, "menu_sync_enabled": True, "has_partner_pricing": True},
+            )
+            cat = Category(id="cat-1", code="GROCERY", name="Grocery", sequence=1)
+            p_oos = Product(
+                id="p-oos", sku="290009739000", name="Bột Cacao Marou 250G",
+                base_price=290900.0, conversion_rate=1.0, category_id=cat.id, is_active=True,
+            )
+            p_in = Product(
+                id="p-in", sku="290000129000", name="Mì sợi Barilla 500g",
+                base_price=82000.0, conversion_rate=1.0, category_id=cat.id, is_active=True,
+            )
+            inv_oos = StoreInventory(
+                id="inv-1", store_id=st.id, product_id=p_oos.id, sku=p_oos.sku,
+                total_stock=0.0, reserved_stock=0.0, available_stock=0.0, is_out_of_stock=True,
+            )
+            inv_in = StoreInventory(
+                id="inv-2", store_id=st.id, product_id=p_in.id, sku=p_in.sku,
+                total_stock=12.0, reserved_stock=0.0, available_stock=12.0, is_out_of_stock=False,
+            )
+            db.add_all([st, ch, cat, p_oos, p_in, inv_oos, inv_in])
+            await db.commit()
+
+            live_dishes = [
+                # Currently wrongly active on ShopeeFood -> must turn OFF (status=3), price already matches
+                {"dish_id": 1, "partner_dish_id": "290009739000", "name": "Bột Cacao Marou 250G", "price": 290900, "is_active": True},
+                # Currently inactive & stale price -> must turn ON (status=1) & update price to 82000
+                {"dish_id": 2, "partner_dish_id": "290000129000", "name": "Mì sợi Barilla 500g", "price": 75000, "is_active": False},
+                # Unmatched legacy item -> untouched
+                {"dish_id": 3, "partner_dish_id": "1099999999", "name": "Old Combo", "price": 50000, "is_active": True},
+            ]
+
+            adapter = ShopeeFoodChannelAdapter()
+            with patch("app.modules.shopeefood.adapter.get_settings", return_value=SimpleNamespace(SHOPEEFOOD_ALLOW_MENU_SYNC_FALLBACK=False)), \
+                 patch.object(shopeefood_client, "get_dishes", AsyncMock(return_value={"result": "success", "reply": {"dishes": live_dishes}})), \
+                 patch.object(shopeefood_client, "update_dish_status", AsyncMock(return_value={"result": "success"})) as mock_st, \
+                 patch.object(shopeefood_client, "bulk_update_dishes", AsyncMock(return_value={"result": "success"})) as mock_bulk, \
+                 patch.object(shopeefood_client, "notify_menu_sync", AsyncMock(return_value={"result": "success"})) as mock_notify:
+                res = await adapter.sync_menu(store_id=st.id, partner_store_id="10001", db=db)
+
+            assert res.success is True
+            assert res.details["mode"] == "s2s_live_reconcile"
+            mock_notify.assert_not_awaited()
+            mock_st.assert_awaited_once_with(
+                partner_restaurant_id="10001",
+                dishes=[
+                    {"partner_dish_id": "290009739000", "status": 3},
+                    {"partner_dish_id": "290000129000", "status": 1},
+                ],
+            )
+            mock_bulk.assert_awaited_once_with(
+                partner_restaurant_id="10001",
+                dishes=[{"partner_dish_id": "290000129000", "price": 82000}],
+            )
+            rec = res.details["reconcile"]
+            assert rec["status_turned_off"] == 1
+            assert rec["status_turned_on"] == 1
+            assert rec["price_synced"] == 1
+            assert rec["unmatched_active_count"] == 1
+    finally:
+        await engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_remap_shopeefood_matches_loose_punctuation_titles():
+    """remap_shopeefood_partner_ids_to_sku resolves trailing-dot/hyphen titles unambiguously."""
+    p_mint = Product(
+        id="p-mint", sku="290030101000", name="Bạc hà tây Only Natural 50g..", base_price=35000, is_active=True
+    )
+    prod_res = MagicMock()
+    prod_res.scalars.return_value.all.return_value = [p_mint]
+    mock_db = AsyncMock()
+    mock_db.execute.return_value = prod_res
+
+    fake_dishes = [
+        {"dish_id": 298331971, "partner_dish_id": "1051456523", "name": "Bạc Hà Tây Only Natural 50G", "is_active": False},
+    ]
+    with patch.object(shopeefood_client, "get_dishes", AsyncMock(return_value={"result": "success", "reply": {"dishes": fake_dishes}})):
+        res = await remap_shopeefood_partner_ids_to_sku(
+            mock_db, store_codes=["10001"], dry_run=True
+        )
+
+    assert res["success"] is True
+    assert res["remapped_total"] == 1
+    assert res["per_store"]["10001"]["unmatched_count"] == 0
+
+

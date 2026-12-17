@@ -4,8 +4,8 @@ import logging
 import os
 import re
 import secrets
-from typing import Any, Dict, Optional
-from fastapi import APIRouter, Depends, Header, HTTPException, Request, Response, status
+from typing import Any, Dict, List, Optional
+from fastapi import APIRouter, Body, Depends, Header, HTTPException, Query, Request, Response, status
 from fastapi.security import HTTPBasic, HTTPBasicCredentials
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -25,7 +25,10 @@ from app.models.channel import Channel
 from app.models.operational_error import ErrorSeverity
 from app.models.store import Store, StoreChannelMapping
 from app.models.user import User, UserRole
-from app.modules.shopeefood.adapter import ShopeeFoodChannelAdapter
+from app.modules.shopeefood.adapter import (
+    ShopeeFoodChannelAdapter,
+    remap_shopeefood_partner_ids_to_sku,
+)
 from app.modules.shopeefood.service import shopeefood_client
 from app.services.error_service import error_service
 import traceback
@@ -479,3 +482,89 @@ async def trigger_shopeefood_menu_sync(
         db=db,
     )
     return res
+
+
+@router.post("/shopeefood/reconcile-live/{partner_store_id}")
+async def trigger_shopeefood_live_reconcile(
+    partner_store_id: str,
+    sync_prices: bool = Query(True),
+    dry_run: bool = Query(False),
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_active_user),
+):
+    """Safely reconcile live ShopeeFood stock (status 1/3) & prices directly via S2S without menu crawler wipe."""
+    _reject_read_only(current_user)
+
+    resolved_store_id = partner_store_id
+    resolved_partner_store_id = partner_store_id
+    try:
+        mapping_stmt = (
+            select(StoreChannelMapping)
+            .join(Channel)
+            .where(
+                Channel.code.in_(["SHOPEEFOOD", "SHOPEE_FOOD", "FOODY"]),
+                (StoreChannelMapping.partner_store_id == partner_store_id)
+                | (StoreChannelMapping.store_id == partner_store_id),
+            )
+        )
+        mapping = (await db.execute(mapping_stmt)).scalars().first()
+        if mapping and isinstance(mapping.store_id, str):
+            resolved_store_id = mapping.store_id
+            if isinstance(mapping.partner_store_id, str) and mapping.partner_store_id:
+                resolved_partner_store_id = mapping.partner_store_id
+        else:
+            store_obj = (
+                await db.execute(
+                    select(Store).where(
+                        (Store.code == partner_store_id) | (Store.id == partner_store_id)
+                    )
+                )
+            ).scalars().first()
+            if store_obj and isinstance(store_obj.id, str):
+                resolved_store_id = store_obj.id
+                if isinstance(store_obj.code, str) and store_obj.code:
+                    resolved_partner_store_id = store_obj.code
+    except Exception as ex:
+        logger.warning(f"Could not resolve store for ShopeeFood live reconcile ({partner_store_id}): {ex}")
+
+    check_store_access(current_user, resolved_store_id)
+    return await adapter.reconcile_store_live_stock_and_prices(
+        store_id=resolved_store_id,
+        partner_store_id=resolved_partner_store_id,
+        db=db,
+        sync_prices=sync_prices,
+        dry_run=dry_run,
+    )
+
+
+@router.post("/shopeefood/remap-partner-ids")
+async def trigger_shopeefood_remap_partner_ids(
+    payload: Optional[Dict[str, Any]] = Body(default=None),
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_active_user),
+):
+    """
+    SuperAdmin utility: remap ShopeeFood `partner_dish_id` in-place to Poppies SKU
+    via `/s2s/dish/update_partner_id_mappings` and optionally reconcile live stock & prices.
+    """
+    if current_user.role != UserRole.SUPER_ADMIN:
+        raise ForbiddenError("Chỉ SuperAdmin mới được phép chạy ánh xạ partner_dish_id ShopeeFood.")
+
+    body = payload if isinstance(payload, dict) else {}
+    raw_stores = body.get("store_codes")
+    store_codes: Optional[List[str]] = (
+        [str(sc).strip() for sc in raw_stores if str(sc).strip()]
+        if isinstance(raw_stores, list) and raw_stores
+        else None
+    )
+    dry_run = bool(body.get("dry_run", True))
+    sync_stock_after = bool(body.get("sync_stock_after", False))
+    batch_size = max(1, min(100, int(body.get("batch_size", 50) or 50)))
+
+    return await remap_shopeefood_partner_ids_to_sku(
+        db,
+        store_codes=store_codes,
+        batch_size=batch_size,
+        dry_run=dry_run,
+        sync_stock_after=sync_stock_after,
+    )
