@@ -182,6 +182,19 @@ async def inventory_page(
     return _render_protected_page(request, "inventory.html", "inventory")
 
 
+@web_router.get("/stock-check", response_class=HTMLResponse)
+@web_router.get("/admin/stock-check", response_class=HTMLResponse)
+async def cross_channel_stock_check_page(
+    request: Request,
+    db: Optional[AsyncSession] = Depends(get_optional_db),
+):
+    """Serve Cross-Channel Single-SKU Live Stock Inspector & Resync page."""
+    user = await _get_authenticated_web_user(request, db)
+    if not user:
+        return _login_redirect(request)
+    return _render_protected_page(request, "stock_check.html", "inventory")
+
+
 @web_router.get("/promotions", response_class=HTMLResponse)
 @web_router.get("/admin/promotions", response_class=HTMLResponse)
 async def promotions_page(

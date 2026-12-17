@@ -1,5 +1,6 @@
 from typing import Any, Dict, List, Optional
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter, Body, Depends, Query
+from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -30,11 +31,35 @@ from app.schemas.inventory import (
     InventoryToggleStatusRequest,
     StoreInventoryResponse,
 )
+from app.services.cross_channel_stock_service import cross_channel_stock_service
 from app.services.inventory_service import InventoryService
 from app.services.poppies_service import poppies_service
 
 router = APIRouter(prefix="/inventory", tags=["Multi-Store Inventory"])
 settings = get_settings()
+
+
+class CrossChannelResyncRequest(BaseModel):
+    channels: Optional[List[str]] = Field(
+        default=None,
+        description="Danh sách kênh cần đồng bộ lại (HARAVAN, SHOPEEFOOD, SHOPEEMART, GRABMART, SHOPEE). Để trống để đồng bộ tất cả.",
+    )
+    store_codes: Optional[List[str]] = Field(
+        default=None,
+        description="Giới hạn danh sách mã chi nhánh (10001, 10004, 10005, 10006, 10008). Để trống cho toàn bộ chi nhánh được phép.",
+    )
+    refresh_from_arito: bool = Field(
+        default=True,
+        description="Kéo tồn kho thực tế mới nhất từ Arito SQL Server (dbo.cttk) cập nhật vào UMP trước khi đẩy sang các sàn.",
+    )
+    sync_price: bool = Field(
+        default=False,
+        description="Đồng bộ kèm giá bán hiệu lực từ Poppies/UMP (chỉ áp dụng các sàn hỗ trợ đẩy giá).",
+    )
+    verify_after: bool = Field(
+        default=True,
+        description="Tự động kiểm tra lại tồn kho live trên các sàn ngay sau khi đồng bộ xong.",
+    )
 
 
 @router.get(
@@ -342,5 +367,98 @@ async def sync_and_match_poppies_all(
     return APIResponse.ok(
         data=result,
         message="Đã đồng bộ & matching thành công toàn bộ Kênh bán, Hàng hóa, Giá & Tồn kho từ Poppies ERP!",
+    )
+
+
+@router.get(
+    "/cross-channel/search",
+    summary="Tìm kiếm nhanh sản phẩm theo SKU, mã vạch hoặc tên để đối soát tồn đa sàn",
+)
+async def search_cross_channel_products(
+    q: str = Query(..., min_length=1, max_length=100, description="SKU, mã vạch hoặc tên sản phẩm"),
+    limit: int = Query(15, ge=1, le=50),
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    items = await cross_channel_stock_service.search_products(db=db, query=q, limit=limit)
+    return APIResponse.ok(data={"items": items, "total": len(items)})
+
+
+@router.get(
+    "/cross-channel/{sku}",
+    summary="Kiểm tra tồn kho live của 1 sản phẩm trên tất cả các sàn kết nối",
+    description=(
+        "Truy vấn đồng thời tồn kho thực tế của 1 SKU (hoặc mã vạch) tại Arito ERP, UMP DB, "
+        "Haravan Website, ShopeeFood, ShopeeMart, GrabMart và Shopee Mall để phát hiện lệch tồn."
+    ),
+)
+async def inspect_cross_channel_product_stock(
+    sku: str,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    allowed_stores: Optional[set[str]] = None
+    if not has_cross_store_read_access(current_user):
+        if not current_user.store_code:
+            raise ForbiddenError("Tài khoản chưa được phân công chi nhánh để kiểm tra tồn kho.")
+        allowed_stores = {str(current_user.store_code)}
+
+    data = await cross_channel_stock_service.inspect_product_stock(
+        db=db,
+        sku_or_barcode=sku,
+        allowed_store_codes=allowed_stores,
+    )
+    return APIResponse.ok(
+        data=data,
+        message=f"Đã kiểm tra tồn kho đa sàn cho SKU {data['product']['sku']}.",
+    )
+
+
+@router.post(
+    "/cross-channel/{sku}/resync",
+    summary="Đồng bộ lại tồn kho của 1 sản phẩm từ Arito sang các sàn",
+    description=(
+        "Kéo tồn kho live mới nhất của SKU từ Arito SQL Server (Fail-Closed), cập nhật UMP DB "
+        "và đẩy tồn ngay sang các sàn đã chọn (Haravan, ShopeeFood, ShopeeMart, GrabMart, Shopee Mall)."
+    ),
+)
+async def resync_cross_channel_product_stock(
+    sku: str,
+    payload: Optional[CrossChannelResyncRequest] = Body(default=None),
+    current_user: User = Depends(require_staff),
+    db: AsyncSession = Depends(get_db),
+):
+    req = payload or CrossChannelResyncRequest()
+    has_global_write = (
+        current_user.is_superuser
+        or current_user.role == UserRole.SUPER_ADMIN.value
+        or (current_user.store_code is None and current_user.role == UserRole.STORE_MANAGER.value)
+    )
+    allowed_stores: Optional[set[str]] = None
+    if not has_global_write:
+        if not current_user.store_code:
+            raise ForbiddenError("Tài khoản chưa được phân công chi nhánh để đồng bộ tồn kho.")
+        allowed_stores = {str(current_user.store_code)}
+        if req.store_codes:
+            unauthorized = [sc for sc in req.store_codes if str(sc).strip() not in allowed_stores]
+            if unauthorized:
+                raise ForbiddenError(
+                    f"Bạn không có quyền đồng bộ tồn kho cho chi nhánh: {', '.join(unauthorized)}."
+                )
+
+    result = await cross_channel_stock_service.resync_product_stock(
+        db=db,
+        sku_or_barcode=sku,
+        channels=req.channels,
+        store_codes=req.store_codes,
+        allowed_store_codes=allowed_stores,
+        refresh_from_arito=req.refresh_from_arito,
+        sync_price=req.sync_price,
+        verify_after=req.verify_after,
+        triggered_by=str(current_user.username or current_user.id),
+    )
+    return APIResponse.ok(
+        data=result,
+        message=result.get("message") or f"Đã đồng bộ tồn kho đa sàn cho SKU {sku}.",
     )
 
