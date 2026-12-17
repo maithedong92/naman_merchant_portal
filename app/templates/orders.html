@@ -5281,7 +5281,9 @@
                     const netDisp = formatOrderStockQty(stInfo.net);
                     const safetyDisp = formatOrderStockQty(stInfo.safety);
                     const availDisp = formatOrderStockQty(stInfo.available);
-                    const stDisplay = (stInfo.total > 0 || stInfo.reserved > 0) ? `${totalDisp}-${reservedDisp}` : '-';
+                    const stDisplay = (stInfo.total > 0 || stInfo.reserved > 0)
+                        ? (stInfo.reserved > 0 ? `${totalDisp}-${reservedDisp}` : totalDisp)
+                        : '-';
                     const tip = `Thực: ${totalDisp} | Giữ: ${reservedDisp} | Còn (Thực−Giữ): ${netDisp} | An toàn: ${safetyDisp} | Khả dụng: ${availDisp}`;
                     let badge = '';
                     if (stInfo.net >= reqQty) {
@@ -5855,7 +5857,9 @@
                     const netDisp = formatOrderStockQty(info.net);
                     const safetyDisp = formatOrderStockQty(info.safety);
                     const availDisp = formatOrderStockQty(info.available);
-                    const displayStk = (info.total > 0 || info.reserved > 0) ? `${totalDisp}-${reservedDisp}` : '-';
+                    const displayStk = (info.total > 0 || info.reserved > 0)
+                        ? (info.reserved > 0 ? `${totalDisp}-${reservedDisp}` : totalDisp)
+                        : '-';
                     const tip = `Thực: ${totalDisp} | Giữ: ${reservedDisp} | Còn (Thực−Giữ): ${netDisp} | An toàn: ${safetyDisp} | Khả dụng: ${availDisp}`;
                     return `<td class="px-2 py-1.5 text-center whitespace-nowrap ${ok ? 'text-[#448361] font-semibold bg-[#EDF3EC]/70' : 'text-[#D44C47] font-medium bg-[#FDEBEC]/70'}" title="${tip}">${displayStk}</td>`;
                 };

@@ -732,7 +732,7 @@
                 <td class="py-3 px-4 text-center">
                     <div class="inline-flex flex-col items-center">
                         <div class="inline-flex items-center justify-center space-x-1.5">
-                            <span class="font-mono font-bold ${isOutOfStock ? 'text-rose-600' : 'text-slate-900'} text-xs" title="Thực tế: ${formatStockQty(item.total_stock ?? item.available_stock ?? 0)} | Giữ chỗ: ${formatStockQty(item.reserved_stock ?? 0)} | An toàn: ${formatStockQty(item.safety_stock ?? 0)} | Khả dụng: ${formatStockQty(item.available_stock ?? 0)}">${formatStockQty(item.total_stock ?? item.available_stock ?? 0)}-${formatStockQty(item.reserved_stock ?? 0)}</span>
+                            <span class="font-mono font-bold ${isOutOfStock ? 'text-rose-600' : 'text-slate-900'} text-xs" title="Thực tế: ${formatStockQty(item.total_stock ?? item.available_stock ?? 0)} | Giữ chỗ: ${formatStockQty(item.reserved_stock ?? 0)} | An toàn: ${formatStockQty(item.safety_stock ?? 0)} | Khả dụng: ${formatStockQty(item.available_stock ?? 0)}">${Number(item.reserved_stock || 0) > 0 ? `${formatStockQty(item.total_stock ?? item.available_stock ?? 0)}-${formatStockQty(item.reserved_stock ?? 0)}` : formatStockQty(item.total_stock ?? item.available_stock ?? 0)}</span>
                             ${quickEditBtn}
                         </div>
                         <div class="text-[10px] font-mono text-slate-400">Khả dụng: ${formatStockQty(item.available_stock ?? 0)}${Number(item.safety_stock || 0) > 0 ? ' • AT: ' + formatStockQty(item.safety_stock) : ''}</div>

@@ -1273,6 +1273,10 @@ class DailyAnomalyAuditService:
                         })
                 for nname, pids in seen_name.items():
                     if len(pids) > 1:
+                        # Two distinct valid Poppies SKUs sharing a similar display title are NOT legacy duplicates
+                        distinct_valid_skus = {p for p in pids if p in prod_by_sku}
+                        if len(distinct_valid_skus) == len(pids):
+                            continue
                         dup_cnt += 1
                         dup_samples.append({
                             "sku": pids[0],

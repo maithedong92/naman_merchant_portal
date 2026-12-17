@@ -266,3 +266,16 @@ def test_cross_channel_api_routes_rbac_and_web_route():
         assert resp_web.status_code == 302
     finally:
         app.dependency_overrides.clear()
+
+
+def test_stock_display_templates_hide_zero_reserved_suffix():
+    """Inventory and order modals must render '17' instead of '17-0' when reserved_stock == 0."""
+    from pathlib import Path
+
+    inv_html = Path("app/templates/inventory.html").read_text(encoding="utf-8")
+    ord_html = Path("app/templates/orders.html").read_text(encoding="utf-8")
+
+    assert "Number(item.reserved_stock || 0) > 0 ?" in inv_html
+    assert "stInfo.reserved > 0 ? `${totalDisp}-${reservedDisp}` : totalDisp" in ord_html
+    assert "info.reserved > 0 ? `${totalDisp}-${reservedDisp}` : totalDisp" in ord_html
+    assert "? `${totalDisp}-${reservedDisp}` : '-'" not in ord_html
