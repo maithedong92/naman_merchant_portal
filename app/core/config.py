@@ -94,7 +94,7 @@ class Settings(BaseSettings):
     SHOPEEMART_SHOP_ID: str = ""
     SHOPEEMART_BASE_URL: str = "https://partner.shopeemobile.com"
     SHOPEEMART_POLL_ENABLED: bool = True
-    SHOPEEMART_POLL_INTERVAL_SECONDS: int = 30
+    SHOPEEMART_POLL_INTERVAL_SECONDS: int = 10
 
     # Shopee Mall / Standard Seller Open Platform v2 Settings (isolated from ShopeeMart)
     SHOPEE_ENABLED: bool = True

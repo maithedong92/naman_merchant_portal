@@ -2224,17 +2224,17 @@
         });
     }
 
-    // Always-on background check for urgent PENDING and newly ACCEPTED Quick-Commerce orders (GrabMart, ShopeeFood, ShopeeMart)
+    // Always-on background check for urgent PENDING, newly ACCEPTED, and auto-PROCESSED (PREPARING) Quick-Commerce orders
     async function checkUrgentPlatformOrders() {
         try {
             const storeParam = currentFilter.store_code ? `&store_code=${encodeURIComponent(currentFilter.store_code)}` : '';
-            const [pendingSettled, acceptedSettled] = await Promise.allSettled([
+            const [pendingSettled, activeNewSettled] = await Promise.allSettled([
                 authFetch(`/api/v1/orders?status=PENDING&page=1&page_size=20${storeParam}`),
-                authFetch(`/api/v1/orders?status=ACCEPTED&page=1&page_size=20${storeParam}`)
+                authFetch(`/api/v1/orders?status=ACCEPTED,PREPARING&page=1&page_size=30${storeParam}`)
             ]);
 
             let pendingItems = [];
-            let acceptedItems = [];
+            let activeNewItems = [];
 
             if (pendingSettled.status === 'fulfilled' && pendingSettled.value && pendingSettled.value.ok) {
                 const json = await pendingSettled.value.json();
@@ -2263,15 +2263,15 @@
                 }
             }
 
-            if (acceptedSettled.status === 'fulfilled' && acceptedSettled.value && acceptedSettled.value.ok) {
-                const json = await acceptedSettled.value.json();
+            if (activeNewSettled.status === 'fulfilled' && activeNewSettled.value && activeNewSettled.value.ok) {
+                const json = await activeNewSettled.value.json();
                 if (json.success && json.data) {
-                    acceptedItems = json.data.items || [];
+                    activeNewItems = json.data.items || [];
                 }
             }
 
-            if (pendingItems.length > 0 || acceptedItems.length > 0 || !_platformInitialLoadDone) {
-                checkNewPendingOrders([...pendingItems, ...acceptedItems]);
+            if (pendingItems.length > 0 || activeNewItems.length > 0 || !_platformInitialLoadDone) {
+                checkNewPendingOrders([...pendingItems, ...activeNewItems]);
             }
         } catch (e) {
             // Silently ignore background check error
@@ -2852,12 +2852,12 @@
         return (Date.now() - parsedMs) <= maxAgeMs;
     }
 
-    // Play chime & toast alert when new pending or freshly auto-accepted quick-commerce orders appear
+    // Play chime & toast alert when new PENDING, freshly auto-ACCEPTED, or ShopeeMart Instant PREPARING orders appear
     function checkNewPendingOrders(items) {
         let hasNew = false;
         let latestNewOrder = null;
         (items || []).forEach(o => {
-            if (!o || (o.status !== 'PENDING' && o.status !== 'ACCEPTED')) return;
+            if (!o || (o.status !== 'PENDING' && o.status !== 'ACCEPTED' && o.status !== 'PREPARING')) return;
             const oid = String(o.id);
             if (!knownPlatformAlertIds.has(oid)) {
                 knownPlatformAlertIds.add(oid);
@@ -2872,7 +2872,9 @@
         if (hasNew) {
             playOrderChime({ reason: 'new_order' });
             if (latestNewOrder) {
-                const actionHint = latestNewOrder.status === 'PENDING' ? 'cần duyệt' : 'vừa nhận';
+                const actionHint = latestNewOrder.status === 'PENDING'
+                    ? 'cần duyệt'
+                    : (latestNewOrder.status === 'PREPARING' ? 'cần soạn ngay' : 'vừa nhận');
                 showToast(`🔔 Đơn mới ${actionHint} trên ${latestNewOrder.channel_code || 'Sàn'}: ${latestNewOrder.order_code || latestNewOrder.id}`, 'warning');
             }
         }
@@ -8214,7 +8216,8 @@
         }
     }
 
-    // Auto-refresh control
+    // Auto-refresh control (keeps lightweight urgent-order sound alerts alive even when cashier switches to POS tab)
+    let _hiddenAlertTick = 0;
     function toggleAutoRefresh(enabled) {
         if (autoRefreshTimer) {
             clearInterval(autoRefreshTimer);
@@ -8222,11 +8225,25 @@
         }
         if (enabled) {
             autoRefreshTimer = setInterval(() => {
-                if (document.hidden || _isLoadingFeed) return;
+                if (document.hidden) {
+                    _hiddenAlertTick += 1;
+                    if (_hiddenAlertTick % 2 === 0) {
+                        checkUrgentPlatformOrders();
+                    }
+                    return;
+                }
+                _hiddenAlertTick = 0;
+                if (_isLoadingFeed) return;
                 loadOrdersFeed(false, true);
             }, 8000);
         }
     }
+
+    document.addEventListener('visibilitychange', () => {
+        if (!document.hidden && autoRefreshTimer && !_isLoadingFeed) {
+            loadOrdersFeed(false, true);
+        }
+    });
 
     let availableStores = [];
 

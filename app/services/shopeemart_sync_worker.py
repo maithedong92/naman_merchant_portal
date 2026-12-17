@@ -94,13 +94,43 @@ class ShopeeMartSyncWorker:
                         if tok and not tok.startswith("mock_") and exp_ts > now_after:
                             valid_shops.append(str(sid))
 
+                    # Prefer polling active StoreChannelMapping outlet shops (skip unmapped root merchant shop)
+                    poll_shops = list(valid_shops)
+                    if valid_shops:
+                        try:
+                            from sqlalchemy import select
+                            from app.models.channel import Channel
+                            from app.models.store import StoreChannelMapping
+
+                            mapped_rows = (
+                                await db.execute(
+                                    select(StoreChannelMapping.partner_store_id)
+                                    .join(Channel, Channel.id == StoreChannelMapping.channel_id)
+                                    .where(
+                                        Channel.code.in_(["SHOPEEMART", "SHOPEE_MART"]),
+                                        StoreChannelMapping.is_active == True,
+                                    )
+                                )
+                            ).scalars().all()
+                            mapped_set = {str(x).strip() for x in mapped_rows if x}
+                            filtered_shops = [sid for sid in valid_shops if sid in mapped_set]
+                            if filtered_shops:
+                                poll_shops = filtered_shops
+                            try:
+                                await db.rollback()
+                            except Exception:
+                                pass
+                        except Exception:
+                            pass
+
                     poll_results: List[Dict[str, Any]] = []
                     total_checked = 0
                     newly_created = 0
                     status_synced = 0
-                    if valid_shops:
+                    if poll_shops:
                         adapter = ShopeeMartChannelAdapter()
-                        for sid in valid_shops:
+
+                        async def _poll_single_shop(sid: str) -> Dict[str, Any]:
                             async with AsyncSessionLocal() as shop_db:
                                 try:
                                     res = await adapter.poll_recent_orders(
@@ -109,24 +139,29 @@ class ShopeeMartSyncWorker:
                                         hours_back=hours_back,
                                     )
                                     await shop_db.commit()
-                                    poll_results.append(res)
-                                    total_checked += int(res.get("total_checked", 0) or 0)
-                                    newly_created += int(res.get("newly_created", 0) or 0)
-                                    status_synced += int(res.get("status_synced", 0) or 0)
+                                    return res
                                 except Exception as shop_ex:
                                     try:
                                         await shop_db.rollback()
                                     except Exception:
                                         pass
                                     logger.warning(f"Polling ShopeeMart shop {sid} failed: {shop_ex}")
-                                    poll_results.append({
+                                    return {
                                         "shops_polled": [sid],
                                         "total_checked": 0,
                                         "newly_created": 0,
                                         "status_synced": 0,
                                         "errors": [{"shop_id": sid, "error": str(shop_ex)}],
                                         "has_errors": True,
-                                    })
+                                    }
+
+                        poll_results = list(
+                            await asyncio.gather(*(_poll_single_shop(sid) for sid in poll_shops))
+                        )
+                        for res in poll_results:
+                            total_checked += int(res.get("total_checked", 0) or 0)
+                            newly_created += int(res.get("newly_created", 0) or 0)
+                            status_synced += int(res.get("status_synced", 0) or 0)
 
                     poll_has_errors = any(bool(r.get("has_errors")) for r in poll_results)
                     if valid_shops and not poll_has_errors:
@@ -198,8 +233,8 @@ class ShopeeMartSyncWorker:
                 logger.error(f"ShopeeMartSyncWorker loop exception: {exc}")
 
             interval = max(
-                20,
-                int(getattr(self.settings, "SHOPEEMART_POLL_INTERVAL_SECONDS", 30) or 30),
+                10,
+                int(getattr(self.settings, "SHOPEEMART_POLL_INTERVAL_SECONDS", 10) or 10),
             )
             try:
                 await asyncio.wait_for(self._stop_event.wait(), timeout=interval)

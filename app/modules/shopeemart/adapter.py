@@ -1674,7 +1674,7 @@ class ShopeeMartChannelAdapter(BaseChannelAdapter):
                         break
                     cursor = next_cursor
 
-                existing_statuses: Dict[str, UnifiedOrderStatus] = {}
+                existing_orders_meta: Dict[str, Tuple[UnifiedOrderStatus, bool]] = {}
                 if (
                     order_entries
                     and isinstance(db, AsyncSession)
@@ -1684,7 +1684,11 @@ class ShopeeMartChannelAdapter(BaseChannelAdapter):
                     if sn_list:
                         status_rows = (
                             await db.execute(
-                                select(UnifiedOrder.channel_order_id, UnifiedOrder.status)
+                                select(
+                                    UnifiedOrder.channel_order_id,
+                                    UnifiedOrder.status,
+                                    UnifiedOrder.customer_name,
+                                )
                                 .join(Channel, Channel.id == UnifiedOrder.channel_id)
                                 .where(
                                     Channel.code == self.channel_code,
@@ -1692,7 +1696,23 @@ class ShopeeMartChannelAdapter(BaseChannelAdapter):
                                 )
                             )
                         ).all()
-                        existing_statuses = {str(oid): st for oid, st in status_rows}
+                        existing_orders_meta = {
+                            str(oid): (st, bool(cname))
+                            for oid, st, cname in status_rows
+                        }
+
+                poll_status_map = {
+                    "UNPAID": UnifiedOrderStatus.PENDING,
+                    "READY_TO_SHIP": UnifiedOrderStatus.ACCEPTED,
+                    "RETRY_SHIP": UnifiedOrderStatus.ACCEPTED,
+                    "PROCESSED": UnifiedOrderStatus.PREPARING,
+                    "SHIPPED": UnifiedOrderStatus.PICKED_UP,
+                    "TO_CONFIRM_RECEIVE": UnifiedOrderStatus.PICKED_UP,
+                    "TO_RETURN": UnifiedOrderStatus.DELIVERED,
+                    "COMPLETED": UnifiedOrderStatus.DELIVERED,
+                    "CANCELLED": UnifiedOrderStatus.CANCELLED,
+                    "IN_CANCEL": UnifiedOrderStatus.CANCELLED,
+                }
 
                 for entry in order_entries:
                     o_sn = str(entry.get("order_sn") or "").strip()
@@ -1700,12 +1720,24 @@ class ShopeeMartChannelAdapter(BaseChannelAdapter):
                         continue
                     total_checked += 1
                     raw_entry_status = str(entry.get("order_status") or "").strip().upper()
-                    db_status = existing_statuses.get(o_sn)
-                    if (
-                        db_status in terminal_db_statuses
-                        and raw_entry_status in terminal_shopee_statuses
-                    ):
-                        continue
+                    existing_meta = existing_orders_meta.get(o_sn)
+                    if existing_meta is not None:
+                        db_status, has_customer_meta = existing_meta
+                        if (
+                            db_status in terminal_db_statuses
+                            and raw_entry_status in terminal_shopee_statuses
+                        ):
+                            continue
+                        mapped_entry_status = poll_status_map.get(raw_entry_status)
+                        if (
+                            has_customer_meta
+                            and mapped_entry_status is not None
+                            and (
+                                db_status == mapped_entry_status
+                                or not OrderService.is_valid_transition(db_status, mapped_entry_status)
+                            )
+                        ):
+                            continue
                     synth_payload = json.dumps({
                         "shop_id": s_id,
                         "data": {

@@ -132,11 +132,11 @@ async def test_pg_advisory_lock_returns_false_and_skips_unlock_when_busy():
 
 
 @pytest.mark.asyncio
-async def test_shopeemart_sync_worker_default_30s_interval_and_window_cadence():
-    assert Settings().SHOPEEMART_POLL_INTERVAL_SECONDS == 30
+async def test_shopeemart_sync_worker_default_10s_interval_and_window_cadence():
+    assert Settings().SHOPEEMART_POLL_INTERVAL_SECONDS == 10
 
     worker = ShopeeMartSyncWorker()
-    worker.settings = Settings(SHOPEEMART_POLL_INTERVAL_SECONDS=30)
+    worker.settings = Settings(SHOPEEMART_POLL_INTERVAL_SECONDS=10)
     worker._is_running = True
     worker._stop_event = asyncio.Event()
 
@@ -155,7 +155,7 @@ async def test_shopeemart_sync_worker_default_30s_interval_and_window_cadence():
         if worker._stop_event.is_set():
             await awaitable
             return True
-        # Cancel wait immediately on cycle 1 without sleeping 30s
+        # Cancel wait immediately on cycle 1 without sleeping
         if hasattr(awaitable, "close"):
             awaitable.close()
         raise asyncio.TimeoutError
@@ -167,7 +167,7 @@ async def test_shopeemart_sync_worker_default_30s_interval_and_window_cadence():
         await worker._run_loop()
 
     assert seen_hours_back == [24, 2]
-    assert seen_timeouts[0] == 30
+    assert seen_timeouts[0] == 10
 
 
 @pytest.mark.asyncio
@@ -257,3 +257,93 @@ async def test_poll_recent_orders_paginates_and_skips_terminal_orders(db_session
     assert res["newly_created"] == 1
     assert res["status_synced"] == 1
     assert res["has_errors"] is False
+
+
+@pytest.mark.asyncio
+async def test_poll_recent_orders_skips_unchanged_enriched_orders_to_stay_fast(db_session: AsyncSession):
+    """Unchanged already-enriched orders (and orders already ahead in DB) skip redundant get_order_detail."""
+    ch = Channel(id="ch-sm-fast", code="SHOPEEMART", name="ShopeeMart", is_active=True)
+    store = Store(id="st-sm-fast", code="10006", name="NV Troi", is_active=True)
+    db_session.add_all([ch, store])
+    await db_session.flush()
+
+    now = datetime.now(timezone.utc)
+    db_session.add_all([
+        UnifiedOrder(
+            id="ord-same",
+            order_code="NAM-SM-SAME",
+            channel_id=ch.id,
+            store_id=store.id,
+            channel_order_id="SN_SAME",
+            status=UnifiedOrderStatus.PREPARING,
+            customer_name="Nguyen Van A",
+            order_time=now,
+        ),
+        UnifiedOrder(
+            id="ord-ahead",
+            order_code="NAM-SM-AHEAD",
+            channel_id=ch.id,
+            store_id=store.id,
+            channel_order_id="SN_AHEAD",
+            status=UnifiedOrderStatus.READY,
+            customer_name="Tran Thi B",
+            order_time=now,
+        ),
+        UnifiedOrder(
+            id="ord-changed",
+            order_code="NAM-SM-CHANGED",
+            channel_id=ch.id,
+            store_id=store.id,
+            channel_order_id="SN_CHANGED",
+            status=UnifiedOrderStatus.PREPARING,
+            customer_name="Le Van C",
+            order_time=now,
+        ),
+    ])
+    await db_session.commit()
+
+    adapter = ShopeeMartChannelAdapter()
+    captured_sns = []
+
+    async def _fake_get_order_list(**kwargs):
+        return {
+            "response": {
+                "order_list": [
+                    {"order_sn": "SN_SAME", "order_status": "PROCESSED"},      # unchanged -> skip
+                    {"order_sn": "SN_AHEAD", "order_status": "PROCESSED"},     # DB already READY -> skip
+                    {"order_sn": "SN_CHANGED", "order_status": "SHIPPED"},     # changed -> fetch
+                    {"order_sn": "SN_BRAND_NEW", "order_status": "PROCESSED"}, # new -> fetch
+                ],
+                "more": False,
+                "next_cursor": "",
+            }
+        }
+
+    async def _fake_webhook(headers, raw_body, db):
+        sn = json.loads(raw_body.decode("utf-8"))["data"]["order_sn"]
+        captured_sns.append(sn)
+        return {"code": 0, "created": sn == "SN_BRAND_NEW"}
+
+    with (
+        patch.object(ShopeeMartClient, "is_configured", True),
+        patch.object(shopeemart_client, "hydrate_from_db", new=AsyncMock()),
+        patch.object(shopeemart_client, "_pick_best_shop_id", side_effect=lambda s: s),
+        patch.object(shopeemart_client, "get_order_list", side_effect=_fake_get_order_list),
+        patch.object(adapter, "handle_order_webhook", side_effect=_fake_webhook),
+    ):
+        res = await adapter.poll_recent_orders(db=db_session, shop_id="1925850296", hours_back=2)
+
+    assert captured_sns == ["SN_CHANGED", "SN_BRAND_NEW"]
+    assert res["total_checked"] == 4
+    assert res["newly_created"] == 1
+    assert res["status_synced"] == 1
+
+
+def test_orders_html_monitors_and_alerts_for_shopeemart_preparing_orders():
+    """Verify frontend alert poller includes PREPARING orders and keeps background-tab alerts alive."""
+    from pathlib import Path
+
+    html = Path("app/templates/orders.html").read_text(encoding="utf-8")
+    assert "status=ACCEPTED,PREPARING" in html
+    assert "o.status !== 'PENDING' && o.status !== 'ACCEPTED' && o.status !== 'PREPARING'" in html
+    assert "visibilitychange" in html
