@@ -570,7 +570,11 @@ class HaravanClient:
         except HaravanAPIError as exc:
             body_low = (exc.response_body or exc.message or "").lower()
             if exc.status_code in (404, 422) and (
-                "cancel" in body_low or "already" in body_low or "closed" in body_low
+                "cancel" in body_low
+                or "already" in body_low
+                or "closed" in body_low
+                or "đã hủy" in body_low
+                or "đã huỷ" in body_low
             ):
                 return {"already_cancelled": True, "order_id": clean_id, "detail": exc.message}
             raise
