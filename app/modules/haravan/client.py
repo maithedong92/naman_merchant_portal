@@ -516,3 +516,61 @@ class HaravanClient:
             "/inventories/adjustorset.json",
             json_body=payload,
         )
+
+    async def list_webhooks(self) -> List[Dict[str, Any]]:
+        """
+        Inspect all webhooks registered on the Haravan store (`GET /webhooks.json`).
+        Used to audit potential unauthorized third-party listeners or outbound ZNS/SMS/shipping hooks.
+        """
+        data = await self._request_json_with_retry("GET", "/webhooks.json")
+        webhooks = data.get("webhooks") or []
+        return webhooks if isinstance(webhooks, list) else []
+
+    async def create_order(self, order_payload: Dict[str, Any]) -> Dict[str, Any]:
+        """
+        Create an order on Haravan (`POST /orders.json`).
+        Returns the created Haravan `order` dictionary.
+        """
+        data = await self._request_json_with_retry(
+            "POST",
+            "/orders.json",
+            json_body={"order": order_payload},
+        )
+        order = data.get("order")
+        if isinstance(order, dict):
+            return order
+        return data
+
+    async def cancel_order(
+        self,
+        order_id: str,
+        *,
+        reason: str = "other",
+        restock: bool = False,
+        email: bool = False,
+    ) -> Dict[str, Any]:
+        """
+        Cancel an order on Haravan (`POST /orders/{order_id}/cancel.json`).
+        Treats already-cancelled responses idempotently (`already_cancelled=True`).
+        """
+        clean_id = str(order_id or "").strip()
+        if not clean_id:
+            raise ValueError("order_id is required to cancel a Haravan order")
+        payload = {
+            "reason": str(reason or "other"),
+            "restock": bool(restock),
+            "email": bool(email),
+        }
+        try:
+            return await self._request_json_with_retry(
+                "POST",
+                f"/orders/{clean_id}/cancel.json",
+                json_body=payload,
+            )
+        except HaravanAPIError as exc:
+            body_low = (exc.response_body or exc.message or "").lower()
+            if exc.status_code in (404, 422) and (
+                "cancel" in body_low or "already" in body_low or "closed" in body_low
+            ):
+                return {"already_cancelled": True, "order_id": clean_id, "detail": exc.message}
+            raise

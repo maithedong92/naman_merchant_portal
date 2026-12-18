@@ -1,7 +1,7 @@
 import copy
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, Optional
-from sqlalchemy import DateTime, Index, JSON, Numeric, String
+from sqlalchemy import Boolean, DateTime, Index, JSON, Numeric, String
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -57,6 +57,13 @@ class HaravanOrder(Base):
         DateTime(timezone=True),
         default=lambda: datetime.now(timezone.utc),
         nullable=False,
+    )
+    is_decoy: Mapped[bool] = mapped_column(
+        Boolean,
+        default=False,
+        server_default="false",
+        nullable=False,
+        index=True,
     )
 
     @staticmethod

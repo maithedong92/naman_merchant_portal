@@ -135,7 +135,11 @@ class ReportService:
         to_dt = datetime.combine(to_date, time.max, tzinfo=VN_TZ).astimezone(timezone.utc) if to_date else None
 
         try:
-            stmt = select(HaravanOrder).order_by(HaravanOrder.haravan_created_at.desc().nullslast())
+            stmt = (
+                select(HaravanOrder)
+                .where(HaravanOrder.is_decoy.is_(False))
+                .order_by(HaravanOrder.haravan_created_at.desc().nullslast())
+            )
             if store_code:
                 stmt = stmt.where(HaravanOrder.assigned_store == str(store_code))
             if from_dt:

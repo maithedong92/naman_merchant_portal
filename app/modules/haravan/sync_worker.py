@@ -10,6 +10,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import get_settings
 from app.core.database import AsyncSessionLocal
+from app.models.haravan_decoy import HaravanDecoyOrder
 from app.models.haravan_order import HaravanOrder
 from app.modules.haravan.client import HaravanClient
 
@@ -224,6 +225,7 @@ class HaravanSyncWorker:
             return 0, unchanged, skipped
 
         existing_map: Dict[str, HaravanOrder] = {}
+        decoy_ids: set = set()
         candidate_ids = [oid for oid, _, _ in candidates]
         for idx in range(0, len(candidate_ids), 500):
             chunk = candidate_ids[idx : idx + 500]
@@ -232,15 +234,46 @@ class HaravanSyncWorker:
             ).scalars().all()
             for r in rows:
                 existing_map[str(r.id)] = r
+            try:
+                decoy_rows = (
+                    await db.execute(
+                        select(HaravanDecoyOrder.haravan_order_id).where(
+                            HaravanDecoyOrder.haravan_order_id.in_(chunk)
+                        )
+                    )
+                ).scalars().all()
+                for did in decoy_rows:
+                    decoy_ids.add(str(did))
+            except Exception:
+                pass
 
         now_utc = datetime.now(timezone.utc)
         processed = 0
         for oid, norm, fp in candidates:
             existing_row = existing_map.get(oid)
+            is_decoy_order = oid in decoy_ids or bool(existing_row and getattr(existing_row, "is_decoy", False))
             if existing_row is not None:
                 self._apply_existing_order_update(existing_row, norm, now_utc)
+                if is_decoy_order:
+                    existing_row.is_decoy = True
+                    existing_row.order_processing_status = "Đã hủy"
+                    existing_row.assigned_store = None
+                    decoy_internal = copy.deepcopy(existing_row.internal) if isinstance(existing_row.internal, dict) else {}
+                    decoy_internal["is_decoy"] = True
+                    decoy_internal["order_processing_status"] = "Đã hủy"
+                    decoy_internal["assigned_store"] = None
+                    decoy_internal.setdefault("cancel_reason", "Hệ thống lọc tự động (Decoy/Anti-Leak)")
+                    existing_row.internal = decoy_internal
             else:
                 default_internal = self._build_default_internal(norm, sync_method=sync_method)
+                if is_decoy_order:
+                    now_iso = now_utc.isoformat()
+                    default_internal["is_decoy"] = True
+                    default_internal["order_processing_status"] = "Đã hủy"
+                    default_internal["assigned_store"] = None
+                    default_internal["cancel_reason"] = "Hệ thống lọc tự động (Decoy/Anti-Leak)"
+                    default_internal["cancelled_by"] = "system_haravan_decoy"
+                    default_internal["cancelled_at"] = now_iso
                 mirrors = HaravanOrder.extract_mirror_fields(norm, default_internal)
                 new_row = HaravanOrder(
                     id=oid,
@@ -248,6 +281,7 @@ class HaravanSyncWorker:
                     payload=norm,
                     internal=default_internal,
                     synced_at=now_utc,
+                    is_decoy=is_decoy_order,
                 )
                 db.add(new_row)
                 existing_map[oid] = new_row

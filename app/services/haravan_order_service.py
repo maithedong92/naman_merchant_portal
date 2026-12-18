@@ -209,7 +209,7 @@ class HaravanOrderService:
         """Build base RBAC, store, source, and keyword clauses."""
         user_store = self._get_user_store(current_user)
         has_global_access = self._has_global_access(current_user, allow_read_only=allow_read_only)
-        clauses: List[Any] = []
+        clauses: List[Any] = [HaravanOrder.is_decoy.is_(False)]
 
         if not has_global_access:
             if not user_store:
