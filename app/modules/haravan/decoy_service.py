@@ -6,6 +6,7 @@ from urllib.parse import urlparse
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.config import get_settings
 from app.models.haravan_decoy import HaravanDecoyOrder, HaravanDecoySetting
 from app.models.haravan_inventory import HaravanInventorySyncSetting, HaravanVariantMapping
 from app.models.haravan_order import HaravanOrder
@@ -84,8 +85,25 @@ class HaravanDecoyService:
     - Evenly-paced next-day Haravan order cancellation (`restock=False, email=False`)
     """
 
-    def __init__(self, client: Optional[HaravanClient] = None):
-        self.client = client or HaravanClient()
+    def __init__(
+        self,
+        client: Optional[HaravanClient] = None,
+        inventory_client: Optional[HaravanClient] = None,
+    ):
+        settings = get_settings()
+        if client is not None:
+            self.client = client
+            self.inventory_client = inventory_client or client
+        else:
+            decoy_tok = str(getattr(settings, "HARAVAN_DECOY_TOKEN", "") or "").strip()
+            main_tok = str(getattr(settings, "HARAVAN_TOKEN", "") or "").strip()
+            self.client = HaravanClient(token=decoy_tok or main_tok)
+            self.inventory_client = inventory_client or HaravanClient(token=main_tok)
+
+    async def close(self) -> None:
+        await self.client.close()
+        if self.inventory_client is not self.client:
+            await self.inventory_client.close()
 
     async def get_or_create_settings(self, db: AsyncSession) -> HaravanDecoySetting:
         setting = (
@@ -201,7 +219,7 @@ class HaravanDecoyService:
 
     async def audit_haravan_webhooks(self) -> Dict[str, Any]:
         """Inspect all registered webhooks on the Haravan store to surface leak/third-party risks."""
-        webhooks = await self.client.list_webhooks()
+        webhooks = await self.inventory_client.list_webhooks()
         order_topics = []
         other_topics = []
         for wh in webhooks:
@@ -382,7 +400,7 @@ class HaravanDecoyService:
         if verify_inventory:
             location_id = await self._resolve_haravan_location_id(db)
             if location_id:
-                raw_before = await self.client.fetch_inventory_locations(location_id, variant_ids)
+                raw_before = await self.inventory_client.fetch_inventory_locations(location_id, variant_ids)
                 for vid in variant_ids:
                     before_inv[vid] = _extract_qty_pair(raw_before.get(vid))
 
@@ -403,7 +421,7 @@ class HaravanDecoyService:
         inv_zero_delta: Optional[bool] = None
         inv_deltas: List[Dict[str, Any]] = []
         if verify_inventory and location_id and before_inv:
-            raw_after = await self.client.fetch_inventory_locations(location_id, variant_ids)
+            raw_after = await self.inventory_client.fetch_inventory_locations(location_id, variant_ids)
             inv_zero_delta = True
             for vid in variant_ids:
                 b_avail, b_onhand = before_inv.get(vid, (None, None))

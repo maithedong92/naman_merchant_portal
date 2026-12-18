@@ -109,6 +109,7 @@ class Settings(BaseSettings):
     # Haravan Omnichannel Sync Settings
     HARAVAN_ENABLED: bool = True
     HARAVAN_TOKEN: str = ""
+    HARAVAN_DECOY_TOKEN: str = ""
     HARAVAN_BASE_URL: str = "https://apis.haravan.com/com"
     HARAVAN_SYNC_INTERVAL_SECONDS: int = 60
     HARAVAN_SYNC_LIMIT: int = 100

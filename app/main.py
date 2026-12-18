@@ -224,7 +224,7 @@ async def lifespan(app: FastAPI):
     await _stop_worker(haravan_decoy_worker)
     await _stop_worker(haravan_inventory_sync_worker)
     await _stop_worker(haravan_sync_worker)
-    await haravan_decoy_service.client.close()
+    await haravan_decoy_service.close()
     await haravan_inventory_sync_service.cancel_pending_debounced_syncs()
     await haravan_inventory_sync_service.client.close()
     from app.services.poppies_channel_push import cancel_pending_debounced_menu_syncs
