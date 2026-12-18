@@ -1,0 +1,585 @@
+{% extends "base.html" %}
+
+{% block title %}Haravan Anti-Leak Decoy - Nam An Merchant Portal{% endblock %}
+
+{% block content %}
+<div class="space-y-4">
+
+    <!-- Compact Header & Instant Power Controls -->
+    <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3.5 border-b border-slate-200">
+        <div>
+            <div class="flex flex-wrap items-center gap-2">
+                <h1 class="text-xl font-extrabold tracking-tight text-slate-900">
+                    Haravan Anti-Leak Decoy
+                </h1>
+                <span id="decoy-live-badge" class="inline-flex items-center px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-slate-100 text-slate-600 border border-slate-200">
+                    Đang tải...
+                </span>
+            </div>
+            <p class="text-xs font-medium text-slate-500 mt-0.5">
+                Theo dõi tiến độ tạo đơn nhiễu rải đều trên Haravan, tự ẩn &amp; hủy trên UMP, tự động hủy trên Haravan sau +24 giờ.
+            </p>
+        </div>
+
+        <div class="flex flex-wrap items-center gap-2 text-xs">
+            <button type="button" id="btn-toggle-live" class="px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold inline-flex items-center space-x-1.5 transition-all shadow-sm disabled:opacity-50">
+                <span id="btn-toggle-live-text">Bật Chạy Live</span>
+            </button>
+            <button type="button" id="btn-emergency-stop" class="px-3.5 py-2 rounded-xl bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 font-bold inline-flex items-center space-x-1.5 transition-all disabled:opacity-50">
+                <span>Dừng Khẩn Cấp</span>
+            </button>
+            <button type="button" id="btn-refresh-all" class="px-3 py-2 rounded-xl bg-white hover:bg-slate-50 text-slate-700 border border-slate-200 font-bold inline-flex items-center space-x-1.5 transition-all shadow-xs">
+                <svg id="refresh-spinner" class="w-4 h-4 text-slate-500" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15"/></svg>
+                <span>Làm mới</span>
+            </button>
+        </div>
+    </div>
+
+    <!-- Auto-Pause / Error Alert Banner -->
+    <div id="decoy-alert-banner" class="hidden rounded-2xl px-4 py-3 bg-rose-50 border border-rose-200 text-xs text-rose-800 flex flex-wrap items-center justify-between gap-2">
+        <div id="decoy-alert-text" class="font-semibold"></div>
+        <button type="button" id="btn-reset-errors" class="px-3 py-1 rounded-xl bg-white border border-rose-200 hover:bg-rose-100 text-rose-700 font-bold transition-colors">
+            Xóa cảnh báo lỗi
+        </button>
+    </div>
+
+    <!-- KPI & Progress Strip -->
+    <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+        <!-- Today Progress -->
+        <div class="bg-white rounded-2xl p-4 border border-slate-200/80 shadow-xs space-y-2">
+            <div class="flex items-center justify-between text-xs">
+                <span class="font-bold text-slate-500 uppercase text-[11px]">Tiến độ hôm nay (VN)</span>
+                <span id="kpi-today-pct" class="font-mono font-bold text-emerald-700">0%</span>
+            </div>
+            <div class="flex items-baseline space-x-1.5 tabular-nums">
+                <span id="kpi-today-created" class="text-2xl font-extrabold font-mono text-slate-900">0</span>
+                <span class="text-xs font-mono text-slate-400">/ <span id="kpi-today-target">1000</span></span>
+            </div>
+            <div class="w-full h-2 rounded-full bg-slate-100 overflow-hidden">
+                <div id="kpi-today-bar" style="width: 0%;" class="h-full rounded-full bg-emerald-600 transition-all"></div>
+            </div>
+            <div class="text-[11px] text-slate-500">
+                Còn lại hôm nay: <strong id="kpi-today-remaining" class="font-mono text-slate-800">0</strong> đơn
+            </div>
+        </div>
+
+        <!-- Pending Next-Day Cancel -->
+        <div class="bg-white rounded-2xl p-4 border border-slate-200/80 shadow-xs space-y-1.5">
+            <div class="font-bold text-slate-500 uppercase text-[11px]">Đang chờ hủy (+24h)</div>
+            <div class="text-2xl font-extrabold font-mono text-amber-700 tabular-nums" id="kpi-pending-cancel">0</div>
+            <div class="text-[11px] text-slate-500">
+                Đã đến hạn hủy ngay: <strong id="kpi-due-cancel" class="font-mono text-slate-900">0</strong> đơn
+            </div>
+            <div class="text-[11px] text-slate-400">
+                Tạo gần nhất: <span id="meta-last-created" class="font-mono">--</span>
+            </div>
+        </div>
+
+        <!-- Cancelled on Haravan -->
+        <div class="bg-white rounded-2xl p-4 border border-slate-200/80 shadow-xs space-y-1.5">
+            <div class="font-bold text-slate-500 uppercase text-[11px]">Đã hủy trên Haravan</div>
+            <div class="text-2xl font-extrabold font-mono text-emerald-700 tabular-nums" id="kpi-total-cancelled">0</div>
+            <div class="text-[11px] text-slate-500">
+                Lỗi hủy tồn đọng: <strong id="kpi-cancel-failed" class="font-mono text-rose-700">0</strong>
+            </div>
+            <div class="text-[11px] text-slate-400">
+                Hủy gần nhất: <span id="meta-last-cancelled" class="font-mono">--</span>
+            </div>
+        </div>
+
+        <!-- Phone Pool & Health -->
+        <div class="bg-white rounded-2xl p-4 border border-slate-200/80 shadow-xs space-y-1.5">
+            <div class="font-bold text-slate-500 uppercase text-[11px]">Kho SĐT &amp; Sức khỏe</div>
+            <div class="text-2xl font-extrabold font-mono text-slate-900 tabular-nums" id="kpi-phone-pool">0</div>
+            <div class="text-[11px] text-slate-500">
+                Lỗi liên tiếp: <strong id="kpi-consecutive-errors" class="font-mono text-slate-800">0</strong> / 5
+            </div>
+            <div class="text-[11px] text-slate-400">
+                Cập nhật bởi: <span id="meta-updated-by" class="font-mono">--</span>
+            </div>
+        </div>
+    </div>
+
+    <!-- Settings & Quick Actions Grid -->
+    <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
+        <!-- Settings Form -->
+        <div class="bg-white rounded-2xl p-4 border border-slate-200/80 shadow-xs space-y-3">
+            <div class="flex items-center justify-between border-b border-slate-100 pb-3">
+                <h2 class="text-sm font-extrabold text-slate-900">Cấu Hình Nhịp Tạo &amp; Hủy Tự Động</h2>
+                <span class="text-[11px] text-slate-400 font-mono">SuperAdmin Only</span>
+            </div>
+
+            <form id="decoy-settings-form" class="space-y-3 text-xs">
+                <div class="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                    <div>
+                        <label for="input-daily-target" class="block font-bold text-slate-700 text-[11px] mb-1">Mục tiêu / ngày</label>
+                        <input type="number" id="input-daily-target" min="1" max="1000" required class="w-full px-3 py-2 rounded-xl bg-slate-50 border border-slate-200 font-mono font-bold text-slate-900 focus:bg-white focus:border-emerald-600 focus:outline-none">
+                    </div>
+                    <div>
+                        <label for="input-cancel-delay" class="block font-bold text-slate-700 text-[11px] mb-1">Hủy sau (giờ)</label>
+                        <input type="number" id="input-cancel-delay" min="12" max="72" required class="w-full px-3 py-2 rounded-xl bg-slate-50 border border-slate-200 font-mono font-bold text-slate-900 focus:bg-white focus:border-emerald-600 focus:outline-none">
+                    </div>
+                    <div>
+                        <label for="input-cancel-mode" class="block font-bold text-slate-700 text-[11px] mb-1">Chế độ hủy</label>
+                        <select id="input-cancel-mode" class="w-full px-3 py-2 rounded-xl bg-slate-50 border border-slate-200 font-semibold text-slate-900 focus:bg-white focus:border-emerald-600 focus:outline-none">
+                            <option value="ROLLING_24H">Rải đều +24h (ROLLING_24H)</option>
+                            <option value="NEXT_DAY_ICT">Sang ngày mới VN (NEXT_DAY_ICT)</option>
+                        </select>
+                    </div>
+                </div>
+
+                <div class="flex flex-wrap items-center gap-4 pt-1">
+                    <label class="inline-flex items-center space-x-2 cursor-pointer font-semibold text-slate-800">
+                        <input type="checkbox" id="chk-enabled" class="rounded border-slate-300 text-emerald-600 focus:ring-emerald-500">
+                        <span>Bật Worker Tự Động</span>
+                    </label>
+                    <label class="inline-flex items-center space-x-2 cursor-pointer font-semibold text-slate-700">
+                        <input type="checkbox" id="chk-dry-run" class="rounded border-slate-300 text-amber-600 focus:ring-emerald-500">
+                        <span>Chế độ Dry-Run (không gửi thật)</span>
+                    </label>
+                </div>
+
+                <div>
+                    <label for="input-append-phones" class="block font-bold text-slate-700 text-[11px] mb-1">Bổ sung thêm SĐT vào pool (tùy chọn — mỗi dòng hoặc cách nhau dấu phẩy)</label>
+                    <textarea id="input-append-phones" rows="2" placeholder="0901234567, 0908765432..." class="w-full px-3 py-2 rounded-xl bg-slate-50 border border-slate-200 font-mono text-xs text-slate-900 placeholder-slate-400 focus:bg-white focus:border-emerald-600 focus:outline-none"></textarea>
+                </div>
+
+                <div class="flex items-center justify-end gap-2 pt-1">
+                    <button type="submit" id="btn-save-settings" class="px-4 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-white font-bold transition-all shadow-sm disabled:opacity-50">
+                        Lưu Cấu Hình
+                    </button>
+                </div>
+            </form>
+        </div>
+
+        <!-- Quick Manual Operations & Test Output -->
+        <div class="bg-white rounded-2xl p-4 border border-slate-200/80 shadow-xs space-y-3 flex flex-col">
+            <div class="flex items-center justify-between border-b border-slate-100 pb-3">
+                <h2 class="text-sm font-extrabold text-slate-900">Kiểm Tra &amp; Điều Hành Thủ Công</h2>
+                <span class="text-[11px] text-slate-400">An toàn tồn kho (bypass)</span>
+            </div>
+
+            <div class="flex flex-wrap gap-2 text-xs">
+                <button type="button" id="btn-test-dry" class="px-3 py-2 rounded-xl bg-sky-50 hover:bg-sky-100 text-sky-800 border border-sky-200 font-bold transition-colors disabled:opacity-50">
+                    Xem Mẫu (Dry-Run)
+                </button>
+                <button type="button" id="btn-test-live" class="px-3 py-2 rounded-xl bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-200 font-bold transition-colors disabled:opacity-50">
+                    Tạo Thử 1 Đơn Canary (0-Delta)
+                </button>
+                <button type="button" id="btn-cancel-due" class="px-3 py-2 rounded-xl bg-white hover:bg-slate-50 text-slate-700 border border-slate-200 font-bold transition-colors disabled:opacity-50">
+                    Hủy Đơn Đến Hạn Ngay
+                </button>
+            </div>
+
+            <div class="flex-1 bg-slate-50 rounded-xl border border-slate-200/80 p-3 text-[11px] font-mono text-slate-700 overflow-x-auto overflow-y-auto max-h-48" id="manual-action-output">
+                Sẵn sàng kiểm tra — bấm "Xem Mẫu (Dry-Run)" hoặc "Tạo Thử 1 Đơn Canary" để kiểm chứng ngay.
+            </div>
+        </div>
+    </div>
+
+    <!-- Decoy Orders History Table -->
+    <div class="bg-white rounded-2xl border border-slate-200/80 shadow-xs overflow-hidden">
+        <div class="px-4 py-3 border-b border-slate-100 bg-slate-50/70 flex flex-wrap items-center justify-between gap-2 text-xs">
+            <div class="font-extrabold text-slate-900">Nhật Ký Đơn Nhiễu Đã Tạo &amp; Hẹn Hủy</div>
+            <div class="flex items-center gap-2">
+                <select id="filter-decoy-status" class="px-3 py-1.5 rounded-xl bg-white border border-slate-200 text-xs font-semibold text-slate-800 focus:outline-none">
+                    <option value="">Tất cả trạng thái</option>
+                    <option value="CREATED">Đang chờ hủy trên Haravan (+24h)</option>
+                    <option value="CANCELLED_ON_HARAVAN">Đã hủy trên Haravan</option>
+                    <option value="CANCEL_FAILED">Lỗi hủy Haravan</option>
+                </select>
+            </div>
+        </div>
+
+        <div class="overflow-x-auto">
+            <table class="w-full text-left text-xs">
+                <thead>
+                    <tr class="bg-slate-50/80 text-[11px] font-bold text-slate-500 uppercase tracking-wider border-b border-slate-200">
+                        <th class="py-2.5 px-4">Mã Đơn Haravan</th>
+                        <th class="py-2.5 px-4">Khách Hàng / SĐT</th>
+                        <th class="py-2.5 px-4 text-right">Giá Trị</th>
+                        <th class="py-2.5 px-4 text-center">Tồn 0-Delta</th>
+                        <th class="py-2.5 px-4">Tạo Lúc</th>
+                        <th class="py-2.5 px-4">Hẹn Hủy Haravan</th>
+                        <th class="py-2.5 px-4 text-center">Trạng Thái</th>
+                        <th class="py-2.5 px-4 text-center">Thao Tác</th>
+                    </tr>
+                </thead>
+                <tbody id="decoy-orders-tbody" class="divide-y divide-slate-100 tabular-nums">
+                    <tr>
+                        <td colspan="8" class="py-8 text-center text-slate-400">Đang tải nhật ký đơn...</td>
+                    </tr>
+                </tbody>
+            </table>
+        </div>
+
+        <div id="decoy-pagination" class="px-4 py-3 bg-slate-50/60 border-t border-slate-200 flex flex-wrap items-center justify-between gap-2 text-xs text-slate-500">
+            <div>Tổng: <strong id="decoy-total-count" class="font-mono text-slate-900">0</strong> đơn</div>
+            <div class="flex items-center space-x-2">
+                <button type="button" id="btn-decoy-prev" class="px-3 py-1.5 rounded-xl bg-white border border-slate-200 hover:bg-slate-100 text-slate-700 font-bold disabled:opacity-40">Trang trước</button>
+                <span id="decoy-page-label" class="font-mono font-bold text-slate-900">Trang 1</span>
+                <button type="button" id="btn-decoy-next" class="px-3 py-1.5 rounded-xl bg-white border border-slate-200 hover:bg-slate-100 text-slate-700 font-bold disabled:opacity-40">Trang sau</button>
+            </div>
+        </div>
+    </div>
+
+</div>
+{% endblock %}
+
+{% block extra_scripts %}
+<script>
+(function() {
+    let currentStatusFilter = "";
+    let currentPage = 1;
+    const pageSize = 25;
+    let lastSettings = null;
+    let autoRefreshTimer = null;
+
+    function escapeHtml(val) {
+        return String(val == null ? "" : val)
+            .replace(/&/g, "&amp;")
+            .replace(/</g, "&lt;")
+            .replace(/>/g, "&gt;")
+            .replace(/"/g, "&quot;")
+            .replace(/'/g, "&#39;");
+    }
+
+    function formatVND(val) {
+        const num = Number(val || 0);
+        if (!Number.isFinite(num)) return "0đ";
+        return Math.round(num).toLocaleString("vi-VN") + "đ";
+    }
+
+    function formatTime(iso) {
+        if (!iso) return "--";
+        const d = new Date(iso);
+        if (Number.isNaN(d.getTime())) return String(iso);
+        return d.toLocaleString("vi-VN", {
+            day: "2-digit",
+            month: "2-digit",
+            hour: "2-digit",
+            minute: "2-digit",
+            second: "2-digit",
+        });
+    }
+
+    function statusBadge(st) {
+        const s = String(st || "").toUpperCase();
+        if (s === "CANCELLED_ON_HARAVAN") {
+            return '<span class="px-2 py-0.5 rounded-full text-[11px] font-bold bg-emerald-50 text-emerald-700 border border-emerald-200">Đã hủy Haravan</span>';
+        }
+        if (s === "CREATED") {
+            return '<span class="px-2 py-0.5 rounded-full text-[11px] font-bold bg-amber-50 text-amber-800 border border-amber-200">Chờ hủy +24h</span>';
+        }
+        if (s === "CANCEL_FAILED") {
+            return '<span class="px-2 py-0.5 rounded-full text-[11px] font-bold bg-rose-50 text-rose-700 border border-rose-200">Lỗi hủy</span>';
+        }
+        return `<span class="px-2 py-0.5 rounded-full text-[11px] font-bold bg-slate-100 text-slate-600 border border-slate-200">${escapeHtml(s || "--")}</span>`;
+    }
+
+    function renderStatus(data) {
+        const s = (data && data.settings) || {};
+        const m = (data && data.metrics) || {};
+        lastSettings = s;
+
+        const badge = document.getElementById("decoy-live-badge");
+        const toggleBtn = document.getElementById("btn-toggle-live");
+        const toggleTxt = document.getElementById("btn-toggle-live-text");
+
+        const isLive = Boolean(s.enabled) && !Boolean(s.dry_run);
+        const isDryEnabled = Boolean(s.enabled) && Boolean(s.dry_run);
+
+        if (isLive) {
+            badge.textContent = "ĐANG CHẠY LIVE";
+            badge.className = "inline-flex items-center px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-emerald-50 text-emerald-700 border border-emerald-200";
+            toggleBtn.className = "px-3.5 py-2 rounded-xl bg-amber-100 hover:bg-amber-200 text-amber-900 border border-amber-300 font-bold inline-flex items-center space-x-1.5 transition-all shadow-sm disabled:opacity-50";
+            toggleTxt.textContent = "Tạm Dừng Chạy Live";
+        } else if (isDryEnabled) {
+            badge.textContent = "CHẾ ĐỘ DRY-RUN";
+            badge.className = "inline-flex items-center px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-amber-50 text-amber-800 border border-amber-200";
+            toggleBtn.className = "px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold inline-flex items-center space-x-1.5 transition-all shadow-sm disabled:opacity-50";
+            toggleTxt.textContent = "Chuyển Sang Bật Live";
+        } else {
+            badge.textContent = s.auto_paused_reason ? "ĐÃ TẠM DỪNG (AUTO-PAUSED)" : "ĐANG TẮT";
+            badge.className = s.auto_paused_reason
+                ? "inline-flex items-center px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-rose-50 text-rose-700 border border-rose-200"
+                : "inline-flex items-center px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-slate-100 text-slate-600 border border-slate-200";
+            toggleBtn.className = "px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold inline-flex items-center space-x-1.5 transition-all shadow-sm disabled:opacity-50";
+            toggleTxt.textContent = "Bật Chạy Live";
+        }
+
+        const alertBanner = document.getElementById("decoy-alert-banner");
+        const alertText = document.getElementById("decoy-alert-text");
+        if (s.auto_paused_reason || s.last_error) {
+            alertText.textContent = s.auto_paused_reason || ("Lỗi gần nhất: " + s.last_error);
+            alertBanner.classList.remove("hidden");
+        } else {
+            alertBanner.classList.add("hidden");
+        }
+
+        const created = Number(m.created_today_ict || 0);
+        const target = Math.max(1, Number(m.daily_target || s.daily_target || 1000));
+        const pct = Math.min(100, Math.round((created / target) * 100));
+
+        document.getElementById("kpi-today-created").textContent = created.toLocaleString("vi-VN");
+        document.getElementById("kpi-today-target").textContent = target.toLocaleString("vi-VN");
+        document.getElementById("kpi-today-pct").textContent = pct + "%";
+        document.getElementById("kpi-today-bar").style.width = pct + "%";
+        document.getElementById("kpi-today-remaining").textContent = Number(m.remaining_today_ict || 0).toLocaleString("vi-VN");
+
+        document.getElementById("kpi-pending-cancel").textContent = Number(m.pending_haravan_cancel || 0).toLocaleString("vi-VN");
+        document.getElementById("kpi-due-cancel").textContent = Number(m.due_haravan_cancel_now || 0).toLocaleString("vi-VN");
+        document.getElementById("kpi-total-cancelled").textContent = Number(m.total_cancelled_on_haravan || 0).toLocaleString("vi-VN");
+        document.getElementById("kpi-cancel-failed").textContent = Number(m.total_cancel_failed || 0).toLocaleString("vi-VN");
+        document.getElementById("kpi-phone-pool").textContent = Number(s.owned_phone_pool_count || 0).toLocaleString("vi-VN");
+        document.getElementById("kpi-consecutive-errors").textContent = String(s.consecutive_errors || 0);
+        document.getElementById("meta-last-created").textContent = formatTime(s.last_created_at);
+        document.getElementById("meta-last-cancelled").textContent = formatTime(s.last_cancelled_at);
+        document.getElementById("meta-updated-by").textContent = s.updated_by || "--";
+
+        // Sync form inputs
+        document.getElementById("input-daily-target").value = target;
+        document.getElementById("input-cancel-delay").value = Number(s.cancel_delay_hours || 24);
+        document.getElementById("input-cancel-mode").value = s.cancel_mode || "ROLLING_24H";
+        document.getElementById("chk-enabled").checked = Boolean(s.enabled);
+        document.getElementById("chk-dry-run").checked = Boolean(s.dry_run);
+    }
+
+    function renderOrders(data) {
+        const tbody = document.getElementById("decoy-orders-tbody");
+        const items = (data && data.items) || [];
+        const total = Number((data && data.total) || 0);
+        const totalPages = Math.max(1, Math.ceil(total / pageSize));
+
+        document.getElementById("decoy-total-count").textContent = total.toLocaleString("vi-VN");
+        document.getElementById("decoy-page-label").textContent = `Trang ${currentPage} / ${totalPages}`;
+        document.getElementById("btn-decoy-prev").disabled = currentPage <= 1;
+        document.getElementById("btn-decoy-next").disabled = currentPage >= totalPages;
+
+        if (!items.length) {
+            tbody.innerHTML = '<tr><td colspan="8" class="py-8 text-center text-slate-400">Chưa có đơn nhiễu nào trong mục này.</td></tr>';
+            return;
+        }
+
+        tbody.innerHTML = items.map((it) => {
+            const canCancel = it.status === "CREATED" || it.status === "CANCEL_FAILED";
+            const deltaHtml = it.inventory_verified_zero_delta === true
+                ? '<span class="text-emerald-700 font-bold">OK (0)</span>'
+                : (it.inventory_verified_zero_delta === false
+                    ? '<span class="text-rose-700 font-bold">Lệch</span>'
+                    : '<span class="text-slate-400">Bypass</span>');
+            const errHtml = it.last_error
+                ? `<div class="text-[10px] text-rose-600 truncate max-w-xs" title="${escapeHtml(it.last_error)}">${escapeHtml(it.last_error)}</div>`
+                : "";
+            const actionHtml = canCancel
+                ? `<button type="button" data-cancel-id="${escapeHtml(it.haravan_order_id)}" class="btn-force-cancel px-2.5 py-1 rounded-lg bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 text-[11px] font-bold transition-colors">Hủy ngay</button>`
+                : '<span class="text-[11px] text-slate-400">Đã xong</span>';
+            return `
+                <tr class="hover:bg-slate-50 transition-colors">
+                    <td class="py-2.5 px-4 font-mono">
+                        <div class="font-bold text-slate-900">${escapeHtml(it.haravan_order_number || "--")}</div>
+                        <div class="text-[10px] text-slate-400">${escapeHtml(it.haravan_order_id)}</div>
+                    </td>
+                    <td class="py-2.5 px-4">
+                        <div class="font-bold text-slate-800">${escapeHtml(it.customer_name || "--")}</div>
+                        <div class="text-[11px] font-mono text-slate-500">${escapeHtml(it.customer_phone || "--")}</div>
+                    </td>
+                    <td class="py-2.5 px-4 text-right font-mono">
+                        <div class="font-bold text-slate-900">${formatVND(it.total_price)}</div>
+                        <div class="text-[10px] text-slate-400">${Number(it.item_count || 0)} món</div>
+                    </td>
+                    <td class="py-2.5 px-4 text-center text-[11px]">${deltaHtml}</td>
+                    <td class="py-2.5 px-4 font-mono text-[11px] text-slate-600">${formatTime(it.created_at)}</td>
+                    <td class="py-2.5 px-4 font-mono text-[11px] text-slate-600">
+                        <div>${formatTime(it.cancel_after_at)}</div>
+                        ${it.cancelled_on_haravan_at ? `<div class="text-[10px] text-emerald-700">Đã hủy: ${formatTime(it.cancelled_on_haravan_at)}</div>` : ""}
+                    </td>
+                    <td class="py-2.5 px-4 text-center">
+                        ${statusBadge(it.status)}
+                        ${errHtml}
+                    </td>
+                    <td class="py-2.5 px-4 text-center">${actionHtml}</td>
+                </tr>
+            `;
+        }).join("");
+    }
+
+    async function loadStatus() {
+        const res = await authFetch("/api/v1/haravan/decoy/status");
+        const json = await res.json().catch(() => ({}));
+        if (res.ok && json.success) {
+            renderStatus(json.data);
+        } else if (typeof showToast === "function") {
+            showToast(json.detail || json.message || "Không thể tải trạng thái Haravan Decoy", "error");
+        }
+    }
+
+    async function loadOrders() {
+        let url = `/api/v1/haravan/decoy/orders?page=${currentPage}&page_size=${pageSize}`;
+        if (currentStatusFilter) url += `&status=${encodeURIComponent(currentStatusFilter)}`;
+        const res = await authFetch(url);
+        const json = await res.json().catch(() => ({}));
+        if (res.ok && json.success) {
+            renderOrders(json.data);
+        }
+    }
+
+    async function refreshAll() {
+        const sp = document.getElementById("refresh-spinner");
+        if (sp) sp.classList.add("animate-spin");
+        try {
+            await Promise.all([loadStatus(), loadOrders()]);
+        } finally {
+            if (sp) sp.classList.remove("animate-spin");
+        }
+    }
+
+    async function patchSettings(body, okMsg) {
+        const res = await authFetch("/api/v1/haravan/decoy/settings", {
+            method: "PATCH",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify(body),
+        });
+        const json = await res.json().catch(() => ({}));
+        if (res.ok && json.success) {
+            if (typeof showToast === "function") showToast(okMsg || "Đã cập nhật cấu hình thành công", "success");
+            await refreshAll();
+        } else if (typeof showToast === "function") {
+            showToast(json.detail || json.message || "Cập nhật cấu hình thất bại", "error");
+        }
+    }
+
+    async function runTestOne(dryRun) {
+        const out = document.getElementById("manual-action-output");
+        if (!dryRun && !confirm("Tạo 1 đơn Canary thật trên Haravan để kiểm tra 0-delta tồn kho?")) return;
+        out.textContent = dryRun ? "Đang sinh payload Dry-Run..." : "Đang tạo 1 đơn Canary thật và kiểm tra tồn kho Haravan...";
+        try {
+            const res = await authFetch("/api/v1/haravan/decoy/test-one", {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({ dry_run: dryRun, verify_inventory: true }),
+            });
+            const json = await res.json().catch(() => ({}));
+            out.textContent = JSON.stringify(json.data || json, null, 2);
+            if (res.ok && json.success) {
+                if (typeof showToast === "function") showToast(json.message || "Hoàn tất kiểm tra", "success");
+                if (!dryRun) await refreshAll();
+            } else if (typeof showToast === "function") {
+                showToast(json.detail || json.message || "Lỗi khi chạy thử", "error");
+            }
+        } catch (ex) {
+            out.textContent = "Lỗi kết nối: " + (ex.message || ex);
+        }
+    }
+
+    async function runCancelDue(forceOrderId) {
+        const out = document.getElementById("manual-action-output");
+        const payload = forceOrderId ? { force_haravan_order_id: forceOrderId } : { max_batch: 20 };
+        out.textContent = forceOrderId ? `Đang hủy đơn ${forceOrderId} trên Haravan...` : "Đang hủy lô đơn đã đến hạn +24h trên Haravan...";
+        try {
+            const res = await authFetch("/api/v1/haravan/decoy/cancel-due", {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify(payload),
+            });
+            const json = await res.json().catch(() => ({}));
+            out.textContent = JSON.stringify(json.data || json, null, 2);
+            if (res.ok && json.success) {
+                if (typeof showToast === "function") showToast(json.message || "Đã hủy trên Haravan", "success");
+                await refreshAll();
+            } else if (typeof showToast === "function") {
+                showToast(json.detail || json.message || "Lỗi khi hủy đơn", "error");
+            }
+        } catch (ex) {
+            out.textContent = "Lỗi kết nối: " + (ex.message || ex);
+        }
+    }
+
+    // Bind events cleanly
+    document.getElementById("btn-refresh-all").addEventListener("click", refreshAll);
+
+    document.getElementById("btn-toggle-live").addEventListener("click", async () => {
+        const isCurrentlyLive = Boolean(lastSettings && lastSettings.enabled && !lastSettings.dry_run);
+        if (isCurrentlyLive) {
+            await patchSettings({ enabled: false }, "Đã tạm dừng luồng tạo đơn nhiễu.");
+        } else {
+            if (!confirm("Bật chạy LIVE tạo đơn nhiễu rải đều trên Haravan?")) return;
+            await patchSettings({ enabled: true, dry_run: false, reset_errors: true }, "Đã bật chạy LIVE thành công!");
+        }
+    });
+
+    document.getElementById("btn-emergency-stop").addEventListener("click", async () => {
+        if (!confirm("Xác nhận DỪNG KHẨN CẤP luồng tạo đơn nhiễu ngay lập tức?")) return;
+        const res = await authFetch("/api/v1/haravan/decoy/emergency-stop", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ reason: "SuperAdmin dừng khẩn cấp từ UI" }),
+        });
+        const json = await res.json().catch(() => ({}));
+        if (res.ok && json.success) {
+            if (typeof showToast === "function") showToast("Đã dừng khẩn cấp thành công!", "warning");
+            await refreshAll();
+        }
+    });
+
+    document.getElementById("btn-reset-errors").addEventListener("click", async () => {
+        await patchSettings({ reset_errors: true }, "Đã xóa trạng thái lỗi.");
+    });
+
+    document.getElementById("decoy-settings-form").addEventListener("submit", async (ev) => {
+        ev.preventDefault();
+        const rawPhones = document.getElementById("input-append-phones").value.trim();
+        const appendList = rawPhones
+            ? rawPhones.split(/[\r\n,;\t ]+/).map((s) => s.trim()).filter(Boolean)
+            : null;
+        const body = {
+            daily_target: Number(document.getElementById("input-daily-target").value),
+            cancel_delay_hours: Number(document.getElementById("input-cancel-delay").value),
+            cancel_mode: document.getElementById("input-cancel-mode").value,
+            enabled: document.getElementById("chk-enabled").checked,
+            dry_run: document.getElementById("chk-dry-run").checked,
+        };
+        if (appendList && appendList.length) {
+            body.append_phone_pool = appendList;
+        }
+        await patchSettings(body, "Đã lưu cấu hình Haravan Decoy!");
+        document.getElementById("input-append-phones").value = "";
+    });
+
+    document.getElementById("btn-test-dry").addEventListener("click", () => runTestOne(true));
+    document.getElementById("btn-test-live").addEventListener("click", () => runTestOne(false));
+    document.getElementById("btn-cancel-due").addEventListener("click", () => runCancelDue(null));
+
+    document.getElementById("filter-decoy-status").addEventListener("change", (ev) => {
+        currentStatusFilter = ev.target.value;
+        currentPage = 1;
+        loadOrders();
+    });
+
+    document.getElementById("btn-decoy-prev").addEventListener("click", () => {
+        if (currentPage > 1) {
+            currentPage -= 1;
+            loadOrders();
+        }
+    });
+    document.getElementById("btn-decoy-next").addEventListener("click", () => {
+        currentPage += 1;
+        loadOrders();
+    });
+
+    document.getElementById("decoy-orders-tbody").addEventListener("click", (ev) => {
+        const btn = ev.target.closest(".btn-force-cancel");
+        if (!btn) return;
+        const oid = btn.getAttribute("data-cancel-id");
+        if (oid && confirm(`Hủy ngay đơn Haravan ${oid}?`)) {
+            runCancelDue(oid);
+        }
+    });
+
+    document.addEventListener("DOMContentLoaded", () => {
+        refreshAll();
+        autoRefreshTimer = setInterval(refreshAll, 30000);
+    });
+})();
+</script>
+{% endblock %}

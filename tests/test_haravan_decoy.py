@@ -325,3 +325,63 @@ async def test_circuit_breaker_on_403_and_api_rbac_and_webhook_audit(db_session:
         assert r_bad.status_code == 400
     finally:
         app.dependency_overrides.clear()
+
+
+def test_haravan_decoy_web_route_rbac_and_template_validity():
+    """SuperAdmin-only /admin/haravan-decoy renders interactive JS and 100% compiled Tailwind CSS."""
+    import re
+    from pathlib import Path
+
+    client = TestClient(app)
+
+    # Unauthenticated -> redirect to /admin/login
+    r_unauth = client.get("/admin/haravan-decoy", follow_redirects=False)
+    assert r_unauth.status_code == 302
+    assert "/admin/login" in r_unauth.headers["location"]
+
+    staff_user = User(
+        id="staff-web-1",
+        username="staff1",
+        email="s@naman.vn",
+        hashed_password="x",
+        role=UserRole.STAFF.value,
+        is_superuser=False,
+        is_active=True,
+    )
+    super_user = User(
+        id="sa-web-1",
+        username="superadmin",
+        email="sa@naman.vn",
+        hashed_password="x",
+        role=UserRole.SUPER_ADMIN.value,
+        is_superuser=True,
+        is_active=True,
+    )
+
+    with patch("app.web.router._get_authenticated_web_user", new=AsyncMock(return_value=staff_user)):
+        r_staff = client.get("/admin/haravan-decoy", follow_redirects=False)
+    assert r_staff.status_code == 302
+    assert "/admin/orders" in r_staff.headers["location"]
+
+    with patch("app.web.router._get_authenticated_web_user", new=AsyncMock(return_value=super_user)):
+        r_ok = client.get("/admin/haravan-decoy")
+    assert r_ok.status_code == 200
+    assert "Haravan Anti-Leak Decoy" in r_ok.text
+    assert "async function loadStatus" in r_ok.text
+    assert "/api/v1/haravan/decoy/status" in r_ok.text
+
+    src = Path("app/templates/haravan_decoy.html").read_text(encoding="utf-8")
+    assert "{% block extra_scripts %}" in src
+    assert "{% block extra_js %}" not in src
+
+    css = Path("app/static/css/tailwind.css").read_text(encoding="utf-8")
+    html_only = src.split("<script>")[0]
+    missing = []
+    for m in re.findall(r'class="([^"]+)"', html_only):
+        for tok in m.split():
+            if any(ch in tok for ch in "{}$") or tok == "btn-force-cancel":
+                continue
+            escaped = re.sub(r"([:/.\[\]%!()])", r"\\\1", tok)
+            if f".{escaped}" not in css and f".{tok}" not in css:
+                missing.append(tok)
+    assert missing == [], f"Uncompiled Tailwind classes in haravan_decoy.html: {missing}"

@@ -225,6 +225,21 @@ async def users_management_page(
     return _render_protected_page(request, "users.html", "users")
 
 
+@web_router.get("/haravan-decoy", response_class=HTMLResponse)
+@web_router.get("/admin/haravan-decoy", response_class=HTMLResponse)
+async def haravan_decoy_page(
+    request: Request,
+    db: Optional[AsyncSession] = Depends(get_optional_db),
+):
+    """Serve Haravan Anti-Leak Decoy Control & Reporting Dashboard (SUPER_ADMIN only)."""
+    user = await _get_authenticated_web_user(request, db)
+    if not user:
+        return _login_redirect(request)
+    if not _is_super_admin(user):
+        return RedirectResponse(url="/admin/orders", status_code=302, headers=NO_STORE_HEADERS)
+    return _render_protected_page(request, "haravan_decoy.html", "haravan_decoy")
+
+
 @web_router.get("/admin/login", response_class=HTMLResponse)
 async def admin_login_page(
     request: Request,
