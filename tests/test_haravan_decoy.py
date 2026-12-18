@@ -89,17 +89,18 @@ def test_generator_strict_owned_phone_pool_and_bypass_invariants():
     owned = normalize_phone_pool(["+84 901.234.567", "0901234567", "84908765432", "bad-phone"])
     assert owned == ["0901234567", "0908765432"]
 
-    # 200 generated live payloads strictly draw ONLY from owned pool & safe .invalid emails
+    # 200 generated live payloads strictly draw ONLY from owned pool with realistic email/address/note
     for _ in range(200):
         pl = build_decoy_order_payload(owned_phone_pool=owned, catalog_variants=catalog, dry_run=False)
         assert pl["customer"]["phone"] in owned
         assert pl["shipping_address"]["phone"] == pl["customer"]["phone"]
-        assert pl["email"].endswith("@naman-decoy.invalid")
+        assert "@" in pl["email"] and "decoy" not in pl["email"].lower() and ".invalid" not in pl["email"].lower()
+        assert "ngày " in pl["note"] and "decoy" not in pl["note"].lower() and "fake" not in pl["note"].lower()
+        assert len(pl["shipping_address"]["address1"]) >= 12
         assert pl["inventory_behaviour"] == "bypass"
         assert pl["send_receipt"] is False
         assert pl["send_fulfillment_receipt"] is False
         assert "tags" not in pl
-        assert "note" not in pl
         assert 1 <= len(pl["line_items"]) <= 2
 
 
