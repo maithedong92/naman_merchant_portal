@@ -385,3 +385,104 @@ def test_haravan_decoy_web_route_rbac_and_template_validity():
             if f".{escaped}" not in css and f".{tok}" not in css:
                 missing.append(tok)
     assert missing == [], f"Uncompiled Tailwind classes in haravan_decoy.html: {missing}"
+
+
+@pytest.mark.asyncio
+async def test_decoy_auto_resolves_paused_incident_and_worker_persists_pacing(db_session: AsyncSession):
+    """
+    Verify:
+    1. Open HARAVAN_DECOY_AUTO_PAUSED incident auto-resolves on update_settings(reset_errors=True)
+       and on successful live decoy creation.
+    2. Two separate HaravanDecoyWorker instances share persisted DB `last_created_at` pacing
+       so a second uvicorn worker never double-fires immediately after the first creates an order.
+    """
+    from app.models.operational_error import ErrorStatus, OperationalErrorLog
+
+    await _seed_catalog(db_session)
+
+    # Seed an open HARAVAN_DECOY_AUTO_PAUSED error log from an earlier 403
+    err_log = OperationalErrorLog(
+        error_code="HARAVAN_DECOY_AUTO_PAUSED",
+        severity="WARNING",
+        module="HARAVAN",
+        message="Auto-paused do lỗi quyền/xác thực Haravan (HTTP 403)",
+        resolution_status=ErrorStatus.OPEN.value,
+        occurrence_count=1,
+        error_hash="test-decoy-auto-paused-hash",
+    )
+    db_session.add(err_log)
+    await db_session.commit()
+
+    order_seq = {"n": 0}
+
+    async def _fake_create_order(_payload):
+        order_seq["n"] += 1
+        n = order_seq["n"]
+        return {
+            "id": 990000 + n,
+            "order_number": f"#NA9900{n}",
+            "name": f"#NA9900{n}",
+            "total_price": "89000",
+            "created_at": datetime.now(timezone.utc).isoformat(),
+            "updated_at": datetime.now(timezone.utc).isoformat(),
+        }
+
+    fake_client = MagicMock()
+    fake_client.create_order = AsyncMock(side_effect=_fake_create_order)
+    fake_client.cancel_order = AsyncMock(return_value={"ok": True})
+    svc = HaravanDecoyService(client=fake_client)
+
+    # Enabling via update_settings auto-resolves the open incident
+    await svc.update_settings(
+        db_session,
+        owned_phone_pool=["0901234567"],
+        dry_run=False,
+        enabled=True,
+        daily_target=1000,
+        reset_errors=True,
+    )
+    await db_session.refresh(err_log)
+    assert err_log.resolution_status == ErrorStatus.RESOLVED.value
+
+    # Re-open a fresh incident, then verify successful live creation auto-resolves it too
+    err_log2 = OperationalErrorLog(
+        error_code="HARAVAN_DECOY_AUTO_PAUSED",
+        severity="WARNING",
+        module="HARAVAN",
+        message="Auto-paused transient",
+        resolution_status=ErrorStatus.OPEN.value,
+        occurrence_count=1,
+        error_hash="test-decoy-auto-paused-hash-2",
+    )
+    db_session.add(err_log2)
+    await db_session.commit()
+
+    # Build a session_factory returning the same in-memory db_session via an async context manager
+    class _SharedSessionCtx:
+        async def __aenter__(self):
+            return db_session
+
+        async def __aexit__(self, exc_type, exc, tb):
+            return False
+
+    worker_a = HaravanDecoyWorker(service=svc, session_factory=lambda: _SharedSessionCtx())
+    worker_b = HaravanDecoyWorker(service=svc, session_factory=lambda: _SharedSessionCtx())
+
+    # Worker A creates 1 order immediately (last_created_at was None)
+    await worker_a.run_cycle_once()
+    assert fake_client.create_order.await_count == 1
+    await db_session.refresh(err_log2)
+    assert err_log2.resolution_status == ErrorStatus.RESOLVED.value
+
+    # Worker B runs immediately after -> MUST NOT double-fire because setting.last_created_at is recent!
+    sleep_b = await worker_b.run_cycle_once()
+    assert fake_client.create_order.await_count == 1
+    assert 5.0 <= sleep_b <= 30.0
+
+    # Once last_created_at is > 180s ago, Worker B creates the next order cleanly
+    setting = await svc.get_or_create_settings(db_session)
+    setting.last_created_at = datetime.now(timezone.utc) - timedelta(seconds=200)
+    await db_session.commit()
+
+    await worker_b.run_cycle_once()
+    assert fake_client.create_order.await_count == 2

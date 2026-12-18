@@ -291,3 +291,71 @@ async def test_get_db_skips_commit_on_inactive_or_closed_transaction():
         assert fake_session.commit.await_count == 0
         assert fake_session.rollback.await_count == 1
         assert fake_session.close.await_count == 1
+
+
+@pytest.mark.asyncio
+async def test_dispatch_stock_to_channels_commits_and_isolates_postgres_sessions():
+    """
+    Verify InventoryService.dispatch_stock_to_channels releases the caller's Postgres
+    read transaction BEFORE external channel HTTP calls and runs each adapter in an
+    isolated AsyncSessionLocal session so FastAPI get_db() never hits asyncpg InterfaceError.
+    """
+    from sqlalchemy.ext.asyncio import AsyncEngine
+    from app.schemas.sync import SyncResult
+    from app.services.inventory_service import InventoryService
+
+    fake_engine = MagicMock(spec=AsyncEngine)
+    fake_engine.dialect = MagicMock()
+    fake_engine.dialect.name = "postgresql"
+
+    fake_channel = MagicMock()
+    fake_channel.code = "SHOPEEFOOD"
+    fake_mapping = MagicMock()
+    fake_mapping.channel = fake_channel
+    fake_mapping.partner_store_id = "10001"
+
+    fake_mappings_res = MagicMock()
+    fake_mappings_res.scalars.return_value.all.return_value = [fake_mapping]
+
+    caller_db = MagicMock()
+    caller_db.bind = fake_engine
+    caller_db.in_transaction.return_value = True
+    caller_db.execute = AsyncMock(return_value=fake_mappings_res)
+    caller_db.commit = AsyncMock()
+
+    isolated_db = MagicMock()
+    isolated_db.close = AsyncMock()
+
+    seen_dbs = []
+
+    async def _fake_sync_inventory(**kwargs):
+        # Caller's read transaction MUST already have been committed before HTTP push starts
+        assert caller_db.commit.await_count == 1
+        seen_dbs.append(kwargs["db"])
+        return SyncResult(
+            channel_code="SHOPEEFOOD",
+            store_id=kwargs["store_id"],
+            sync_type="STOCK",
+            success=True,
+            total_synced=1,
+            message="ok",
+        )
+
+    fake_adapter = MagicMock()
+    fake_adapter.sync_inventory = AsyncMock(side_effect=_fake_sync_inventory)
+
+    with (
+        patch("app.services.inventory_service.AsyncSessionLocal", return_value=isolated_db),
+        patch("app.services.inventory_service.channel_registry.get", return_value=fake_adapter),
+    ):
+        results = await InventoryService.dispatch_stock_to_channels(
+            store_id="store-1",
+            stock_items=[{"sku": "290000129000", "available_stock": 5, "is_out_of_stock": False}],
+            db=caller_db,
+        )
+
+    assert len(results) == 1
+    assert results[0].success is True
+    assert seen_dbs == [isolated_db]
+    assert caller_db.commit.await_count == 1
+    assert isolated_db.close.await_count == 1

@@ -199,6 +199,17 @@ class HaravanDecoyService:
                 setting.last_error = None
         setting.updated_by = updated_by
         await db.commit()
+        if target_enabled or reset_errors:
+            try:
+                await error_service.auto_resolve_by_code(
+                    db=db,
+                    module="HARAVAN",
+                    error_code="HARAVAN_DECOY_AUTO_PAUSED",
+                    resolution_notes="Đã bật lại/reset trạng thái lỗi Haravan Decoy từ cấu hình quản trị.",
+                    resolved_by=updated_by,
+                )
+            except Exception:
+                pass
         await db.refresh(setting)
         return setting
 
@@ -214,6 +225,17 @@ class HaravanDecoyService:
         setting.auto_paused_reason = reason
         setting.updated_by = updated_by
         await db.commit()
+        if target_enabled or reset_errors:
+            try:
+                await error_service.auto_resolve_by_code(
+                    db=db,
+                    module="HARAVAN",
+                    error_code="HARAVAN_DECOY_AUTO_PAUSED",
+                    resolution_notes="Đã bật lại/reset trạng thái lỗi Haravan Decoy từ cấu hình quản trị.",
+                    resolved_by=updated_by,
+                )
+            except Exception:
+                pass
         await db.refresh(setting)
         return setting
 
@@ -542,6 +564,18 @@ class HaravanDecoyService:
         setting.last_created_at = now_utc
         setting.last_error = None
         await db.commit()
+
+        try:
+            await error_service.auto_resolve_by_code(
+                db=db,
+                module="HARAVAN",
+                error_code="HARAVAN_DECOY_AUTO_PAUSED",
+                resolution_notes=(
+                    f"Đã tạo thành công đơn nhiễu #{hrv_order_number or hrv_order_id} qua Haravan API."
+                ),
+            )
+        except Exception:
+            pass
 
         return {
             "success": True,

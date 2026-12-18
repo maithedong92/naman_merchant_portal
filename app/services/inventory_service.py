@@ -2,9 +2,10 @@ import logging
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional, Tuple
 from sqlalchemy import case, desc, func, or_, select
-from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
 from sqlalchemy.orm import selectinload
 
+from app.core.database import AsyncSessionLocal
 from app.core.exceptions import NotFoundError
 from app.models.channel import Channel
 from app.models.inventory import InventoryStockLog, StoreInventory
@@ -806,20 +807,48 @@ class InventoryService:
             if m.channel
         ]
 
+        bind = getattr(db, "bind", None)
+        use_isolated_sessions = (
+            isinstance(bind, AsyncEngine)
+            and getattr(getattr(bind, "dialect", None), "name", None) == "postgresql"
+        )
+        if use_isolated_sessions and getattr(db, "in_transaction", None) and db.in_transaction():
+            # Release the caller's read-only transaction before multi-minute external HTTP calls
+            # so FastAPI's get_db() never hits asyncpg InterfaceError on commit() after idle close.
+            await db.commit()
+
         results: List[SyncResult] = []
         for ch_code, partner_store_id in mapping_targets:
             adapter = channel_registry.get(ch_code)
             if not adapter:
                 continue
-            try:
-                res = await adapter.sync_inventory(
-                    store_id=store_id,
-                    partner_store_id=partner_store_id,
-                    stock_items=stock_items,
-                    db=db,
-                )
-                results.append(res)
-            except Exception as ex:
-                logger.error(f"Lỗi khi đẩy tồn kho lên kênh {ch_code}: {str(ex)}")
+            if use_isolated_sessions:
+                channel_db = AsyncSessionLocal()
+                try:
+                    res = await adapter.sync_inventory(
+                        store_id=store_id,
+                        partner_store_id=partner_store_id,
+                        stock_items=stock_items,
+                        db=channel_db,
+                    )
+                    results.append(res)
+                except Exception as ex:
+                    logger.error(f"Lỗi khi đẩy tồn kho lên kênh {ch_code}: {str(ex)}")
+                finally:
+                    try:
+                        await channel_db.close()
+                    except Exception:
+                        pass
+            else:
+                try:
+                    res = await adapter.sync_inventory(
+                        store_id=store_id,
+                        partner_store_id=partner_store_id,
+                        stock_items=stock_items,
+                        db=db,
+                    )
+                    results.append(res)
+                except Exception as ex:
+                    logger.error(f"Lỗi khi đẩy tồn kho lên kênh {ch_code}: {str(ex)}")
 
         return results

@@ -4,9 +4,7 @@ import logging
 import random
 from typing import Optional
 
-from sqlalchemy import text
-
-from app.core.database import AsyncSessionLocal
+from app.core.database import AsyncSessionLocal, pg_advisory_lock
 from app.modules.haravan.decoy_service import HaravanDecoyService, haravan_decoy_service
 
 logger = logging.getLogger("naman_portal.haravan.decoy_worker")
@@ -23,8 +21,9 @@ class HaravanDecoyWorker:
     (e.g. 1,000/day ≈ 1 order every ~86.4s ± 20% jitter) and evenly cancels
     previous-day decoy orders on Haravan (`cancel_after_at <= now_utc`).
 
-    Protected by a PostgreSQL transaction/session advisory lock so only one
-    uvicorn worker executes each cycle.
+    Protected by a dedicated AUTOCOMMIT PostgreSQL advisory lock (`pg_advisory_lock`)
+    so `db.commit()` never leaks locked connections back to the pool, and paced via
+    persisted `setting.last_created_at` so multiple uvicorn workers never double-fire.
     """
 
     def __init__(
@@ -36,7 +35,7 @@ class HaravanDecoyWorker:
         self._session_factory = session_factory
         self._is_running = False
         self._background_task: Optional[asyncio.Task] = None
-        self._next_create_at_monotonic: float = 0.0
+        self._target_interval_seconds: Optional[float] = None
 
     def _get_session_factory(self):
         return self._session_factory or AsyncSessionLocal
@@ -48,47 +47,22 @@ class HaravanDecoyWorker:
         jitter = random.uniform(0.80, 1.20)
         return max(MIN_TICK_SLEEP_SECONDS, min(MAX_TICK_SLEEP_SECONDS, base_interval * jitter))
 
-    async def _try_acquire_lock(self, db) -> bool:
-        try:
-            dialect = db.bind.dialect.name if db.bind is not None else ""
-            if dialect != "postgresql":
-                return True
-            got = (
-                await db.execute(
-                    text("SELECT pg_try_advisory_lock(:k)"),
-                    {"k": HARAVAN_DECOY_ADVISORY_LOCK_KEY},
-                )
-            ).scalar()
-            return bool(got)
-        except Exception:
-            return False
-
-    async def _release_lock(self, db) -> None:
-        try:
-            dialect = db.bind.dialect.name if db.bind is not None else ""
-            if dialect == "postgresql":
-                await db.execute(
-                    text("SELECT pg_advisory_unlock(:k)"),
-                    {"k": HARAVAN_DECOY_ADVISORY_LOCK_KEY},
-                )
-        except Exception:
-            pass
-
     async def run_cycle_once(self) -> float:
         """
         Execute one safe cycle:
         1. Always process up to 2 due next-day Haravan cancellations (even if creation is paused,
            so previously created decoy orders still get cleaned up on Haravan after 24h!).
         2. If `enabled=True` and `dry_run=False` and `created_today_ict < daily_target` and
-           pacing timer elapsed, create 1 decoy order and schedule next jittered interval.
+           persisted DB pacing interval (`last_created_at`) has elapsed, create 1 decoy order
+           and schedule next jittered interval.
         Returns recommended sleep seconds before the next tick.
         """
         factory = self._get_session_factory()
         async with factory() as db:
-            locked = await self._try_acquire_lock(db)
-            if not locked:
-                return IDLE_SLEEP_SECONDS
-            try:
+            async with pg_advisory_lock(HARAVAN_DECOY_ADVISORY_LOCK_KEY, db=db) as locked:
+                if not locked:
+                    return IDLE_SLEEP_SECONDS
+
                 setting = await self.service.get_or_create_settings(db)
 
                 # Step 1: Always cancel due orders (created >= 24h ago) cleanly, max 2 per tick
@@ -114,9 +88,25 @@ class HaravanDecoyWorker:
                 if created_today >= daily_target:
                     return 60.0
 
-                now_mono = asyncio.get_running_loop().time()
-                if now_mono < self._next_create_at_monotonic:
-                    return min(IDLE_SLEEP_SECONDS, max(5.0, self._next_create_at_monotonic - now_mono))
+                base_interval = 86400.0 / float(daily_target)
+                min_allowed = max(MIN_TICK_SLEEP_SECONDS, min(MAX_TICK_SLEEP_SECONDS, base_interval * 0.80))
+                max_allowed = max(MIN_TICK_SLEEP_SECONDS, min(MAX_TICK_SLEEP_SECONDS, base_interval * 1.20))
+                if (
+                    self._target_interval_seconds is None
+                    or self._target_interval_seconds < min_allowed
+                    or self._target_interval_seconds > max_allowed
+                ):
+                    self._target_interval_seconds = self.compute_jittered_interval_seconds(daily_target)
+
+                now_utc = datetime.now(timezone.utc)
+                last_created_at = setting.last_created_at
+                if last_created_at is not None:
+                    if last_created_at.tzinfo is None:
+                        last_created_at = last_created_at.replace(tzinfo=timezone.utc)
+                    elapsed = (now_utc - last_created_at).total_seconds()
+                    if elapsed < self._target_interval_seconds:
+                        remaining = self._target_interval_seconds - elapsed
+                        return min(IDLE_SLEEP_SECONDS, max(5.0, remaining))
 
                 try:
                     res = await self.service.create_one_decoy_order(
@@ -134,10 +124,8 @@ class HaravanDecoyWorker:
                     return 60.0
 
                 next_sleep = self.compute_jittered_interval_seconds(daily_target)
-                self._next_create_at_monotonic = asyncio.get_running_loop().time() + next_sleep
-                return min(IDLE_SLEEP_SECONDS, next_sleep)
-            finally:
-                await self._release_lock(db)
+                self._target_interval_seconds = next_sleep
+                return min(IDLE_SLEEP_SECONDS, max(5.0, next_sleep))
 
     async def _loop(self) -> None:
         logger.info("Khởi động HaravanDecoyWorker (mặc định ngủ nhẹ nếu chưa bật live).")
