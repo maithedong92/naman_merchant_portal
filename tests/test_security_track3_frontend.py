@@ -157,18 +157,18 @@ def test_base_and_login_csrf_header_and_session_storage():
     ]:
         assert "'X-Requested-With': 'XMLHttpRequest'" in body, f"{fn_name} missing X-Requested-With header"
 
-    # SEC-L05: naman_user_profile stored in sessionStorage and cleaned from localStorage
-    assert 'sessionStorage.getItem("naman_user_profile")' in base_html
-    assert 'sessionStorage.setItem("naman_user_profile"' in base_html
-    assert 'sessionStorage.removeItem("naman_user_profile")' in base_html
+    # SEC-L05: naman_user_profile stored via safe sessionStorage wrapper and cleaned from localStorage
+    assert 'safeSessionGet("naman_user_profile")' in base_html or 'sessionStorage.getItem("naman_user_profile")' in base_html
+    assert 'safeSessionSet("naman_user_profile"' in base_html or 'sessionStorage.setItem("naman_user_profile"' in base_html
+    assert 'safeSessionRemove("naman_user_profile")' in base_html or 'sessionStorage.removeItem("naman_user_profile")' in base_html
     assert 'localStorage.getItem("naman_user_profile")' not in base_html
     assert 'localStorage.setItem("naman_user_profile"' not in base_html
-    assert 'localStorage.removeItem("naman_user_profile")' in base_html
+    assert 'safeLocalRemove("naman_user_profile")' in base_html or 'localStorage.removeItem("naman_user_profile")' in base_html
 
-    assert 'sessionStorage.setItem("naman_user_profile"' in login_html
+    assert 'safeSessionSet("naman_user_profile"' in login_html or 'sessionStorage.setItem("naman_user_profile"' in login_html
     assert 'localStorage.getItem("naman_user_profile")' not in login_html
     assert 'localStorage.setItem("naman_user_profile"' not in login_html
-    assert 'localStorage.removeItem("naman_user_profile")' in login_html
+    assert 'safeLocalRemove("naman_user_profile")' in login_html or 'localStorage.removeItem("naman_user_profile")' in login_html
 
 
 def test_login_open_redirect_validation_and_port_redaction():

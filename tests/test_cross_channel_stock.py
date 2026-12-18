@@ -279,3 +279,55 @@ def test_stock_display_templates_hide_zero_reserved_suffix():
     assert "stInfo.reserved > 0 ? `${totalDisp}-${reservedDisp}` : totalDisp" in ord_html
     assert "info.reserved > 0 ? `${totalDisp}-${reservedDisp}` : totalDisp" in ord_html
     assert "? `${totalDisp}-${reservedDisp}` : '-'" not in ord_html
+
+
+def test_stock_check_template_renders_script_block_and_valid_tailwind():
+    """Regression: stock_check.html MUST use base.html's extra_scripts block so JS actually loads."""
+    import re
+    from pathlib import Path
+    from jinja2 import Environment, FileSystemLoader
+
+    tpl_src = Path("app/templates/stock_check.html").read_text(encoding="utf-8")
+    assert "{% block extra_scripts %}" in tpl_src
+    assert "{% block extra_js %}" not in tpl_src
+    assert not re.search(r'onclick="[^"]*\$\{', tpl_src), "No inline JS template interpolation in onclick"
+
+    class _DummyReq:
+        class url:
+            path = "/admin/stock-check"
+
+    env = Environment(loader=FileSystemLoader("app/templates"))
+    rendered = env.get_template("stock_check.html").render(request=_DummyReq(), current_user=None)
+    assert "async function inspectSku" in rendered
+    assert "async function resyncSku" in rendered
+    assert "/api/v1/inventory/cross-channel/" in rendered
+    assert "id=\"stock-check-form\"" in rendered
+
+    css = Path("app/static/css/tailwind.css").read_text(encoding="utf-8")
+    html_part = tpl_src.split("<script>")[0]
+    custom_ignore = {"autocomplete-item", "btn-resync-channel"}
+    missing = []
+    for match in re.findall(r'class="([^"]+)"', html_part):
+        for tok in match.split():
+            if any(ch in tok for ch in "{}$") or tok in custom_ignore:
+                continue
+            escaped = re.sub(r"([:/.\[\]%!()])", r"\\\1", tok)
+            if f".{escaped}" not in css and f".{tok}" not in css:
+                missing.append(tok)
+    assert missing == [], f"Uncompiled Tailwind classes in stock_check.html: {missing}"
+
+
+def test_inventory_template_decluttered_workspace_structure():
+    """Inventory workspace collapses Poppies/Haravan into drawer and keeps compact KPI chips + stock-check entry."""
+    from pathlib import Path
+
+    inv_html = Path("app/templates/inventory.html").read_text(encoding="utf-8")
+    assert 'id="sync-connections-drawer" class="hidden' in inv_html
+    assert 'id="inventory-sync-dropdown"' in inv_html
+    assert 'href="/admin/stock-check"' in inv_html
+    assert '/admin/stock-check?sku=' in inv_html
+    assert 'id="kpi-total-skus"' in inv_html
+    assert 'id="kpi-in-stock"' in inv_html
+    assert 'id="kpi-out-of-stock"' in inv_html
+    assert 'id="kpi-low-stock"' in inv_html
+    assert 'overflow-x-auto whitespace-nowrap' in inv_html

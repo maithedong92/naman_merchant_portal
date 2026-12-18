@@ -44,8 +44,9 @@ def test_admin_inventory_html_renders(client, mock_admin_user):
     assert response.status_code == 200
     assert "text/html" in response.headers["content-type"]
     assert "Quản Lý Thực Đơn &amp; Tồn Kho Đa Kênh" in response.text or "Quản Lý Thực Đơn & Tồn Kho Đa Kênh" in response.text
-    assert "Đồng Bộ Tồn Kho Đa Sàn" in response.text
-    assert "21 Thảo Điền" in response.text
+    assert "Kho &amp; Tồn Kho Đa Sàn" in response.text or "Kho & Tồn Kho Đa Sàn" in response.text
+    assert "Thảo Điền" in response.text
+    assert "Đối Soát Tồn Đa Sàn" in response.text
 
 
 def test_inventory_alias_html_renders(client, mock_admin_user):
@@ -55,7 +56,8 @@ def test_inventory_alias_html_renders(client, mock_admin_user):
         response = client.get("/inventory")
     assert response.status_code == 200
     assert "text/html" in response.headers["content-type"]
-    assert "21 Thảo Điền" in response.text
+    assert "Thảo Điền" in response.text
+    assert "10001" in response.text
 
 
 def test_get_inventory_overview_api(client, mock_admin_user):

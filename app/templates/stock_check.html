@@ -3,82 +3,73 @@
 {% block title %}Kiểm Tra & Đồng Bộ Tồn Kho Đa Sàn - Nam An Merchant Portal{% endblock %}
 
 {% block content %}
-<div class="space-y-5">
+<div class="space-y-4">
 
-    <!-- Header Section -->
-    <div class="flex flex-col md:flex-row md:items-center justify-between gap-4 pb-4 border-b border-slate-200">
-        <div class="flex items-center space-x-3.5">
-            <div class="w-12 h-12 rounded-2xl bg-emerald-50 border border-emerald-100 flex items-center justify-center text-emerald-700 shadow-xs shrink-0">
-                <svg class="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0zM10 7v3m0 0v3m0-3h3m-3 0H7"/>
-                </svg>
-            </div>
-            <div>
-                <h1 class="text-xl sm:text-2xl font-extrabold tracking-tight text-slate-900">
-                    Kiểm Tra & Đồng Bộ Tồn Kho Đa Sàn
-                </h1>
-                <p class="text-xs sm:text-sm font-medium text-slate-500 mt-0.5">
-                    Tra cứu trực tiếp tồn kho thực tế của 1 SKU trên <span class="font-semibold text-slate-700">Arito ERP, UMP, Haravan, ShopeeFood, ShopeeMart, GrabMart & Shopee Mall</span> và đồng bộ lại 1-chạm.
-                </p>
-            </div>
+    <!-- Compact Header -->
+    <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3.5 border-b border-slate-200">
+        <div>
+            <h1 class="text-xl font-extrabold tracking-tight text-slate-900">
+                Kiểm Tra & Đồng Bộ Tồn Kho Đa Sàn
+            </h1>
+            <p class="text-xs font-medium text-slate-500 mt-0.5">
+                So sánh tồn thực tế live trên Arito ERP, UMP, Haravan, ShopeeFood, ShopeeMart, GrabMart và đồng bộ lại 1-chạm.
+            </p>
         </div>
-        <div class="flex items-center gap-2 text-xs">
-            <a href="/admin/inventory" class="px-3.5 py-2 rounded-xl bg-white border border-slate-200 hover:bg-slate-50 text-slate-700 font-bold flex items-center space-x-1.5 transition-all shadow-xs">
-                <svg class="w-4 h-4 text-slate-500" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M10 19l-7-7m0 0l7-7m-7 7h18"/></svg>
-                <span>Kho & Tồn ERP</span>
-            </a>
-        </div>
+        <a href="/admin/inventory" class="px-3.5 py-2 rounded-xl bg-white border border-slate-200 hover:bg-slate-50 text-slate-700 text-xs font-bold inline-flex items-center space-x-1.5 transition-all shadow-xs w-fit">
+            <svg class="w-4 h-4 text-slate-500" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M10 19l-7-7m0 0l7-7m-7 7h18"/></svg>
+            <span>Kho & Tồn ERP</span>
+        </a>
     </div>
 
-    <!-- Search Card -->
-    <div class="bg-white rounded-2xl p-4 sm:p-5 border border-slate-200/80 shadow-xs">
-        <form id="stock-check-form" class="flex flex-col sm:flex-row gap-3" onsubmit="handleSearchSubmit(event)">
+    <!-- Search Bar -->
+    <div class="bg-white rounded-2xl p-4 border border-slate-200/80 shadow-xs space-y-2.5">
+        <form id="stock-check-form" class="flex flex-col sm:flex-row gap-2.5">
             <div class="relative flex-1">
-                <div class="pointer-events-none absolute inset-y-0 left-0 pl-3.5 flex items-center text-slate-400">
-                    <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z"/></svg>
-                </div>
+                <svg class="w-4 h-4 text-slate-400 absolute left-3 top-2.5 pointer-events-none" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z"/></svg>
                 <input
                     type="text"
                     id="sku-search-input"
                     autocomplete="off"
                     placeholder="Nhập mã SKU (vd: 290009739000), mã vạch hoặc tên sản phẩm..."
-                    class="w-full pl-10 pr-4 py-2.5 rounded-xl border border-slate-200 bg-slate-50/70 focus:bg-white focus:border-emerald-500 focus:ring-2 focus:ring-emerald-500/20 text-sm font-medium text-slate-900 placeholder-slate-400 outline-none transition-all"
+                    class="w-full pl-9 pr-4 py-2 rounded-xl border border-slate-200 bg-slate-50 focus:bg-white focus:border-emerald-600 focus:ring-2 focus:ring-emerald-500/20 text-xs sm:text-sm font-medium text-slate-900 placeholder-slate-400 focus:outline-none transition-all"
                 />
-                <!-- Autocomplete Dropdown -->
-                <div id="sku-autocomplete" class="hidden absolute left-0 right-0 mt-1.5 bg-white border border-slate-200 rounded-xl shadow-lg z-30 max-h-72 overflow-y-auto divide-y divide-slate-100"></div>
+                <div id="sku-autocomplete" style="left: 0; right: 0; max-height: 18rem;" class="hidden absolute mt-1.5 bg-white border border-slate-200 rounded-xl shadow-xl z-30 overflow-y-auto divide-y divide-slate-100"></div>
             </div>
             <button
                 type="submit"
                 id="btn-inspect-sku"
-                class="px-5 py-2.5 rounded-xl bg-slate-900 hover:bg-slate-800 active:scale-[0.99] text-white text-sm font-bold flex items-center justify-center space-x-2 transition-all shadow-sm shrink-0 disabled:opacity-50"
+                class="px-5 py-2.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs sm:text-sm font-bold inline-flex items-center justify-center space-x-2 transition-all shadow-sm shrink-0 disabled:opacity-50"
             >
-                <svg id="inspect-spinner" class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z"/></svg>
+                <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z"/></svg>
                 <span>Kiểm Tra Tồn Live</span>
             </button>
         </form>
-        <div class="mt-2.5 flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-500">
-            <span>Gợi ý: Có thể mở nhanh bằng URL <code class="px-1.5 py-0.5 rounded bg-slate-100 text-slate-700 font-mono">/admin/stock-check?sku=290009739000</code></span>
-            <label class="inline-flex items-center space-x-2 cursor-pointer select-none text-slate-600 font-semibold">
+        <div class="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-500">
+            <span>Mở nhanh theo SKU: <code class="px-1.5 py-0.5 rounded bg-slate-100 text-slate-700 font-mono">/admin/stock-check?sku=290009739000</code></span>
+            <label class="inline-flex items-center space-x-2 cursor-pointer text-slate-600 font-semibold">
                 <input type="checkbox" id="chk-sync-price" class="rounded border-slate-300 text-emerald-600 focus:ring-emerald-500">
-                <span>Đồng bộ kèm giá bán khi bấm Đồng bộ lại</span>
+                <span>Đồng bộ kèm giá bán khi đẩy lại</span>
             </label>
         </div>
     </div>
 
     <!-- Empty State -->
-    <div id="empty-state" class="bg-white rounded-2xl p-10 border border-dashed border-slate-200 text-center space-y-2">
-        <div class="w-12 h-12 rounded-2xl bg-slate-100 text-slate-400 mx-auto flex items-center justify-center">
-            <svg class="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M20 7l-8-4-8 4m16 0l-8 4m8-4v10l-8 4m0-10L4 7m8 4v10M4 7v10l8 4"/></svg>
+    <div id="empty-state" class="bg-white rounded-2xl p-10 border border-slate-200/80 text-center space-y-2">
+        <div class="w-11 h-11 rounded-2xl bg-slate-100 text-slate-400 mx-auto flex items-center justify-center">
+            <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M20 7l-8-4-8 4m16 0l-8 4m8-4v10l-8 4m0-10L4 7m8 4v10M4 7v10l8 4"/></svg>
         </div>
-        <div class="text-sm font-bold text-slate-800">Nhập mã SKU hoặc tên sản phẩm để bắt đầu đối soát</div>
-        <div class="text-xs text-slate-500 max-w-md mx-auto">Hệ thống sẽ gọi API trực tiếp tới Arito ERP, Haravan, ShopeeFood và ShopeeMart cùng lúc để so sánh tồn kho live và cho phép đẩy đồng bộ lại ngay nếu bị lệch.</div>
+        <div class="text-sm font-bold text-slate-800">Nhập mã SKU hoặc tên sản phẩm để đối soát live</div>
+        <p class="text-xs text-slate-500 max-w-md mx-auto">Hệ thống truy vấn song song Arito ERP, Haravan, ShopeeFood và ShopeeMart để phát hiện lệch tồn và đồng bộ lại ngay.</p>
     </div>
 
-    <!-- Loading Skeleton -->
+    <!-- Loading State -->
     <div id="loading-state" class="hidden bg-white rounded-2xl p-10 border border-slate-200/80 text-center space-y-3">
-        <div class="w-9 h-9 border-2 border-emerald-600 border-t-transparent rounded-full animate-spin mx-auto"></div>
-        <div class="text-sm font-bold text-slate-800" id="loading-text">Đang truy vấn tồn kho live trên Arito và tất cả các sàn...</div>
-        <div class="text-xs text-slate-500">Vui lòng chờ khoảng 1–3 giây để tổng hợp dữ liệu thời gian thực.</div>
+        <svg class="w-7 h-7 text-emerald-600 animate-spin mx-auto" fill="none" viewBox="0 0 24 24">
+            <circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="3"></circle>
+            <path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8v3a5 5 0 00-5 5H4z"></path>
+        </svg>
+        <div class="text-sm font-bold text-slate-800" id="loading-text">Đang truy vấn tồn kho live trên Arito và các sàn...</div>
+        <p class="text-xs text-slate-500">Thường mất 1–4 giây để đọc dữ liệu trực tiếp từ các sàn.</p>
     </div>
 
     <!-- Error Banner -->
@@ -87,31 +78,30 @@
     </div>
 
     <!-- Result Workspace -->
-    <div id="result-workspace" class="hidden space-y-5">
+    <div id="result-workspace" class="hidden space-y-4">
 
-        <!-- Product Summary + Master Resync Actions -->
-        <div class="bg-white rounded-2xl p-5 border border-slate-200/80 shadow-xs flex flex-col lg:flex-row lg:items-center justify-between gap-4">
-            <div class="space-y-1.5 min-w-0">
+        <!-- Product Summary & Actions -->
+        <div class="bg-white rounded-2xl p-4 sm:p-5 border border-slate-200/80 shadow-xs flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+            <div style="min-width: 0;" class="space-y-1.5">
                 <div class="flex flex-wrap items-center gap-2">
-                    <span id="prod-sku-badge" class="px-2.5 py-1 rounded-lg bg-slate-900 text-white font-mono text-xs font-bold"></span>
-                    <span id="prod-status-badge" class="px-2.5 py-1 rounded-lg text-[11px] font-bold"></span>
-                    <span id="sync-health-badge" class="px-2.5 py-1 rounded-lg text-[11px] font-bold"></span>
+                    <span id="prod-sku-badge" class="px-2.5 py-0.5 rounded-lg bg-slate-900 text-white font-mono text-xs font-bold"></span>
+                    <span id="prod-status-badge" class="px-2.5 py-0.5 rounded-lg text-[11px] font-bold"></span>
+                    <span id="sync-health-badge" class="px-2.5 py-0.5 rounded-lg text-[11px] font-bold"></span>
                 </div>
-                <h2 id="prod-name" class="text-lg font-extrabold text-slate-900 truncate"></h2>
+                <h2 id="prod-name" class="text-base font-extrabold text-slate-900 truncate"></h2>
                 <div class="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-slate-500">
                     <span>Mã vạch: <strong id="prod-barcode" class="font-mono text-slate-700">—</strong></span>
                     <span>ĐVT: <strong id="prod-unit" class="text-slate-700">—</strong></span>
-                    <span>Giá gốc Poppies: <strong id="prod-price" class="font-mono text-emerald-700">—</strong></span>
+                    <span>Giá gốc: <strong id="prod-price" class="font-mono text-emerald-700">—</strong></span>
                     <span>Quy đổi: <strong id="prod-conv" class="font-mono text-slate-700">1</strong></span>
                     <span id="checked-at-label" class="text-[11px] text-slate-400"></span>
                 </div>
             </div>
-            <div class="flex flex-wrap items-center gap-2.5 shrink-0">
+            <div class="flex flex-wrap items-center gap-2 shrink-0">
                 <button
                     type="button"
                     id="btn-recheck-live"
-                    onclick="inspectCurrentSku()"
-                    class="px-3.5 py-2.5 rounded-xl bg-white border border-slate-200 hover:bg-slate-50 text-slate-700 text-xs font-bold flex items-center space-x-1.5 transition-all shadow-xs"
+                    class="px-3.5 py-2 rounded-xl bg-white border border-slate-200 hover:bg-slate-50 text-slate-700 text-xs font-bold inline-flex items-center space-x-1.5 transition-all shadow-xs"
                 >
                     <svg class="w-4 h-4 text-slate-500" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15"/></svg>
                     <span>Kiểm Tra Lại</span>
@@ -119,36 +109,25 @@
                 <button
                     type="button"
                     id="btn-resync-all"
-                    onclick="resyncSku(null)"
-                    class="px-4 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 active:scale-[0.99] text-white text-xs font-bold flex items-center space-x-2 transition-all shadow-sm disabled:opacity-50"
+                    class="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold inline-flex items-center space-x-1.5 transition-all shadow-sm disabled:opacity-50"
                 >
-                    <svg id="resync-all-spinner" class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M13 10V3L4 14h7v7l9-11h-7z"/></svg>
-                    <span>Kéo Arito & Đồng Bộ Lại Tất Cả Sàn</span>
+                    <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M13 10V3L4 14h7v7l9-11h-7z"/></svg>
+                    <span>Kéo Arito & Đồng Bộ Tất Cả Sàn</span>
                 </button>
             </div>
         </div>
 
-        <!-- Last Resync Report Banner -->
-        <div id="resync-report-banner" class="hidden rounded-2xl p-4 border text-xs space-y-2"></div>
+        <!-- Last Resync Report -->
+        <div id="resync-report-banner" class="hidden rounded-2xl p-4 border text-xs space-y-1.5"></div>
 
-        <!-- Section 1: Arito ERP <-> UMP DB Table -->
+        <!-- Arito ERP <-> UMP DB Table -->
         <div class="bg-white rounded-2xl border border-slate-200/80 shadow-xs overflow-hidden">
-            <div class="px-5 py-3.5 border-b border-slate-100 flex flex-wrap items-center justify-between gap-2 bg-slate-50/60">
+            <div class="px-4 py-3 border-b border-slate-100 flex flex-wrap items-center justify-between gap-2 bg-slate-50/70">
                 <div class="flex items-center space-x-2">
                     <span class="w-2.5 h-2.5 rounded-full bg-emerald-500" id="arito-dot"></span>
-                    <h3 class="text-sm font-extrabold text-slate-900">1. Tồn Kho Gốc: Arito ERP (dbo.cttk) ↔ UMP Database</h3>
+                    <h3 class="text-xs sm:text-sm font-extrabold text-slate-900">Tồn Kho Gốc: Arito ERP (dbo.cttk) ↔ UMP Database</h3>
                 </div>
-                <div class="flex items-center gap-2 text-[11px] font-semibold">
-                    <span id="arito-meta-badge" class="px-2.5 py-0.5 rounded-full bg-slate-100 text-slate-600 font-mono"></span>
-                    <button
-                        type="button"
-                        id="btn-refresh-arito-only"
-                        onclick="resyncSku([], true)"
-                        class="px-2.5 py-1 rounded-lg bg-white border border-slate-200 hover:bg-slate-50 text-slate-700 font-bold transition-all hidden"
-                    >
-                        Kéo lại từ Arito
-                    </button>
-                </div>
+                <span id="arito-meta-badge" class="px-2.5 py-0.5 rounded-full bg-slate-100 text-slate-600 text-[11px] font-mono font-semibold"></span>
             </div>
             <div class="overflow-x-auto">
                 <table class="w-full text-left border-collapse text-xs">
@@ -163,26 +142,25 @@
                             <th class="px-4 py-2.5 text-center">Trạng thái</th>
                         </tr>
                     </thead>
-                    <tbody id="stores-tbody" class="divide-y divide-slate-100"></tbody>
+                    <tbody id="stores-tbody" class="divide-y divide-slate-100 tabular-nums"></tbody>
                 </table>
             </div>
         </div>
 
-        <!-- Section 2: Per-Channel Live Cards -->
-        <div class="space-y-3">
-            <h3 class="text-sm font-extrabold text-slate-900 px-1">2. Đối Soát Tồn Kho Trực Tiếp Trên Các Sàn</h3>
-            <div id="channels-grid" class="grid grid-cols-1 lg:grid-cols-2 gap-4"></div>
+        <!-- Per-Channel Live Comparison Grid -->
+        <div class="space-y-2.5">
+            <h3 class="text-xs sm:text-sm font-extrabold text-slate-900 px-1">Đối Soát Trực Tiếp Trên Các Sàn</h3>
+            <div id="channels-grid" class="grid grid-cols-1 md:grid-cols-2 gap-4"></div>
         </div>
 
     </div>
 </div>
 {% endblock %}
 
-{% block extra_js %}
+{% block extra_scripts %}
 <script>
 (function() {
     let currentSku = null;
-    let currentData = null;
     let searchTimer = null;
     let isBusy = false;
 
@@ -210,9 +188,9 @@
     function canMutateStock() {
         try {
             const u = (typeof TokenManager !== 'undefined' && TokenManager.getUser) ? TokenManager.getUser() : null;
-            if (!u) return true;
+            if (!u || !u.role) return true;
             if (u.is_superuser) return true;
-            return ['SUPER_ADMIN', 'STORE_MANAGER', 'STAFF'].includes(String(u.role || '').toUpperCase());
+            return ['SUPER_ADMIN', 'STORE_MANAGER', 'STAFF'].includes(String(u.role).toUpperCase());
         } catch (_) {
             return true;
         }
@@ -221,23 +199,22 @@
     function statusBadgeHtml(status) {
         const s = String(status || '').toUpperCase();
         const map = {
-            SYNCED: 'bg-emerald-50 text-emerald-700 border-emerald-200|Khớp',
-            DRIFT: 'bg-rose-50 text-rose-700 border-rose-200|Lệch tồn',
-            NOT_LISTED: 'bg-slate-100 text-slate-600 border-slate-200|Chưa lên sàn',
-            PUSH_ONLY: 'bg-sky-50 text-sky-700 border-sky-200|Push-only',
-            NOT_CONNECTED: 'bg-amber-50 text-amber-800 border-amber-200|Chưa kết nối',
-            NOT_CONFIGURED: 'bg-slate-100 text-slate-500 border-slate-200|Chưa cấu hình',
-            ERROR: 'bg-rose-100 text-rose-800 border-rose-300|Lỗi API',
-            UNKNOWN: 'bg-slate-100 text-slate-600 border-slate-200|Không rõ',
+            SYNCED: ['bg-emerald-50 text-emerald-700 border-emerald-200', 'Khớp'],
+            DRIFT: ['bg-rose-50 text-rose-700 border-rose-200', 'Lệch tồn'],
+            NOT_LISTED: ['bg-slate-100 text-slate-600 border-slate-200', 'Chưa lên sàn'],
+            PUSH_ONLY: ['bg-sky-50 text-sky-700 border-sky-200', 'Push-only'],
+            NOT_CONNECTED: ['bg-amber-50 text-amber-800 border-amber-200', 'Chưa kết nối'],
+            NOT_CONFIGURED: ['bg-slate-100 text-slate-500 border-slate-200', 'Chưa cấu hình'],
+            ERROR: ['bg-rose-100 text-rose-800 border-rose-300', 'Lỗi API'],
+            UNKNOWN: ['bg-slate-100 text-slate-600 border-slate-200', 'Không rõ'],
         };
-        const raw = map[s] || map.UNKNOWN;
-        const [cls, label] = raw.split('|');
-        return `<span class="inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-bold border ${cls}">${escapeHtml(label)}</span>`;
+        const pair = map[s] || map.UNKNOWN;
+        return `<span class="inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-bold border ${pair[0]}">${escapeHtml(pair[1])}</span>`;
     }
 
     function activePillHtml(val) {
         if (val === true) return '<span class="px-2 py-0.5 rounded-md bg-emerald-50 text-emerald-700 font-bold text-[11px]">Đang mở</span>';
-        if (val === false) return '<span class="px-2 py-0.5 rounded-md bg-slate-100 text-slate-600 font-bold text-[11px]">Đang tắt (OOS)</span>';
+        if (val === false) return '<span class="px-2 py-0.5 rounded-md bg-slate-100 text-slate-600 font-bold text-[11px]">Đang tắt</span>';
         return '<span class="text-slate-400">—</span>';
     }
 
@@ -287,8 +264,8 @@
                 return;
             }
             box.innerHTML = items.map(it => `
-                <button type="button" data-sku="${escapeHtml(it.sku)}" class="autocomplete-item w-full text-left px-3.5 py-2.5 hover:bg-emerald-50/70 transition-colors flex items-center justify-between gap-3">
-                    <div class="min-w-0">
+                <button type="button" data-sku="${escapeHtml(it.sku)}" class="autocomplete-item w-full text-left px-3.5 py-2.5 hover:bg-emerald-50 transition-colors flex items-center justify-between gap-3">
+                    <div style="min-width: 0;">
                         <div class="text-xs font-bold text-slate-900 truncate">${escapeHtml(it.name)}</div>
                         <div class="text-[11px] font-mono text-slate-500">${escapeHtml(it.sku)}${it.barcode ? ' · ' + escapeHtml(it.barcode) : ''}</div>
                     </div>
@@ -299,25 +276,15 @@
                 </button>
             `).join('');
             box.classList.remove('hidden');
-            box.querySelectorAll('.autocomplete-item').forEach(btn => {
-                btn.addEventListener('click', () => {
-                    const sku = btn.getAttribute('data-sku');
-                    document.getElementById('sku-search-input').value = sku;
-                    hideAutocomplete();
-                    inspectSku(sku);
-                });
-            });
         } catch (_) {}
     }
 
     function renderResult(data) {
-        currentData = data;
         currentSku = data.product.sku;
         document.getElementById('empty-state').classList.add('hidden');
         document.getElementById('error-banner').classList.add('hidden');
         document.getElementById('result-workspace').classList.remove('hidden');
 
-        // Update URL ?sku=...
         try {
             const url = new URL(window.location.href);
             url.searchParams.set('sku', currentSku);
@@ -334,32 +301,30 @@
 
         const prodStatusEl = document.getElementById('prod-status-badge');
         if (p.is_active) {
-            prodStatusEl.className = 'px-2.5 py-1 rounded-lg text-[11px] font-bold bg-emerald-50 text-emerald-700 border border-emerald-200';
+            prodStatusEl.className = 'px-2.5 py-0.5 rounded-lg text-[11px] font-bold bg-emerald-50 text-emerald-700 border border-emerald-200';
             prodStatusEl.textContent = 'Đang kinh doanh';
         } else {
-            prodStatusEl.className = 'px-2.5 py-1 rounded-lg text-[11px] font-bold bg-rose-50 text-rose-700 border border-rose-200';
+            prodStatusEl.className = 'px-2.5 py-0.5 rounded-lg text-[11px] font-bold bg-rose-50 text-rose-700 border border-rose-200';
             prodStatusEl.textContent = 'Ngừng kinh doanh';
         }
 
         const healthEl = document.getElementById('sync-health-badge');
         const drifted = (data.summary && data.summary.drifted_channels) || [];
         if (drifted.length === 0) {
-            healthEl.className = 'px-2.5 py-1 rounded-lg text-[11px] font-bold bg-emerald-100 text-emerald-800';
-            healthEl.textContent = '✓ Khớp tồn toàn hệ thống';
+            healthEl.className = 'px-2.5 py-0.5 rounded-lg text-[11px] font-bold bg-emerald-100 text-emerald-800';
+            healthEl.textContent = 'Khớp tồn toàn hệ thống';
         } else {
-            healthEl.className = 'px-2.5 py-1 rounded-lg text-[11px] font-bold bg-rose-100 text-rose-800';
-            healthEl.textContent = '⚠ Phát hiện lệch: ' + drifted.join(', ');
+            healthEl.className = 'px-2.5 py-0.5 rounded-lg text-[11px] font-bold bg-rose-100 text-rose-800';
+            healthEl.textContent = 'Lệch tồn: ' + drifted.join(', ');
         }
 
         const checkedAt = data.summary && data.summary.checked_at ? new Date(data.summary.checked_at).toLocaleTimeString('vi-VN') : '';
         document.getElementById('checked-at-label').textContent = checkedAt ? `Kiểm tra lúc ${checkedAt}` : '';
 
-        // Permission check for resync button
         const writable = canMutateStock();
         const resyncAllBtn = document.getElementById('btn-resync-all');
         if (resyncAllBtn) resyncAllBtn.classList.toggle('hidden', !writable);
 
-        // Render Arito status & Stores table
         const arito = data.arito || {};
         const aritoDot = document.getElementById('arito-dot');
         const aritoBadge = document.getElementById('arito-meta-badge');
@@ -373,7 +338,10 @@
 
         const storesTbody = document.getElementById('stores-tbody');
         storesTbody.innerHTML = (data.stores || []).map(st => {
-            const rowHighlight = st.arito_drift ? 'bg-amber-50/70' : 'hover:bg-slate-50/70';
+            const rowHighlight = st.arito_drift ? 'bg-amber-50' : 'hover:bg-slate-50';
+            const reservedCell = Number(st.ump_reserved_stock || 0) > 0
+                ? `<span class="text-amber-700 font-bold">-${formatQty(st.ump_reserved_stock)}</span>`
+                : '<span class="text-slate-300">—</span>';
             const badge = st.arito_drift
                 ? '<span class="px-2 py-0.5 rounded-full bg-amber-100 text-amber-800 font-bold text-[11px]">Lệch Arito</span>'
                 : (st.is_out_of_stock
@@ -387,7 +355,7 @@
                     </td>
                     <td class="px-4 py-2.5 text-right font-mono font-bold ${st.arito_drift ? 'text-amber-700' : 'text-slate-900'}">${formatQty(st.arito_live_stock)}</td>
                     <td class="px-4 py-2.5 text-right font-mono text-slate-700">${formatQty(st.ump_total_stock)}</td>
-                    <td class="px-4 py-2.5 text-right font-mono text-slate-500">${formatQty(st.ump_reserved_stock)}</td>
+                    <td class="px-4 py-2.5 text-right font-mono">${reservedCell}</td>
                     <td class="px-4 py-2.5 text-right font-mono font-semibold text-slate-800">${formatQty(st.ump_available_stock)}</td>
                     <td class="px-4 py-2.5 text-right font-mono font-extrabold ${st.sellable_stock > 0 ? 'text-emerald-700' : 'text-slate-400'}">${formatQty(st.sellable_stock)}</td>
                     <td class="px-4 py-2.5 text-center">${badge}</td>
@@ -395,12 +363,11 @@
             `;
         }).join('');
 
-        // Render Channel Cards
         const grid = document.getElementById('channels-grid');
         grid.innerHTML = (data.channels || []).map(ch => {
-            const borderCls = ch.has_drift ? 'border-rose-300 ring-1 ring-rose-100' : 'border-slate-200/80';
+            const borderCls = ch.has_drift ? 'border-rose-300' : 'border-slate-200/80';
             const resyncBtnHtml = (writable && ch.can_resync)
-                ? `<button type="button" onclick="resyncSku(['${escapeHtml(ch.channel_code)}'])" class="px-2.5 py-1 rounded-lg bg-slate-900 hover:bg-emerald-700 text-white text-[11px] font-bold transition-all shadow-2xs">⚡ Đồng bộ kênh này</button>`
+                ? `<button type="button" data-resync-channel="${escapeHtml(ch.channel_code)}" class="btn-resync-channel px-2.5 py-1 rounded-lg bg-slate-900 hover:bg-emerald-700 text-white text-[11px] font-bold transition-all shadow-xs">Đồng bộ kênh này</button>`
                 : '';
             const items = ch.items || [];
             const isShopeeFood = ch.channel_code === 'SHOPEEFOOD';
@@ -415,9 +382,9 @@
                                 <th class="px-3.5 py-2 text-center">Kết quả</th>
                             </tr>
                         </thead>
-                        <tbody class="divide-y divide-slate-100">
+                        <tbody class="divide-y divide-slate-100 tabular-nums">
                             ${items.map(it => {
-                                const trCls = it.has_drift ? 'bg-rose-50/60' : '';
+                                const trCls = it.has_drift ? 'bg-rose-50' : '';
                                 const liveCol = isShopeeFood
                                     ? activePillHtml(it.live_active)
                                     : `<span class="font-mono font-bold ${it.has_drift ? 'text-rose-700' : 'text-slate-900'}">${formatQty(it.live_stock)}</span>`;
@@ -425,7 +392,7 @@
                                     ? `${activePillHtml(it.expected_active)} <span class="text-[10px] text-slate-400 font-mono">(${formatQty(it.expected_stock)})</span>`
                                     : `<span class="font-mono font-bold text-emerald-700">${formatQty(it.expected_stock)}</span>`;
                                 const noteHtml = it.note ? `<div class="text-[10px] text-amber-700 mt-0.5">${escapeHtml(it.note)}</div>` : '';
-                                const extHtml = it.external_id ? `<div class="text-[10px] font-mono text-slate-400 truncate max-w-[220px]" title="${escapeHtml(it.external_id)}">${escapeHtml(it.external_id)}</div>` : '';
+                                const extHtml = it.external_id ? `<div class="text-[10px] font-mono text-slate-400 truncate max-w-xs" title="${escapeHtml(it.external_id)}">${escapeHtml(it.external_id)}</div>` : '';
                                 return `
                                     <tr class="${trCls}">
                                         <td class="px-3.5 py-2">
@@ -463,14 +430,14 @@
         const box = document.getElementById('resync-report-banner');
         if (!box) return;
         const ok = Boolean(res && res.success);
-        box.className = `rounded-2xl p-4 border text-xs space-y-2 ${ok ? 'bg-emerald-50/80 border-emerald-200 text-emerald-900' : 'bg-amber-50/90 border-amber-200 text-amber-900'}`;
+        box.className = `rounded-2xl p-4 border text-xs space-y-1.5 ${ok ? 'bg-emerald-50 border-emerald-200 text-emerald-900' : 'bg-amber-50 border-amber-200 text-amber-900'}`;
         const itemsHtml = (res.channel_results || []).map(cr => {
-            const icon = cr.skipped ? '➖' : (cr.success ? '✅' : '❌');
-            return `<li><strong>${icon} ${escapeHtml(cr.channel_code)}:</strong> ${escapeHtml(cr.message || '')}</li>`;
+            const tag = cr.skipped ? '[Bỏ qua]' : (cr.success ? '[Thành công]' : '[Lỗi]');
+            return `<li><strong class="font-mono">${escapeHtml(tag)} ${escapeHtml(cr.channel_code)}:</strong> ${escapeHtml(cr.message || '')}</li>`;
         }).join('');
         box.innerHTML = `
-            <div class="font-extrabold">${ok ? '✅ Đồng bộ lại hoàn tất' : '⚠️ Đồng bộ hoàn tất có cảnh báo'}: ${escapeHtml(res.message || '')}</div>
-            ${itemsHtml ? `<ul class="space-y-1 pl-1">${itemsHtml}</ul>` : ''}
+            <div class="font-extrabold">${ok ? 'Đồng bộ lại hoàn tất' : 'Đồng bộ hoàn tất có cảnh báo'}: ${escapeHtml(res.message || '')}</div>
+            ${itemsHtml ? `<ul class="space-y-1 pl-2">${itemsHtml}</ul>` : ''}
         `;
         box.classList.remove('hidden');
     }
@@ -497,20 +464,10 @@
         }
     }
 
-    window.inspectCurrentSku = function() {
-        if (currentSku) inspectSku(currentSku);
-    };
-
-    window.handleSearchSubmit = function(ev) {
-        ev.preventDefault();
-        const val = document.getElementById('sku-search-input').value.trim();
-        if (val) inspectSku(val);
-    };
-
-    window.resyncSku = async function(channels) {
+    async function resyncSku(channels) {
         if (!currentSku || isBusy) return;
         const syncPrice = Boolean(document.getElementById('chk-sync-price') && document.getElementById('chk-sync-price').checked);
-        const label = channels && channels.length ? channels.join(', ') : 'TẤT CẢ các sàn';
+        const label = channels && channels.length ? channels.join(', ') : 'tất cả các sàn';
         setLoading(true, `Đang kéo tồn Arito và đồng bộ lại SKU ${currentSku} lên ${label}...`);
         try {
             const res = await authFetch(`/api/v1/inventory/cross-channel/${encodeURIComponent(currentSku)}/resync`, {
@@ -543,28 +500,72 @@
         } finally {
             setLoading(false);
         }
-    };
+    }
 
-    // Wire autocomplete & initial URL ?sku=...
+    // Bind events cleanly via listeners & delegation (no inline JS interpolation)
+    const form = document.getElementById('stock-check-form');
     const input = document.getElementById('sku-search-input');
+    const autocompleteBox = document.getElementById('sku-autocomplete');
+    const recheckBtn = document.getElementById('btn-recheck-live');
+    const resyncAllBtn = document.getElementById('btn-resync-all');
+    const channelsGrid = document.getElementById('channels-grid');
+
+    if (form) {
+        form.addEventListener('submit', (ev) => {
+            ev.preventDefault();
+            const val = input ? input.value.trim() : '';
+            if (val) inspectSku(val);
+        });
+    }
     if (input) {
         input.addEventListener('input', () => {
             clearTimeout(searchTimer);
             const q = input.value.trim();
-            searchTimer = setTimeout(() => fetchAutocomplete(q), 240);
+            searchTimer = setTimeout(() => fetchAutocomplete(q), 220);
+        });
+    }
+    if (autocompleteBox) {
+        autocompleteBox.addEventListener('click', (ev) => {
+            const btn = ev.target.closest('.autocomplete-item');
+            if (!btn) return;
+            const sku = btn.getAttribute('data-sku');
+            if (sku && input) {
+                input.value = sku;
+                hideAutocomplete();
+                inspectSku(sku);
+            }
+        });
+    }
+    if (recheckBtn) {
+        recheckBtn.addEventListener('click', () => {
+            if (currentSku) inspectSku(currentSku);
+        });
+    }
+    if (resyncAllBtn) {
+        resyncAllBtn.addEventListener('click', () => resyncSku(null));
+    }
+    if (channelsGrid) {
+        channelsGrid.addEventListener('click', (ev) => {
+            const btn = ev.target.closest('.btn-resync-channel');
+            if (!btn) return;
+            const ch = btn.getAttribute('data-resync-channel');
+            if (ch) resyncSku([ch]);
         });
     }
     document.addEventListener('click', (e) => {
-        const box = document.getElementById('sku-autocomplete');
-        if (box && !box.contains(e.target) && e.target !== input) {
+        if (autocompleteBox && !autocompleteBox.contains(e.target) && e.target !== input) {
             hideAutocomplete();
         }
     });
+    window.addEventListener('currentUserLoaded', () => {
+        if (resyncAllBtn) resyncAllBtn.classList.toggle('hidden', !canMutateStock());
+    });
 
+    // Auto-inspect if ?sku=... is in URL
     try {
         const params = new URLSearchParams(window.location.search);
         const initSku = (params.get('sku') || '').trim();
-        if (initSku) {
+        if (initSku && input) {
             input.value = initSku;
             inspectSku(initSku);
         }

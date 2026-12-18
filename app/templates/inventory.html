@@ -3,214 +3,207 @@
 {% block title %}Quản Lý Thực Đơn & Tồn Kho Đa Kênh - Nam An Merchant Portal{% endblock %}
 
 {% block content %}
-<div class="space-y-5">
+<div class="space-y-4">
 
-    <!-- Header Section -->
-    <div class="flex flex-col md:flex-row md:items-center justify-between gap-4 pb-4 border-b border-slate-200">
-        <div class="flex items-center space-x-3.5">
-            <div class="w-12 h-12 rounded-2xl bg-emerald-50 border border-emerald-100 flex items-center justify-center text-emerald-600 shadow-xs shrink-0">
-                <svg class="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M20 7l-8-4-8 4m16 0l-8 4m8-4v10l-8 4m0-10L4 7m8 4v10M4 7v10l8 4" />
-                </svg>
-            </div>
-            <div>
-                <h1 class="text-xl sm:text-2xl font-extrabold tracking-tight text-slate-900">
-                    Quản Lý Thực Đơn & Tồn Kho Đa Kênh
-                </h1>
-                <p class="text-xs sm:text-sm font-medium text-slate-500 mt-0.5">
-                    Kiểm soát số lượng tồn khả dụng và bật/tắt món tức thì trên <span class="font-semibold text-slate-700">ShopeeFood, GrabMart & ShopeeMart</span> cho từng chi nhánh Nam An Market.
-                </p>
-            </div>
+    <!-- Compact Header Section -->
+    <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3.5 border-b border-slate-200">
+        <div>
+            <h1 class="text-xl font-extrabold tracking-tight text-slate-900">
+                Kho & Tồn Kho Đa Sàn
+            </h1>
+            <p class="text-xs font-medium text-slate-500 mt-0.5">
+                Quản lý tồn khả dụng, bật/tắt món và đối soát nhanh trên Haravan, ShopeeFood, GrabMart & ShopeeMart.
+            </p>
         </div>
 
-        <!-- Action Buttons -->
-        <div id="inventory-sync-actions" class="flex flex-wrap items-center gap-2.5 text-xs">
-            <a href="/admin/stock-check" class="px-3.5 py-2 rounded-xl bg-sky-50 border border-sky-200 hover:bg-sky-100 text-sky-800 font-bold flex items-center space-x-2 transition-all shadow-xs" title="Kiểm tra tồn kho live của 1 SKU trên tất cả các sàn và đồng bộ lại ngay">
-                <svg class="w-4 h-4 text-sky-700 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z"/></svg>
+        <!-- Primary Actions -->
+        <div class="flex flex-wrap items-center gap-2 text-xs">
+            <a href="/admin/stock-check" class="px-3.5 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-white font-bold inline-flex items-center space-x-1.5 transition-all shadow-sm" title="Kiểm tra tồn kho live của 1 SKU trên tất cả các sàn và đồng bộ lại ngay">
+                <svg class="w-4 h-4 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z"/></svg>
                 <span>Đối Soát Tồn Đa Sàn</span>
             </a>
-            <button id="btn-sync-poppies" onclick="triggerPoppiesMasterSync()" class="px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 active:scale-[0.99] text-white font-bold flex items-center space-x-2 transition-all shadow-sm" title="Đồng bộ toàn diện & Matching chính xác Kênh bán, Master SKU, Giá đa kênh & Tồn kho từ Poppies ERP">
-                <svg id="sync-poppies-spinner" class="w-4 h-4 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15"/></svg>
-                <span>Đồng Bộ & Matching Poppies</span>
-            </button>
-            <button id="btn-sync-channels-pricing" onclick="triggerPoppiesChannelsAndPricingOnly()" class="px-3.5 py-2 rounded-xl bg-white border border-emerald-200 hover:bg-emerald-50 text-emerald-700 font-bold flex items-center space-x-2 transition-all shadow-xs" title="Đồng bộ nhanh 14+ kênh bán hàng Canonical, bảng giá riêng & danh sách cấm bán trên sàn">
-                <svg id="sync-pricing-spinner" class="w-4 h-4 text-emerald-600 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 12l2 2 4-4m6 2a9 9 0 11-18 0 9 9 0 0118 0z"/></svg>
-                <span>Matching Kênh & Giá</span>
-            </button>
-            <button id="btn-sync-cttk" onclick="triggerPoppiesStockSync()" class="px-3.5 py-2 rounded-xl bg-white border border-slate-200 hover:bg-slate-50 text-slate-700 font-bold flex items-center space-x-2 transition-all shadow-xs" title="Đồng bộ nhanh số lượng tồn kho CTTK">
-                <svg id="sync-cttk-spinner" class="w-4 h-4 text-slate-500 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M7 16V4m0 0L3 8m4-4l4 4m6 0v12m0 0l4-4m-4 4l-4-4"/></svg>
-                <span>Cập Nhật Tồn CTTK</span>
-            </button>
-            <button onclick="triggerSyncAll()" class="px-3.5 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 active:scale-[0.99] text-white font-bold flex items-center space-x-2 transition-all shadow-sm" title="Đồng Bộ Tồn Kho Đa Sàn">
-                <svg id="sync-all-spinner" class="w-4 h-4 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M13 10V3L4 14h7v7l9-11h-7z"/></svg>
-                <span>Đẩy Tồn Lên Sàn</span>
-            </button>
-        </div>
-    </div>
 
-    <!-- Poppies Gateway Status Banner -->
-    <div id="poppies-status-banner" class="bg-white rounded-2xl px-4 py-3 border border-slate-200/80 shadow-xs flex flex-wrap items-center justify-between gap-3 text-xs text-slate-600">
-        <div class="flex items-center space-x-2.5">
-            <span class="inline-block w-2.5 h-2.5 rounded-full bg-slate-400" id="poppies-indicator-dot"></span>
-            <span class="font-bold text-slate-800">Poppies ERP POS Gateway:</span>
-            <span id="poppies-status-text" class="text-slate-500 font-medium">Đang kiểm tra kết nối...</span>
-        </div>
-        <div class="flex flex-wrap items-center gap-3 text-xs">
-            <span>Kênh khớp chuẩn: <strong id="poppies-matched-channels" class="font-mono font-bold text-emerald-700">-- / --</strong></span>
-            <span class="text-slate-200">|</span>
-            <span>Tổng SKU: <strong id="poppies-sku-count" class="font-mono font-bold text-slate-900">--</strong></span>
-            <span class="text-slate-200">|</span>
-            <span>Bản ghi CTTK tồn: <strong id="poppies-cttk-count" class="font-mono font-bold text-slate-900">--</strong></span>
-            <span class="text-slate-200">|</span>
-            <button onclick="checkPoppiesHealth()" class="text-emerald-600 hover:text-emerald-700 font-bold hover:underline">Kiểm tra kết nối</button>
-        </div>
-    </div>
+            <!-- Admin / Manager Sync Actions Dropdown -->
+            <div id="inventory-sync-actions" class="relative flex items-center gap-2">
+                <button type="button" id="btn-toggle-sync-menu" onclick="toggleInventorySyncMenu(event)" class="px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold inline-flex items-center space-x-1.5 transition-all shadow-sm">
+                    <svg id="sync-poppies-spinner" class="w-4 h-4 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15"/></svg>
+                    <span>Đồng Bộ Nhanh</span>
+                    <svg class="w-3.5 h-3.5 opacity-80" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 9l-7 7-7-7"/></svg>
+                </button>
 
-    <!-- Haravan Website Direct Inventory Sync Banner -->
-    <div id="haravan-inventory-banner" class="bg-white rounded-2xl px-4 py-3.5 border border-slate-200/80 shadow-xs space-y-2.5 text-xs text-slate-600">
-        <div class="flex flex-wrap items-center justify-between gap-3">
-            <div class="flex flex-wrap items-center gap-2.5">
-                <span id="haravan-arito-dot" class="inline-block w-2.5 h-2.5 rounded-full bg-slate-400 shrink-0"></span>
-                <span class="font-bold text-slate-800">Đồng Bộ Tồn Kho Haravan (Website — Arito Trực Tiếp)</span>
-                <span id="haravan-inv-mode-badge" class="inline-flex items-center px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-amber-50 text-amber-800 border border-amber-200">CHẾ ĐỘ THỬ NGHIỆM (DRY-RUN)</span>
-            </div>
-            <div class="flex flex-wrap items-center gap-2">
-                <div id="hv-auto-sync-wrap" class="hidden flex items-center space-x-2 px-2.5 py-1 rounded-xl bg-slate-50 border border-slate-200">
-                    <span class="text-[11px] font-bold text-slate-700">Tự Động Đồng Bộ LIVE</span>
-                    <label class="relative inline-flex items-center cursor-pointer">
-                        <input type="checkbox" id="toggle-hv-auto-sync" disabled class="sr-only peer">
-                        <div class="w-8 h-4 bg-slate-200 rounded-full peer peer-checked:after:translate-x-full after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:rounded-full after:h-3 after:w-3 after:transition-all peer-checked:bg-emerald-600"></div>
-                    </label>
+                <div id="inventory-sync-dropdown" style="right: 0; top: 100%; width: 17rem;" class="hidden absolute mt-1.5 bg-white rounded-2xl border border-slate-200 shadow-xl z-40 p-1.5 space-y-0.5">
+                    <button id="btn-sync-cttk" onclick="closeInventorySyncMenu(); triggerPoppiesStockSync()" class="w-full text-left px-3 py-2 rounded-xl hover:bg-slate-50 text-slate-800 font-semibold flex items-center space-x-2.5 transition-colors">
+                        <svg id="sync-cttk-spinner" class="w-4 h-4 text-emerald-600 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M7 16V4m0 0L3 8m4-4l4 4m6 0v12m0 0l4-4m-4 4l-4-4"/></svg>
+                        <div>
+                            <div class="text-xs font-bold text-slate-900">Cập Nhật Tồn Arito (CTTK)</div>
+                            <div class="text-[10px] text-slate-500">Kéo tồn mới nhất từ Arito SQL</div>
+                        </div>
+                    </button>
+                    <button onclick="closeInventorySyncMenu(); triggerSyncAll()" class="w-full text-left px-3 py-2 rounded-xl hover:bg-slate-50 text-slate-800 font-semibold flex items-center space-x-2.5 transition-colors">
+                        <svg id="sync-all-spinner" class="w-4 h-4 text-slate-700 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M13 10V3L4 14h7v7l9-11h-7z"/></svg>
+                        <div>
+                            <div class="text-xs font-bold text-slate-900">Đẩy Tồn Chi Nhánh Lên Sàn</div>
+                            <div class="text-[10px] text-slate-500">Đẩy tồn chi nhánh đang chọn</div>
+                        </div>
+                    </button>
+                    <div class="border-t border-slate-100 mt-1 pt-1"></div>
+                    <button id="btn-sync-channels-pricing" onclick="closeInventorySyncMenu(); triggerPoppiesChannelsAndPricingOnly()" class="w-full text-left px-3 py-2 rounded-xl hover:bg-slate-50 text-slate-800 font-semibold flex items-center space-x-2.5 transition-colors">
+                        <svg id="sync-pricing-spinner" class="w-4 h-4 text-emerald-600 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 12l2 2 4-4m6 2a9 9 0 11-18 0 9 9 0 0118 0z"/></svg>
+                        <div>
+                            <div class="text-xs font-bold text-slate-900">Matching Kênh & Giá Poppies</div>
+                            <div class="text-[10px] text-slate-500">Đồng bộ bảng giá & cấm bán</div>
+                        </div>
+                    </button>
+                    <button id="btn-sync-poppies" onclick="closeInventorySyncMenu(); triggerPoppiesMasterSync()" class="w-full text-left px-3 py-2 rounded-xl hover:bg-emerald-50 text-emerald-800 font-semibold flex items-center space-x-2.5 transition-colors">
+                        <svg class="w-4 h-4 text-emerald-600 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15"/></svg>
+                        <div>
+                            <div class="text-xs font-bold">Đồng Bộ Toàn Bộ Master Poppies</div>
+                            <div class="text-[10px] text-emerald-700">Kéo toàn bộ SKU, giá, kênh & tồn</div>
+                        </div>
+                    </button>
                 </div>
-                <button type="button" id="btn-hv-catalog-sync" class="px-3 py-1.5 rounded-xl bg-white border border-slate-200 hover:bg-slate-50 text-slate-700 font-bold flex items-center space-x-1.5 transition-all shadow-2xs disabled:opacity-50">
-                    <svg id="hv-catalog-spinner" class="w-3.5 h-3.5 text-slate-500 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15"/></svg>
-                    <span>Đồng Bộ Catalog</span>
-                </button>
-                <button type="button" id="btn-hv-preview" class="px-3 py-1.5 rounded-xl bg-sky-50 border border-sky-200 hover:bg-sky-100 text-sky-800 font-bold flex items-center space-x-1.5 transition-all shadow-2xs">
-                    <svg class="w-3.5 h-3.5 text-sky-700 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15 12a3 3 0 11-6 0 3 3 0 016 0z"/><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M2.458 12C3.732 7.943 7.523 5 12 5c4.478 0 8.268 2.943 9.542 7-1.274 4.057-5.064 7-9.542 7-4.477 0-8.268-2.943-9.542-7z"/></svg>
-                    <span>Xem Trước (Dry-Run)</span>
-                </button>
-                <button type="button" id="btn-hv-canary" class="px-3 py-1.5 rounded-xl bg-amber-50 border border-amber-200 hover:bg-amber-100 text-amber-800 font-bold flex items-center space-x-1.5 transition-all shadow-2xs disabled:opacity-50">
-                    <svg class="w-3.5 h-3.5 text-amber-700 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M13 10V3L4 14h7v7l9-11h-7z"/></svg>
-                    <span>Đẩy Thử Canary (1–5 SKU)</span>
-                </button>
             </div>
+
+            <button type="button" id="btn-toggle-sync-drawer" onclick="toggleSyncConnectionsDrawer()" class="px-3 py-2 rounded-xl bg-white border border-slate-200 hover:bg-slate-50 text-slate-700 font-bold inline-flex items-center space-x-1.5 transition-all shadow-xs" title="Mở bảng chi tiết kết nối Poppies ERP & Đồng bộ Haravan Website">
+                <span class="w-2 h-2 rounded-full bg-emerald-500" id="sync-drawer-dot"></span>
+                <span>Cấu hình Poppies & Haravan</span>
+                <svg id="sync-drawer-chevron" class="w-3.5 h-3.5 text-slate-400 transition-transform" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 9l-7 7-7-7"/></svg>
+            </button>
         </div>
-        <div class="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-100">
-            <div id="haravan-arito-text" class="text-slate-500 font-medium">Đang kiểm tra kết nối Arito SQL...</div>
+    </div>
+
+    <!-- Collapsible Poppies & Haravan Sync Control Drawer (collapsed by default to keep inventory table above the fold) -->
+    <div id="sync-connections-drawer" class="hidden space-y-3">
+        <!-- Poppies Gateway Status Banner -->
+        <div id="poppies-status-banner" class="bg-white rounded-2xl px-4 py-3 border border-slate-200/80 shadow-xs flex flex-wrap items-center justify-between gap-3 text-xs text-slate-600">
+            <div class="flex items-center space-x-2.5">
+                <span class="inline-block w-2.5 h-2.5 rounded-full bg-slate-400" id="poppies-indicator-dot"></span>
+                <span class="font-bold text-slate-800">Poppies ERP POS Gateway:</span>
+                <span id="poppies-status-text" class="text-slate-500 font-medium">Đang kiểm tra kết nối...</span>
+            </div>
             <div class="flex flex-wrap items-center gap-3 text-xs">
-                <span>Kho Haravan: <strong id="haravan-inv-location" class="font-mono font-bold text-slate-900">--</strong></span>
+                <span>Kênh khớp chuẩn: <strong id="poppies-matched-channels" class="font-mono font-bold text-emerald-700">-- / --</strong></span>
                 <span class="text-slate-200">|</span>
-                <span>Biến thể đủ ĐK: <strong id="haravan-inv-eligible" class="font-mono font-bold text-emerald-700">-- / --</strong></span>
+                <span>Tổng SKU: <strong id="poppies-sku-count" class="font-mono font-bold text-slate-900">--</strong></span>
                 <span class="text-slate-200">|</span>
-                <span>SKU song ngữ VI+EN: <strong id="haravan-inv-bilingual" class="font-mono font-bold text-slate-900">--</strong></span>
+                <span>Bản ghi CTTK tồn: <strong id="poppies-cttk-count" class="font-mono font-bold text-slate-900">--</strong></span>
                 <span class="text-slate-200">|</span>
-                <span>Đồng bộ gần nhất: <strong id="haravan-inv-last-sync" class="font-mono font-bold text-slate-900">--</strong></span>
-                <span class="text-slate-200">|</span>
-                <button type="button" id="btn-hv-refresh-status" class="text-emerald-600 hover:text-emerald-700 font-bold hover:underline">Làm mới</button>
+                <button onclick="checkPoppiesHealth()" class="text-emerald-600 hover:text-emerald-700 font-bold hover:underline">Kiểm tra kết nối</button>
             </div>
         </div>
-        <div id="haravan-inv-last-error" class="hidden px-3 py-2 rounded-xl bg-rose-50 border border-rose-200 text-rose-700 font-medium"></div>
+
+        <!-- Haravan Website Direct Inventory Sync Banner -->
+        <div id="haravan-inventory-banner" class="bg-white rounded-2xl px-4 py-3.5 border border-slate-200/80 shadow-xs space-y-2.5 text-xs text-slate-600">
+            <div class="flex flex-wrap items-center justify-between gap-3">
+                <div class="flex flex-wrap items-center gap-2.5">
+                    <span id="haravan-arito-dot" class="inline-block w-2.5 h-2.5 rounded-full bg-slate-400 shrink-0"></span>
+                    <span class="font-bold text-slate-800">Đồng Bộ Tồn Kho Haravan (Website — Arito Trực Tiếp)</span>
+                    <span id="haravan-inv-mode-badge" class="inline-flex items-center px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-amber-50 text-amber-800 border border-amber-200">CHẾ ĐỘ THỬ NGHIỆM (DRY-RUN)</span>
+                </div>
+                <div class="flex flex-wrap items-center gap-2">
+                    <div id="hv-auto-sync-wrap" class="hidden flex items-center space-x-2 px-2.5 py-1 rounded-xl bg-slate-50 border border-slate-200">
+                        <span class="text-[11px] font-bold text-slate-700">Tự Động Đồng Bộ LIVE</span>
+                        <label class="relative inline-flex items-center cursor-pointer">
+                            <input type="checkbox" id="toggle-hv-auto-sync" disabled class="sr-only peer">
+                            <div class="w-8 h-4 bg-slate-200 rounded-full peer peer-checked:after:translate-x-full after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:rounded-full after:h-3 after:w-3 after:transition-all peer-checked:bg-emerald-600"></div>
+                        </label>
+                    </div>
+                    <button type="button" id="btn-hv-catalog-sync" class="px-3 py-1.5 rounded-xl bg-white border border-slate-200 hover:bg-slate-50 text-slate-700 font-bold flex items-center space-x-1.5 transition-all shadow-2xs disabled:opacity-50">
+                        <svg id="hv-catalog-spinner" class="w-3.5 h-3.5 text-slate-500 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15"/></svg>
+                        <span>Đồng Bộ Catalog</span>
+                    </button>
+                    <button type="button" id="btn-hv-preview" class="px-3 py-1.5 rounded-xl bg-sky-50 border border-sky-200 hover:bg-sky-100 text-sky-800 font-bold flex items-center space-x-1.5 transition-all shadow-2xs">
+                        <svg class="w-3.5 h-3.5 text-sky-700 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15 12a3 3 0 11-6 0 3 3 0 016 0z"/><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M2.458 12C3.732 7.943 7.523 5 12 5c4.478 0 8.268 2.943 9.542 7-1.274 4.057-5.064 7-9.542 7-4.477 0-8.268-2.943-9.542-7z"/></svg>
+                        <span>Xem Trước (Dry-Run)</span>
+                    </button>
+                    <button type="button" id="btn-hv-canary" class="px-3 py-1.5 rounded-xl bg-amber-50 border border-amber-200 hover:bg-amber-100 text-amber-800 font-bold flex items-center space-x-1.5 transition-all shadow-2xs disabled:opacity-50">
+                        <svg class="w-3.5 h-3.5 text-amber-700 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M13 10V3L4 14h7v7l9-11h-7z"/></svg>
+                        <span>Đẩy Thử Canary (1–5 SKU)</span>
+                    </button>
+                </div>
+            </div>
+            <div class="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-100">
+                <div id="haravan-arito-text" class="text-slate-500 font-medium">Đang kiểm tra kết nối Arito SQL...</div>
+                <div class="flex flex-wrap items-center gap-3 text-xs">
+                    <span>Kho Haravan: <strong id="haravan-inv-location" class="font-mono font-bold text-slate-900">--</strong></span>
+                    <span class="text-slate-200">|</span>
+                    <span>Biến thể đủ ĐK: <strong id="haravan-inv-eligible" class="font-mono font-bold text-emerald-700">-- / --</strong></span>
+                    <span class="text-slate-200">|</span>
+                    <span>SKU song ngữ VI+EN: <strong id="haravan-inv-bilingual" class="font-mono font-bold text-slate-900">--</strong></span>
+                    <span class="text-slate-200">|</span>
+                    <span>Đồng bộ gần nhất: <strong id="haravan-inv-last-sync" class="font-mono font-bold text-slate-900">--</strong></span>
+                    <span class="text-slate-200">|</span>
+                    <button type="button" id="btn-hv-refresh-status" class="text-emerald-600 hover:text-emerald-700 font-bold hover:underline">Làm mới</button>
+                </div>
+            </div>
+            <div id="haravan-inv-last-error" class="hidden px-3 py-2 rounded-xl bg-rose-50 border border-rose-200 text-rose-700 font-medium"></div>
+        </div>
     </div>
 
     <!-- Store Branch Selector Tabs -->
-    <div class="bg-slate-100/80 p-1.5 rounded-2xl border border-slate-200/60 flex flex-wrap items-center gap-1.5 text-xs">
-        <span class="text-xs font-bold text-slate-500 px-3 hidden sm:inline uppercase tracking-wider">Chi Nhánh:</span>
-        <button type="button" onclick="switchStoreBranch('10001')" class="store-tab-pill px-3.5 py-1.5 rounded-xl font-bold transition-all bg-white text-slate-900 shadow-xs" data-store="10001">
-            21 Thảo Điền (10001)
-        </button>
-        <button type="button" onclick="switchStoreBranch('10004')" class="store-tab-pill px-3.5 py-1.5 rounded-xl font-semibold transition-all text-slate-600 hover:text-slate-900 hover:bg-white/60" data-store="10004">
-            46 Hưng Phúc, Q.7 (10004)
-        </button>
-        <button type="button" onclick="switchStoreBranch('10005')" class="store-tab-pill px-3.5 py-1.5 rounded-xl font-semibold transition-all text-slate-600 hover:text-slate-900 hover:bg-white/60" data-store="10005">
-            17 Mai Chí Thọ (10005)
-        </button>
-        <button type="button" onclick="switchStoreBranch('10006')" class="store-tab-pill px-3.5 py-1.5 rounded-xl font-semibold transition-all text-slate-600 hover:text-slate-900 hover:bg-white/60" data-store="10006">
-            303 Nguyễn Văn Trỗi (10006)
-        </button>
-        <button type="button" onclick="switchStoreBranch('10008')" class="store-tab-pill px-3.5 py-1.5 rounded-xl font-semibold transition-all text-slate-600 hover:text-slate-900 hover:bg-white/60" data-store="10008">
-            Kho Online Ecom (10008)
-        </button>
-    </div>
-
-    <!-- 4 KPI Summary Cards -->
-    <div class="grid grid-cols-2 lg:grid-cols-4 gap-3.5">
-        <!-- KPI 1: Total SKUs -->
-        <div class="bg-white rounded-2xl p-4 border border-slate-200/80 shadow-xs hover:border-slate-300 transition-all">
-            <div class="flex items-center justify-between">
-                <span class="text-xs font-bold text-slate-500 uppercase tracking-wider">Tổng Mặt Hàng</span>
-                <div class="w-8 h-8 rounded-xl bg-slate-100 flex items-center justify-center text-slate-500">
-                    <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M7 7h.01M7 3h5c.512 0 1.024.195 1.414.586l7 7a2 2 0 010 2.828l-7 7a2 2 0 01-2.828 0l-7-7A1.994 1.994 0 013 12V7a4 4 0 014-4z"/></svg>
-                </div>
-            </div>
-            <div id="kpi-total-skus" class="mt-2 text-2xl sm:text-3xl font-extrabold font-mono text-slate-900">0</div>
-            <p class="text-xs font-medium text-slate-400 mt-1">Sản phẩm trong thực đơn</p>
+    <div class="bg-white rounded-2xl p-2 border border-slate-200/80 shadow-xs flex flex-col lg:flex-row lg:items-center justify-between gap-2.5 text-xs">
+        <div class="bg-slate-100/80 p-1 rounded-xl flex flex-wrap items-center gap-1">
+            <button type="button" onclick="switchStoreBranch('10001')" class="store-tab-pill px-3 py-1.5 rounded-lg font-bold transition-all bg-white text-slate-900 shadow-xs" data-store="10001">
+                Thảo Điền <span class="text-[10px] font-mono opacity-75">10001</span>
+            </button>
+            <button type="button" onclick="switchStoreBranch('10004')" class="store-tab-pill px-3 py-1.5 rounded-lg font-semibold transition-all text-slate-600 hover:text-slate-900 hover:bg-white/60" data-store="10004">
+                Hưng Phúc <span class="text-[10px] font-mono opacity-75">10004</span>
+            </button>
+            <button type="button" onclick="switchStoreBranch('10005')" class="store-tab-pill px-3 py-1.5 rounded-lg font-semibold transition-all text-slate-600 hover:text-slate-900 hover:bg-white/60" data-store="10005">
+                Mai Chí Thọ <span class="text-[10px] font-mono opacity-75">10005</span>
+            </button>
+            <button type="button" onclick="switchStoreBranch('10006')" class="store-tab-pill px-3 py-1.5 rounded-lg font-semibold transition-all text-slate-600 hover:text-slate-900 hover:bg-white/60" data-store="10006">
+                NV Trỗi <span class="text-[10px] font-mono opacity-75">10006</span>
+            </button>
+            <button type="button" onclick="switchStoreBranch('10008')" class="store-tab-pill px-3 py-1.5 rounded-lg font-semibold transition-all text-slate-600 hover:text-slate-900 hover:bg-white/60" data-store="10008">
+                Online Ecom <span class="text-[10px] font-mono opacity-75">10008</span>
+            </button>
         </div>
 
-        <!-- KPI 2: In Stock -->
-        <div class="bg-white rounded-2xl p-4 border border-slate-200/80 shadow-xs hover:border-emerald-300 transition-all cursor-pointer group" onclick="filterByStatus('IN_STOCK')">
-            <div class="flex items-center justify-between">
-                <span class="text-xs font-bold text-emerald-700 uppercase tracking-wider">Đang Mở Bán</span>
-                <div class="w-8 h-8 rounded-xl bg-emerald-50 flex items-center justify-center text-emerald-600 group-hover:bg-emerald-100 transition-colors">
-                    <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M5 13l4 4L19 7"/></svg>
-                </div>
-            </div>
-            <div id="kpi-in-stock" class="mt-2 text-2xl sm:text-3xl font-extrabold font-mono text-emerald-600">0</div>
-            <p class="text-xs font-medium text-slate-400 mt-1">Còn hàng trên các sàn</p>
-        </div>
-
-        <!-- KPI 3: Out of Stock -->
-        <div class="bg-white rounded-2xl p-4 border border-slate-200/80 shadow-xs hover:border-rose-300 transition-all cursor-pointer group" onclick="filterByStatus('OUT_OF_STOCK')">
-            <div class="flex items-center justify-between">
-                <span class="text-xs font-bold text-rose-700 uppercase tracking-wider">Tạm Hết Hàng</span>
-                <div class="w-8 h-8 rounded-xl bg-rose-50 flex items-center justify-center text-rose-600 group-hover:bg-rose-100 transition-colors">
-                    <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M18.364 18.364A9 9 0 005.636 5.636m12.728 12.728A9 9 0 015.636 5.636m12.728 12.728L5.636 5.636"/></svg>
-                </div>
-            </div>
-            <div id="kpi-out-of-stock" class="mt-2 text-2xl sm:text-3xl font-extrabold font-mono text-rose-600">0</div>
-            <p class="text-xs font-medium text-slate-400 mt-1">Đã tắt món trên sàn</p>
-        </div>
-
-        <!-- KPI 4: Low Stock Alert -->
-        <div class="bg-white rounded-2xl p-4 border border-slate-200/80 shadow-xs hover:border-amber-300 transition-all cursor-pointer group" onclick="filterByStatus('LOW_STOCK')">
-            <div class="flex items-center justify-between">
-                <span class="text-xs font-bold text-amber-700 uppercase tracking-wider">Tồn Kho Thấp</span>
-                <div class="w-8 h-8 rounded-xl bg-amber-50 flex items-center justify-center text-amber-600 group-hover:bg-amber-100 transition-colors">
-                    <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-3L13.732 4c-.77-1.333-2.694-1.333-3.464 0L3.34 16c-.77 1.333.192 3 1.732 3z"/></svg>
-                </div>
-            </div>
-            <div id="kpi-low-stock" class="mt-2 text-2xl sm:text-3xl font-extrabold font-mono text-amber-600">0</div>
-            <p class="text-xs font-medium text-slate-400 mt-1">Dưới 5 đơn vị khả dụng</p>
+        <!-- Inline Compact Clickable KPI Filter Chips -->
+        <div class="flex flex-wrap items-center gap-1.5 px-1 tabular-nums">
+            <button type="button" data-kpi-status="" onclick="filterByStatus('')" class="kpi-status-chip px-2.5 py-1.5 rounded-xl bg-slate-100 ring-2 ring-slate-900 text-slate-900 font-semibold inline-flex items-center space-x-1.5 transition-colors">
+                <span class="text-[11px] text-slate-500">Tổng</span>
+                <strong id="kpi-total-skus" class="font-mono font-extrabold text-slate-900">0</strong>
+            </button>
+            <button type="button" data-kpi-status="IN_STOCK" onclick="filterByStatus('IN_STOCK')" class="kpi-status-chip px-2.5 py-1.5 rounded-xl bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 text-emerald-800 font-semibold inline-flex items-center space-x-1.5 transition-colors">
+                <span class="w-1.5 h-1.5 rounded-full bg-emerald-500"></span>
+                <span class="text-[11px]">Đang bán</span>
+                <strong id="kpi-in-stock" class="font-mono font-extrabold text-emerald-700">0</strong>
+            </button>
+            <button type="button" data-kpi-status="OUT_OF_STOCK" onclick="filterByStatus('OUT_OF_STOCK')" class="kpi-status-chip px-2.5 py-1.5 rounded-xl bg-rose-50 hover:bg-rose-100 border border-rose-200 text-rose-800 font-semibold inline-flex items-center space-x-1.5 transition-colors">
+                <span class="w-1.5 h-1.5 rounded-full bg-rose-500"></span>
+                <span class="text-[11px]">Hết hàng</span>
+                <strong id="kpi-out-of-stock" class="font-mono font-extrabold text-rose-700">0</strong>
+            </button>
+            <button type="button" data-kpi-status="LOW_STOCK" onclick="filterByStatus('LOW_STOCK')" class="kpi-status-chip px-2.5 py-1.5 rounded-xl bg-amber-50 hover:bg-amber-100 border border-amber-200 text-amber-800 font-semibold inline-flex items-center space-x-1.5 transition-colors">
+                <span class="w-1.5 h-1.5 rounded-full bg-amber-500"></span>
+                <span class="text-[11px]">Tồn thấp</span>
+                <strong id="kpi-low-stock" class="font-mono font-extrabold text-amber-700">0</strong>
+            </button>
         </div>
     </div>
 
-    <!-- Filter & Search Controls -->
-    <div class="bg-white rounded-2xl p-3.5 border border-slate-200/80 shadow-xs space-y-3">
-        <div class="flex flex-wrap items-center justify-between gap-3">
-            <!-- Search Bar -->
-            <div class="relative flex-1 min-w-[260px]">
-                <input type="text" id="inventory-search" oninput="debounceSearch()" placeholder="Tìm theo tên sản phẩm, mã SKU, mã vạch..." class="w-full pl-9 pr-4 py-2 rounded-xl bg-slate-50 text-xs font-medium text-slate-900 placeholder-slate-400 border border-slate-200 focus:outline-none focus:bg-white focus:ring-2 focus:ring-emerald-500/20 focus:border-emerald-600 transition-all">
+    <!-- Compact Filter & Single-Line Scrollable Category Bar -->
+    <div class="bg-white rounded-2xl p-3 border border-slate-200/80 shadow-xs space-y-2.5">
+        <div class="flex flex-wrap items-center gap-2.5">
+            <div class="relative flex-1 min-w-[240px]">
+                <input type="text" id="inventory-search" oninput="debounceSearch()" placeholder="Tìm nhanh theo tên sản phẩm, mã SKU, mã vạch..." class="w-full pl-9 pr-4 py-2 rounded-xl bg-slate-50 text-xs font-medium text-slate-900 placeholder-slate-400 border border-slate-200 focus:outline-none focus:bg-white focus:ring-2 focus:ring-emerald-500/20 focus:border-emerald-600 transition-all">
                 <svg class="w-4 h-4 text-slate-400 absolute left-3 top-2.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z"/></svg>
             </div>
-
-            <!-- Status Filter Dropdown -->
-            <div class="flex items-center space-x-2 text-xs">
-                <span class="font-bold text-slate-600 uppercase tracking-wider text-[11px]">Trạng thái:</span>
-                <select id="filter-inventory-status" onchange="onFilterChange()" class="px-3 py-2 rounded-xl bg-slate-50 text-xs text-slate-900 font-semibold border border-slate-200 focus:outline-none focus:bg-white focus:ring-2 focus:ring-emerald-500/20 focus:border-emerald-600 transition-all">
-                    <option value="">Tất cả trạng thái</option>
-                    <option value="IN_STOCK">Đang mở bán (Còn hàng)</option>
-                    <option value="OUT_OF_STOCK">Tạm ngưng (Hết hàng)</option>
-                    <option value="LOW_STOCK">Tồn kho thấp (&le; 5)</option>
-                </select>
-            </div>
+            <select id="filter-inventory-status" onchange="onFilterChange()" class="px-3 py-2 rounded-xl bg-slate-50 text-xs text-slate-900 font-semibold border border-slate-200 focus:outline-none focus:bg-white focus:ring-2 focus:ring-emerald-500/20 focus:border-emerald-600 transition-all">
+                <option value="">Tất cả trạng thái</option>
+                <option value="IN_STOCK">Đang mở bán (Còn hàng)</option>
+                <option value="OUT_OF_STOCK">Tạm ngưng (Hết hàng)</option>
+                <option value="LOW_STOCK">Tồn kho thấp (&le; 5)</option>
+            </select>
         </div>
 
-        <!-- Category Pills -->
-        <div class="pt-2.5 border-t border-slate-100 flex flex-wrap items-center gap-2" id="category-pills-container">
-            <button type="button" onclick="setCategoryFilter('')" class="cat-pill px-3 py-1 rounded-full text-xs font-bold transition-all bg-emerald-600 text-white shadow-xs" data-cat="">
+        <!-- Single-Line Scrollable Category Pills -->
+        <div class="pt-2 border-t border-slate-100 flex items-center gap-1.5 overflow-x-auto whitespace-nowrap pb-1" id="category-pills-container">
+            <button type="button" onclick="setCategoryFilter('')" class="cat-pill shrink-0 px-3 py-1 rounded-full text-xs font-bold transition-all bg-emerald-600 text-white shadow-xs" data-cat="">
                 Tất cả danh mục
             </button>
-            <!-- Dynamically populated categories -->
         </div>
     </div>
 
@@ -224,7 +217,7 @@
                         <th class="py-3 px-4">Mã SKU / Barcode</th>
                         <th class="py-3 px-4">Danh Mục</th>
                         <th class="py-3 px-4 text-right">Giá Niêm Yết</th>
-                        <th class="py-3 px-4 text-center">Tồn Kho (Thực-Giữ)</th>
+                        <th class="py-3 px-4 text-center">Tồn Kho</th>
                         <th class="py-3 px-4">Đồng Bộ Sàn</th>
                         <th class="py-3 px-4 text-center">Thao Tác Bật/Tắt Món</th>
                     </tr>
@@ -476,6 +469,35 @@
     let pageSize = 15;
     let searchTimer = null;
 
+    function toggleInventorySyncMenu(ev) {
+        if (ev) ev.stopPropagation();
+        const menu = document.getElementById('inventory-sync-dropdown');
+        if (menu) menu.classList.toggle('hidden');
+    }
+
+    function closeInventorySyncMenu() {
+        const menu = document.getElementById('inventory-sync-dropdown');
+        if (menu) menu.classList.add('hidden');
+    }
+
+    function toggleSyncConnectionsDrawer() {
+        const drawer = document.getElementById('sync-connections-drawer');
+        const chevron = document.getElementById('sync-drawer-chevron');
+        if (!drawer) return;
+        const isHidden = drawer.classList.toggle('hidden');
+        if (chevron) {
+            chevron.classList.toggle('rotate-180', !isHidden);
+        }
+    }
+
+    document.addEventListener('click', (e) => {
+        const menu = document.getElementById('inventory-sync-dropdown');
+        const btn = document.getElementById('btn-toggle-sync-menu');
+        if (menu && !menu.classList.contains('hidden') && !menu.contains(e.target) && (!btn || !btn.contains(e.target))) {
+            menu.classList.add('hidden');
+        }
+    });
+
     function formatVND(val) {
         return new Intl.NumberFormat('vi-VN', { style: 'currency', currency: 'VND' }).format(val || 0);
     }
@@ -532,7 +554,7 @@
                 if (storeVal === user.store_code) {
                     btn.disabled = false;
                     btn.classList.remove('hidden', 'opacity-50', 'cursor-not-allowed');
-                    btn.className = "store-tab-pill px-3.5 py-1.5 rounded-xl font-bold transition-all bg-white text-slate-900 shadow-xs";
+                    btn.className = "store-tab-pill px-3 py-1.5 rounded-lg font-bold transition-all bg-white text-slate-900 shadow-xs";
                 } else {
                     btn.disabled = true;
                     btn.classList.add('hidden', 'opacity-50', 'cursor-not-allowed');
@@ -559,9 +581,9 @@
 
         document.querySelectorAll('.store-tab-pill').forEach(btn => {
             if (btn.getAttribute('data-store') === storeCode) {
-                btn.className = "store-tab-pill px-3.5 py-1.5 rounded-xl font-bold transition-all bg-white text-slate-900 shadow-xs";
+                btn.className = "store-tab-pill px-3 py-1.5 rounded-lg font-bold transition-all bg-white text-slate-900 shadow-xs";
             } else if (!btn.classList.contains('hidden')) {
-                btn.className = "store-tab-pill px-3.5 py-1.5 rounded-xl font-semibold transition-all text-slate-600 hover:text-slate-900 hover:bg-white/60";
+                btn.className = "store-tab-pill px-3 py-1.5 rounded-lg font-semibold transition-all text-slate-600 hover:text-slate-900 hover:bg-white/60";
             }
         });
 
@@ -574,24 +596,34 @@
 
         document.querySelectorAll('.cat-pill').forEach(btn => {
             if (btn.getAttribute('data-cat') === catId) {
-                btn.className = "cat-pill px-3 py-1 rounded-full text-xs font-bold transition-all bg-emerald-600 text-white shadow-xs";
+                btn.className = "cat-pill shrink-0 px-3 py-1 rounded-full text-xs font-bold transition-all bg-emerald-600 text-white shadow-xs";
             } else {
-                btn.className = "cat-pill px-3 py-1 rounded-full text-xs font-semibold transition-all bg-slate-100 text-slate-600 hover:text-slate-900 hover:bg-slate-200";
+                btn.className = "cat-pill shrink-0 px-3 py-1 rounded-full text-xs font-semibold transition-all bg-slate-100 text-slate-600 hover:text-slate-900 hover:bg-slate-200";
             }
         });
 
         loadInventoryOverview();
     }
 
+    function updateKpiChipHighlight(status) {
+        document.querySelectorAll('.kpi-status-chip').forEach(btn => {
+            const isActive = (btn.getAttribute('data-kpi-status') || '') === (status || '');
+            btn.classList.toggle('ring-2', isActive);
+            btn.classList.toggle('ring-slate-900', isActive);
+        });
+    }
+
     function filterByStatus(status) {
         currentStatus = status;
         document.getElementById('filter-inventory-status').value = status;
+        updateKpiChipHighlight(status);
         currentPage = 1;
         loadInventoryOverview();
     }
 
     function onFilterChange() {
         currentStatus = document.getElementById('filter-inventory-status').value;
+        updateKpiChipHighlight(currentStatus);
         currentPage = 1;
         loadInventoryOverview();
     }
@@ -744,9 +776,14 @@
                             <span class="w-2 h-2 rounded-full ${isOutOfStock ? 'bg-rose-500' : 'bg-emerald-500'}"></span>
                             <span>${escapeHtml(syncTime)}</span>
                         </div>
-                        <button data-sku="${safeSku}" data-name="${safeName}" onclick="openSkuChannelsModal(this.dataset.sku, this.dataset.name)" class="inline-flex items-center space-x-1 text-[11px] font-bold text-emerald-700 hover:text-emerald-800 hover:underline w-fit">
-                            <span>Kênh & Giá Poppies &rarr;</span>
-                        </button>
+                        <div class="flex items-center gap-2.5 flex-wrap">
+                            <button data-sku="${safeSku}" data-name="${safeName}" onclick="openSkuChannelsModal(this.dataset.sku, this.dataset.name)" class="inline-flex items-center space-x-1 text-[11px] font-bold text-emerald-700 hover:text-emerald-800 hover:underline w-fit">
+                                <span>Kênh & Giá &rarr;</span>
+                            </button>
+                            <a href="/admin/stock-check?sku=${encodeURIComponent(item.sku || '')}" class="inline-flex items-center space-x-1 text-[11px] font-bold text-sky-700 hover:underline w-fit">
+                                <span>Đối soát sàn &rarr;</span>
+                            </a>
+                        </div>
                     </div>
                 </td>
                 <td class="py-3 px-4 text-center whitespace-nowrap">
@@ -904,7 +941,7 @@
                 if (data.success && data.data) {
                     const container = document.getElementById('category-pills-container');
                     let html = `
-                        <button type="button" onclick="setCategoryFilter('')" class="cat-pill px-3 py-1 rounded-full text-xs font-bold transition-all ${currentCategoryId === '' ? 'bg-emerald-600 text-white shadow-xs' : 'bg-slate-100 text-slate-600 hover:text-slate-900 hover:bg-slate-200'}" data-cat="">
+                        <button type="button" onclick="setCategoryFilter('')" class="cat-pill shrink-0 px-3 py-1 rounded-full text-xs font-bold transition-all ${currentCategoryId === '' ? 'bg-emerald-600 text-white shadow-xs' : 'bg-slate-100 text-slate-600 hover:text-slate-900 hover:bg-slate-200'}" data-cat="">
                             Tất cả danh mục
                         </button>
                     `;
@@ -912,7 +949,7 @@
                         const safeId = escapeHtml(c.id);
                         const safeName = escapeHtml(c.name);
                         html += `
-                            <button type="button" onclick="setCategoryFilter(this.dataset.cat)" class="cat-pill px-3 py-1 rounded-full text-xs font-semibold transition-all ${currentCategoryId === c.id ? 'bg-emerald-600 text-white shadow-xs' : 'bg-slate-100 text-slate-600 hover:text-slate-900 hover:bg-slate-200'}" data-cat="${safeId}">
+                            <button type="button" onclick="setCategoryFilter(this.dataset.cat)" class="cat-pill shrink-0 px-3 py-1 rounded-full text-xs font-semibold transition-all ${currentCategoryId === c.id ? 'bg-emerald-600 text-white shadow-xs' : 'bg-slate-100 text-slate-600 hover:text-slate-900 hover:bg-slate-200'}" data-cat="${safeId}">
                                 ${safeName}
                             </button>
                         `;
@@ -1344,14 +1381,20 @@
         if (lastSyncEl) {
             lastSyncEl.textContent = formatHaravanTimestamp(setting.last_stock_sync_at || setting.last_catalog_sync_at);
         }
+        const drawerDot = document.getElementById('sync-drawer-dot');
         if (errBox) {
             if (setting.last_error) {
                 errBox.textContent = `Lỗi đồng bộ gần nhất: ${setting.last_error}`;
                 errBox.classList.remove('hidden');
+                if (drawerDot) drawerDot.className = 'w-2 h-2 rounded-full bg-rose-500';
             } else {
                 errBox.textContent = '';
                 errBox.classList.add('hidden');
+                if (drawerDot && arito.connected) drawerDot.className = 'w-2 h-2 rounded-full bg-emerald-500';
             }
+        }
+        if (drawerDot && !arito.connected && !setting.last_error) {
+            drawerDot.className = 'w-2 h-2 rounded-full bg-amber-500';
         }
     }
 
