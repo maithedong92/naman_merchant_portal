@@ -334,8 +334,14 @@ async def apply_channel_governance_to_stock_items(
     if not skus:
         return stock_items
 
-    prod_stmt = select(Product).where(Product.sku.in_(skus[:1000]))
-    prods = await _extract_orm_scalars(await _safe_execute(db, prod_stmt), Product)
+    unique_skus = list(dict.fromkeys(skus))
+    prods: List[Product] = []
+    for chunk_start in range(0, len(unique_skus), 1000):
+        sku_chunk = unique_skus[chunk_start : chunk_start + 1000]
+        prod_stmt = select(Product).where(Product.sku.in_(sku_chunk))
+        chunk_prods = await _extract_orm_scalars(await _safe_execute(db, prod_stmt), Product)
+        if chunk_prods:
+            prods.extend(chunk_prods)
     if not prods:
         return stock_items
 
@@ -480,8 +486,13 @@ async def propagate_skus_to_external_channel(
             seen_outlets.add(key)
             outlets.append(key)
 
-    prod_stmt = select(Product).where(Product.sku.in_(clean_skus[:1000]))
-    prods = await _extract_orm_scalars(await _safe_execute(db, prod_stmt), Product)
+    prods: List[Product] = []
+    for chunk_start in range(0, len(clean_skus), 1000):
+        sku_chunk = clean_skus[chunk_start : chunk_start + 1000]
+        prod_stmt = select(Product).where(Product.sku.in_(sku_chunk))
+        chunk_prods = await _extract_orm_scalars(await _safe_execute(db, prod_stmt), Product)
+        if chunk_prods:
+            prods.extend(chunk_prods)
     if not prods:
         return []
 

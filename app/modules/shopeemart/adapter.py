@@ -872,22 +872,25 @@ class ShopeeMartChannelAdapter(BaseChannelAdapter):
             sku_to_model_ids: Dict[str, List[int]] = {}
             if skus:
                 try:
-                    prod_stmt = select(Product).where(Product.sku.in_(skus[:500]))
-                    prod_res = await db.execute(prod_stmt)
-                    scalars = prod_res.scalars() if hasattr(prod_res, "scalars") else None
-                    if scalars is not None and hasattr(scalars, "all"):
-                        prods = scalars.all()
-                        if inspect.iscoroutine(prods):
-                            prods = await prods
-                        for p in prods:
-                            prod_by_sku[p.sku] = p
-                            meta_p = getattr(p, "metadata_json", None)
-                            matched_id = self._resolve_shop_item_id(meta_p, effective_shop_id)
-                            if matched_id:
-                                sku_to_item_id[p.sku] = matched_id
-                            matched_models = self._resolve_shop_model_ids(meta_p, effective_shop_id, sku=p.sku)
-                            if matched_models:
-                                sku_to_model_ids[p.sku] = matched_models
+                    unique_skus = list(dict.fromkeys(skus))
+                    for chunk_start in range(0, len(unique_skus), 500):
+                        sku_chunk = unique_skus[chunk_start : chunk_start + 500]
+                        prod_stmt = select(Product).where(Product.sku.in_(sku_chunk))
+                        prod_res = await db.execute(prod_stmt)
+                        scalars = prod_res.scalars() if hasattr(prod_res, "scalars") else None
+                        if scalars is not None and hasattr(scalars, "all"):
+                            prods = scalars.all()
+                            if inspect.iscoroutine(prods):
+                                prods = await prods
+                            for p in prods:
+                                prod_by_sku[p.sku] = p
+                                meta_p = getattr(p, "metadata_json", None)
+                                matched_id = self._resolve_shop_item_id(meta_p, effective_shop_id)
+                                if matched_id:
+                                    sku_to_item_id[p.sku] = matched_id
+                                matched_models = self._resolve_shop_model_ids(meta_p, effective_shop_id, sku=p.sku)
+                                if matched_models:
+                                    sku_to_model_ids[p.sku] = matched_models
                 except Exception as load_ex:
                     logger.warning(f"Could not load shopee_item_id from products: {load_ex}")
 

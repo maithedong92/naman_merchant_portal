@@ -245,3 +245,62 @@ async def test_arito_sql_client_matches_poppies_ssot_no_ma_lo_filter_and_exclude
         assert "sl_ton > 0" not in sql
     assert res_all[("290009739000", "10008")] == 1.0
     assert res_skus[("290021696000", "10001")] == 0.0
+
+
+@pytest.mark.asyncio
+async def test_shopeemart_and_governance_chunk_large_sku_batches_without_truncation(db_session: AsyncSession):
+    """Regression: batches >500 SKUs (ShopeeMart) and >1000 SKUs (channel governance) must never truncate."""
+    from unittest.mock import PropertyMock
+    from app.modules.shopeemart.adapter import ShopeeMartChannelAdapter, shopeemart_client
+    from app.services.poppies_channel_push import apply_channel_governance_to_stock_items
+
+    # Seed 1 product placed at index 1050 (past both old [:500] and [:1000] cutoffs)
+    tail_sku = "SKU-TAIL-1050"
+    p = Product(
+        sku=tail_sku,
+        name="Tail Product",
+        unit="Hộp",
+        base_price=50000.0,
+        conversion_rate=0.5,
+        is_active=True,
+        metadata_json={"shopee_items_by_shop": {"1925850293": 99887766}},
+    )
+    db_session.add(p)
+    await db_session.commit()
+
+    # Build 1,051 items with our real product at the very end
+    stock_items = [{"sku": f"DUMMY-{i:04d}", "available_stock": 1.0, "is_out_of_stock": False} for i in range(1050)]
+    stock_items.append({"sku": tail_sku, "available_stock": 3.0, "is_out_of_stock": False})
+
+    # 1. Channel governance must still process tail_sku (avail=3.0 / conv=0.5 -> 6 packs)
+    governed = await apply_channel_governance_to_stock_items(db_session, "SHOPEEMART", stock_items)
+    tail_gov = next(it for it in governed if it["sku"] == tail_sku)
+    assert tail_gov["available_stock"] == 6
+
+    # 2. ShopeeMart sync_inventory must resolve item_id=99887766 for tail_sku beyond index 500
+    adapter = ShopeeMartChannelAdapter()
+    pushed_calls = []
+
+    async def _fake_update_stock(**kwargs):
+        pushed_calls.append(kwargs)
+        return {"error": "", "response": {}}
+
+    with (
+        patch("app.modules.shopeemart.adapter.channel_service.is_feature_enabled", new=AsyncMock(return_value=True)),
+        patch("app.modules.shopeemart.adapter.shopeemart_client.hydrate_from_db", new=AsyncMock()),
+        patch("app.modules.shopeemart.adapter.shopeemart_client._pick_best_shop_id", return_value="1925850293"),
+        patch("app.modules.shopeemart.adapter.shopeemart_client.get_mart_shop_id", return_value="999"),
+        patch.object(type(shopeemart_client), "is_configured", new_callable=PropertyMock, return_value=True),
+        patch("app.modules.shopeemart.adapter.shopeemart_client.update_stock", new=AsyncMock(side_effect=_fake_update_stock)),
+    ):
+        res = await adapter.sync_inventory(
+            store_id="store-1",
+            partner_store_id="1925850293",
+            stock_items=stock_items,
+            db=db_session,
+        )
+
+    assert res.success is True
+    assert len(pushed_calls) == 1
+    assert pushed_calls[0]["item_id"] == 99887766
+    assert pushed_calls[0]["stock_list"][0]["seller_stock"][0]["stock"] == 6
