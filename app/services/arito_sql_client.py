@@ -251,9 +251,16 @@ class AritoSQLClient:
         skus: Optional[Sequence[str]] = None,
     ) -> Dict[Tuple[str, str], float]:
         """
-        Read aggregated on-hand stock per `(sku, ma_kho)` from `dbo.cttk WITH (NOLOCK)`.
-        Filters out blank lot (`ma_lo`) rows and aggregates by `(ma_vt, ma_kho)` (never `ma_vi_tri`).
-        Raises `AritoSQLError` on any connection or query error (never silently returns empty stock).
+        Read aggregated sellable on-hand stock per `(sku, ma_kho)` from `dbo.cttk WITH (NOLOCK)`.
+
+        Aligned 100% with Poppies ERP SSOT (`INQ-20261218-0043`):
+        - NEVER filter `ma_lo <> ''` because blank `ma_lo` rows represent `LOCHUNG`
+          (positive/negative offset entries that net against lot rows).
+        - NEVER filter `sl_ton > 0` before `SUM(...)`; sum all positive/negative rows first,
+          then clamp `max(0.0, total)` at the `(sku, ma_kho)` level.
+        - Exclude damaged / pending-exchange Position B rows (`ma_vi_tri` ending in `'B'`,
+          e.g. `10001B`..`10008B`) from sellable stock (`avail_ton_a`).
+        - Raises `AritoSQLError` on any connection or query error (never silently returns empty stock).
         """
         clean_branches = self._dedupe_clean(branch_codes)
         if not clean_branches:
@@ -279,16 +286,21 @@ class AritoSQLClient:
             try:
                 cursor = conn.cursor()
                 branch_placeholders = ", ".join(["%s"] * len(clean_branches))
+                # Exclude Position B (damaged/pending-exchange locations ending in 'B', e.g. 10001B)
+                # Uses RIGHT(..., 1) <> 'B' (equivalent to NOT LIKE '%B') to avoid pytds pyformat '%' escaping pitfalls.
+                avail_a_expr = (
+                    "SUM(CASE WHEN RIGHT(UPPER(LTRIM(RTRIM(ISNULL(ma_vi_tri, '')))), 1) <> 'B' "
+                    "THEN ISNULL(sl_ton, 0) ELSE 0 END) AS total_ton"
+                )
 
                 if clean_skus is None:
                     sql = (
                         "SELECT "
                         "LTRIM(RTRIM(ma_vt)) AS sku, "
                         "LTRIM(RTRIM(ma_kho)) AS ma_kho, "
-                        "SUM(ISNULL(sl_ton, 0)) AS total_ton "
+                        f"{avail_a_expr} "
                         "FROM dbo.cttk WITH (NOLOCK) "
                         f"WHERE LTRIM(RTRIM(ma_kho)) IN ({branch_placeholders}) "
-                        "AND ISNULL(LTRIM(RTRIM(ma_lo)), '') <> '' "
                         "GROUP BY LTRIM(RTRIM(ma_vt)), LTRIM(RTRIM(ma_kho))"
                     )
                     cursor.execute(sql, tuple(clean_branches))
@@ -309,10 +321,9 @@ class AritoSQLClient:
                             "SELECT "
                             "LTRIM(RTRIM(ma_vt)) AS sku, "
                             "LTRIM(RTRIM(ma_kho)) AS ma_kho, "
-                            "SUM(ISNULL(sl_ton, 0)) AS total_ton "
+                            f"{avail_a_expr} "
                             "FROM dbo.cttk WITH (NOLOCK) "
                             f"WHERE LTRIM(RTRIM(ma_kho)) IN ({branch_placeholders}) "
-                            "AND ISNULL(LTRIM(RTRIM(ma_lo)), '') <> '' "
                             f"AND LTRIM(RTRIM(ma_vt)) IN ({sku_placeholders}) "
                             "GROUP BY LTRIM(RTRIM(ma_vt)), LTRIM(RTRIM(ma_kho))"
                         )

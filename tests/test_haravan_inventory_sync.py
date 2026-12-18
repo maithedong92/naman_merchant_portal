@@ -261,10 +261,13 @@ class TestAritoSQLClient:
 
         for sql, _ in executed_calls:
             assert "FROM dbo.cttk WITH (NOLOCK)" in sql
-            assert "ISNULL(LTRIM(RTRIM(ma_lo)), '') <> ''" in sql
+            # Poppies SSOT (INQ-20261218-0043): MUST include blank ma_lo (LOCHUNG offset rows)
+            assert "ma_lo" not in sql
+            # Exclude Position B damaged/pending-exchange stock without raw '%' LIKE pitfalls in pytds
+            assert "RIGHT(UPPER(LTRIM(RTRIM(ISNULL(ma_vi_tri, '')))), 1) <> 'B'" in sql
+            assert "LIKE '%" not in sql
             assert "LTRIM(RTRIM(ma_kho)) IN (" in sql
             assert "GROUP BY LTRIM(RTRIM(ma_vt)), LTRIM(RTRIM(ma_kho))" in sql
-            assert "ma_vi_tri" not in sql
 
         assert stock_map[("SKU-0000", "10001")] == pytest.approx(12.5)
         assert stock_map[("SKU-0001", "10004")] == pytest.approx(0.0)  # clamped >= 0

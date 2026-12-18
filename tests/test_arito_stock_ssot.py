@@ -199,3 +199,49 @@ async def test_haravan_inventory_sync_auto_resolves_arito_sql_error_on_live_succ
     mock_resolve.assert_awaited_once()
     assert mock_resolve.await_args.kwargs["module"] == "HARAVAN"
     assert mock_resolve.await_args.kwargs["error_code"] == "HARAVAN_ARITO_SQL_ERROR"
+
+
+@pytest.mark.asyncio
+async def test_arito_sql_client_matches_poppies_ssot_no_ma_lo_filter_and_excludes_position_b():
+    """INQ-20261218-0043: Arito query must include blank ma_lo (LOCHUNG) and exclude Position B."""
+    import sys
+    from app.services.arito_sql_client import AritoSQLClient
+
+    executed = []
+
+    class FakeCursor:
+        def execute(self, sql, params):
+            executed.append((sql, params))
+
+        def fetchall(self):
+            return [("290009739000", "10008", 1.0), ("290021696000", "10001", 0.0)]
+
+        def close(self):
+            pass
+
+    class FakeConn:
+        def cursor(self):
+            return FakeCursor()
+
+        def close(self):
+            pass
+
+    fake_pytds = MagicMock()
+    fake_pytds.connect.return_value = FakeConn()
+
+    client = AritoSQLClient(
+        enabled=True, host="127.0.0.1", port=55492, database="NAMAN2025", user="u", password="p"
+    )
+    with patch.dict(sys.modules, {"pytds": fake_pytds}):
+        res_all = await client.fetch_stock_by_branches(["10001", "10008"])
+        res_skus = await client.fetch_stock_by_branches(["10001", "10008"], skus=["290009739000"])
+
+    assert len(executed) == 2
+    for sql, _ in executed:
+        assert "FROM dbo.cttk WITH (NOLOCK)" in sql
+        assert "ma_lo" not in sql
+        assert "RIGHT(UPPER(LTRIM(RTRIM(ISNULL(ma_vi_tri, '')))), 1) <> 'B'" in sql
+        assert "LIKE '%" not in sql
+        assert "sl_ton > 0" not in sql
+    assert res_all[("290009739000", "10008")] == 1.0
+    assert res_skus[("290021696000", "10001")] == 0.0
