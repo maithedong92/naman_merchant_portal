@@ -97,6 +97,8 @@ def test_generator_strict_owned_phone_pool_and_bypass_invariants():
         assert "@" in pl["email"] and "decoy" not in pl["email"].lower() and ".invalid" not in pl["email"].lower()
         assert "ngày " in pl["note"] and "decoy" not in pl["note"].lower() and "fake" not in pl["note"].lower()
         assert len(pl["shipping_address"]["address1"]) >= 12
+        assert pl["shipping_address"]["district_code"].startswith("HC")
+        assert pl["shipping_address"]["ward_code"].isdigit()
         assert pl["inventory_behaviour"] == "bypass"
         assert pl["send_receipt"] is False
         assert pl["send_fulfillment_receipt"] is False
@@ -236,7 +238,7 @@ async def test_cancel_due_waits_24h_and_uses_restock_false_and_canary_delta_guar
     fake_client.fetch_inventory_locations = AsyncMock(
         side_effect=[
             {20001: {"qty_available": 10, "qty_onhand": 10}, 20002: {"qty_available": 10, "qty_onhand": 10}},
-            {20001: {"qty_available": 9, "qty_onhand": 10}, 20002: {"qty_available": 10, "qty_onhand": 10}},
+            {20001: {"qty_available": 9, "qty_onhand": 10}, 20002: {"qty_available": 9, "qty_onhand": 10}},
         ]
     )
     fake_client.create_order = AsyncMock(return_value={"id": 777001, "order_number": "#777001"})

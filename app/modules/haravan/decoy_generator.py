@@ -50,9 +50,29 @@ HCMC_APARTMENTS: List[Tuple[str, str, str, str, List[str]]] = [
     ("Quận 1", "Phường Đa Kao", "The Marq", "29B Nguyễn Đình Chiểu", ["Block A", "Block B"]),
     ("Quận 3", "Phường Võ Thị Sáu", "Leman Luxury", "117 Nguyễn Đình Chiểu", ["Tháp A", "Tháp B"]),
     ("Quận Phú Nhuận", "Phường 15", "Kingston Residence", "146 Nguyễn Văn Trỗi", ["Tháp A", "Tháp B"]),
-    ("Quận Phú Nhuận", "Phường 9", "Orchard Garden", "128 Hồng Hà", ["Tháp A", "Tháp B"]),
-    ("Quận Tân Bình", "Phường 2", "Botanica Premier", "108 Hồng Hà", ["Block A", "Block B", "Block C"]),
+    ("Quận Phú Nhuận", "Phường 09", "Orchard Garden", "128 Hồng Hà", ["Tháp A", "Tháp B"]),
+    ("Quận Tân Bình", "Phường 02", "Botanica Premier", "108 Hồng Hà", ["Block A", "Block B", "Block C"]),
 ]
+
+# Official Haravan HCMC (district, ward) -> (district_code, ward_code)
+HARAVAN_HCMC_CODES: Dict[Tuple[str, str], Tuple[str, str]] = {
+    ("Thành phố Thủ Đức", "Phường Thảo Điền"): ("HC2670", "92131"),
+    ("Thành phố Thủ Đức", "Phường An Phú"): ("HC2670", "92130"),
+    ("Thành phố Thủ Đức", "Phường Thủ Thiêm"): ("HC2670", "92145"),
+    ("Quận Bình Thạnh", "Phường 22"): ("HC480", "26956"),
+    ("Quận Bình Thạnh", "Phường 25"): ("HC480", "26920"),
+    ("Quận 7", "Phường Tân Phong"): ("HC472", "27490"),
+    ("Quận 7", "Phường Tân Phú"): ("HC472", "27487"),
+    ("Quận 7", "Phường Tân Hưng"): ("HC472", "27475"),
+    ("Quận 1", "Phường Bến Nghé"): ("HC466", "26740"),
+    ("Quận 1", "Phường Đa Kao"): ("HC466", "26737"),
+    ("Quận 3", "Phường Võ Thị Sáu"): ("HC468", "92125"),
+    ("Quận Phú Nhuận", "Phường 15"): ("HC481", "27067"),
+    ("Quận Phú Nhuận", "Phường 09"): ("HC481", "27049"),
+    ("Quận Tân Bình", "Phường 02"): ("HC479", "26965"),
+    ("Quận Tân Bình", "Phường 13"): ("HC479", "26974"),
+    ("Quận 6", "Phường 13"): ("HC471", "27349"),
+}
 
 # Realistic HCMC street/alley/compound addresses
 HCMC_STREETS: List[Tuple[str, str, List[str]]] = [
@@ -288,6 +308,7 @@ def build_decoy_order_payload(
             }
         )
 
+    district_code, ward_code = HARAVAN_HCMC_CODES.get((district, ward), ("HC2670", "92131"))
     address_obj = {
         "first_name": first_name,
         "last_name": last_name,
@@ -295,7 +316,9 @@ def build_decoy_order_payload(
         "phone": phone,
         "address1": address1,
         "ward": ward,
+        "ward_code": ward_code,
         "district": district,
+        "district_code": district_code,
         "province": "Hồ Chí Minh",
         "province_code": "HC",
         "city": "Hồ Chí Minh",
