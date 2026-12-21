@@ -88,13 +88,13 @@
                 </p>
             </div>
             <div class="flex flex-wrap items-center gap-1.5 text-[11px]">
-                <button type="button" onclick="triggerCustomerDirectorySync('seed')" class="px-2.5 py-1 rounded bg-slate-50 border border-slate-200 text-slate-700 hover:bg-slate-100 font-medium">
+                <button type="button" id="btn-qo-sync-seed" onclick="triggerCustomerDirectorySync('seed')" class="px-2.5 py-1 rounded bg-slate-50 border border-slate-200 text-slate-700 hover:bg-slate-100 font-medium">
                     Seed từ đơn thật
                 </button>
-                <button type="button" onclick="triggerCustomerDirectorySync('incremental')" class="px-2.5 py-1 rounded bg-emerald-50 border border-emerald-200 text-emerald-700 hover:bg-emerald-100 font-medium">
+                <button type="button" id="btn-qo-sync-inc" onclick="triggerCustomerDirectorySync('incremental')" class="px-2.5 py-1 rounded bg-emerald-50 border border-emerald-200 text-emerald-700 hover:bg-emerald-100 font-medium">
                     Đồng bộ KH Haravan ngay
                 </button>
-                <button type="button" id="btn-save-qo-roles" onclick="saveQuickOrderRolePermissions()" class="px-3 py-1 rounded bg-emerald-600 hover:bg-emerald-700 text-white font-semibold">
+                <button type="button" id="btn-save-qo-roles" disabled onclick="saveQuickOrderRolePermissions()" class="px-3 py-1 rounded bg-emerald-600 hover:bg-emerald-700 text-white font-semibold opacity-50 cursor-not-allowed">
                     Lưu phân quyền Role
                 </button>
             </div>
@@ -114,6 +114,7 @@
                     <option value="SUPER_ADMIN">Super Admin (Toàn quyền)</option>
                     <option value="STORE_MANAGER">Cửa hàng trưởng (STORE_MANAGER)</option>
                     <option value="CS">CS Điều phối đơn (CS)</option>
+                    <option value="HQ_AUDITOR">Kiểm soát / Auditor (HQ_AUDITOR)</option>
                     <option value="STAFF">Nhân viên chi nhánh (STAFF)</option>
                     <option value="READ_ONLY">Chỉ xem (READ_ONLY)</option>
                 </select>
@@ -230,6 +231,7 @@
                         <option value="STAFF">STAFF (Nhân viên cửa hàng)</option>
                         <option value="STORE_MANAGER">STORE_MANAGER (Cửa hàng trưởng)</option>
                         <option value="CS">CS (Điều phối phân đơn toàn chuỗi)</option>
+                        <option value="HQ_AUDITOR">HQ_AUDITOR (Kiểm soát & đối soát tài chính)</option>
                         <option value="READ_ONLY">READ_ONLY (Chỉ xem báo cáo)</option>
                         <option value="SUPER_ADMIN">SUPER_ADMIN (Toàn quyền hệ thống)</option>
                     </select>
@@ -301,6 +303,7 @@
                         <option value="STAFF">STAFF (Nhân viên cửa hàng)</option>
                         <option value="STORE_MANAGER">STORE_MANAGER (Cửa hàng trưởng)</option>
                         <option value="CS">CS (Điều phối phân đơn toàn chuỗi)</option>
+                        <option value="HQ_AUDITOR">HQ_AUDITOR (Kiểm soát & đối soát tài chính)</option>
                         <option value="READ_ONLY">READ_ONLY (Chỉ xem báo cáo)</option>
                         <option value="SUPER_ADMIN">SUPER_ADMIN (Toàn quyền hệ thống)</option>
                     </select>
@@ -431,6 +434,7 @@
             'SUPER_ADMIN': { label: 'SUPER ADMIN', class: 'bg-[#FDEBEC] text-[#D44C47]' },
             'STORE_MANAGER': { label: 'CỬA HÀNG TRƯỞNG', class: 'bg-[#F4EFF7] text-[#9065B0]' },
             'CS': { label: 'CS ĐIỀU PHỐI ĐƠN', class: 'bg-[#E7F3F8] text-[#2F6F9F]' },
+            'HQ_AUDITOR': { label: 'KIỂM SOÁT / AUDITOR', class: 'bg-amber-50 text-amber-700' },
             'STAFF': { label: 'NHÂN VIÊN', class: 'bg-[#EDF3EC] text-[#448361]' },
             'READ_ONLY': { label: 'CHỈ XEM', class: 'bg-[#F1F1EF] text-[#787774]' },
         };
@@ -699,6 +703,10 @@
             storeSelect.value = '';
             storeSelect.disabled = true;
             hint.innerHTML = '🚚 Tài khoản <strong>CS</strong> có quyền xem đơn hàng, tồn kho tham chiếu &amp; báo cáo toàn chuỗi để phân đơn xuống từng chi nhánh (bao gồm 10008), không chỉnh sửa giá/tồn kho.';
+        } else if (role === 'HQ_AUDITOR') {
+            storeSelect.value = '';
+            storeSelect.disabled = true;
+            hint.innerHTML = '🔍 Tài khoản <strong>HQ_AUDITOR</strong> chỉ đọc báo cáo &amp; đối soát tài chính toàn chuỗi, không thuộc một chi nhánh đơn lẻ và không thao tác tạo đơn.';
         } else {
             storeSelect.disabled = false;
             hint.innerHTML = '💡 <strong>Phân quyền cách ly dữ liệu:</strong> Nhân viên với vai trò <strong>STAFF</strong> hoặc <strong>STORE_MANAGER</strong> cần được gán chi nhánh để hệ thống tự động khóa đơn hàng và thực đơn theo đúng siêu thị làm việc.';
@@ -777,7 +785,7 @@
     function onEditRoleChange(role) {
         const storeSelect = document.getElementById('edit-store-id');
         if (!storeSelect) return;
-        if (role === 'SUPER_ADMIN' || role === 'CS') {
+        if (role === 'SUPER_ADMIN' || role === 'CS' || role === 'HQ_AUDITOR') {
             storeSelect.value = '';
             storeSelect.disabled = true;
             storeSelect.classList.add('opacity-50', 'cursor-not-allowed');
@@ -1073,20 +1081,33 @@
         CS: 'CS Điều phối đơn',
         STORE_MANAGER: 'Cửa hàng trưởng',
         STAFF: 'Nhân viên chi nhánh',
-        HQ_AUDITOR: 'Kiểm soát / Auditor',
-        READ_ONLY: 'Chỉ xem (Read-Only)',
     };
+    let _qoCustSyncInFlight = false;
+    let _qoRolesLoaded = false;
+
+    function _setQoRolesSaveEnabled(enabled) {
+        const btn = document.getElementById('btn-save-qo-roles');
+        if (!btn) return;
+        btn.disabled = !enabled;
+        btn.classList.toggle('opacity-50', !enabled);
+        btn.classList.toggle('cursor-not-allowed', !enabled);
+    }
 
     async function loadQuickOrderRolePermissions() {
         const box = document.getElementById('qo-role-checkboxes');
         const summaryEl = document.getElementById('qo-cust-sync-summary');
         if (!box) return;
+        _qoRolesLoaded = false;
+        _setQoRolesSaveEnabled(false);
         try {
             const res = await authFetch('/api/v1/users/quick-order-permissions');
-            if (!res.ok) return;
-            const json = await res.json();
+            if (!res.ok) {
+                if (summaryEl) summaryEl.textContent = `Không thể tải cấu hình phân quyền Tạo đơn nhanh (HTTP ${res.status}).`;
+                return;
+            }
+            const json = await res.json().catch(() => ({}));
             const d = (json && json.data) || {};
-            const allRoles = d.all_roles || ['SUPER_ADMIN', 'CS', 'STORE_MANAGER', 'STAFF', 'HQ_AUDITOR', 'READ_ONLY'];
+            const allRoles = d.all_roles || ['SUPER_ADMIN', 'CS', 'STORE_MANAGER', 'STAFF'];
             const allowed = new Set(d.allowed_roles || ['SUPER_ADMIN', 'CS', 'STORE_MANAGER']);
             box.innerHTML = allRoles.map(role => {
                 const isLocked = role === 'SUPER_ADMIN';
@@ -1098,34 +1119,47 @@
                     </label>
                 `;
             }).join('');
+            _qoRolesLoaded = box.querySelectorAll('.qo-role-cb').length > 0;
+            _setQoRolesSaveEnabled(_qoRolesLoaded);
 
             const cs = d.customer_sync || {};
             if (summaryEl) {
+                const estText = (cs.haravan_total_estimate != null && Number(cs.haravan_total_estimate) > 0)
+                    ? Number(cs.haravan_total_estimate).toLocaleString('vi-VN')
+                    : 'đang ước lượng';
                 const bfLabel = cs.backfill_completed
                     ? 'Hoàn tất backfill (sync mỗi 10 phút)'
-                    : `Đang backfill nền (${Number(cs.backfill_synced_count || 0).toLocaleString('vi-VN')}/${Number(cs.haravan_total_estimate || 0).toLocaleString('vi-VN')})`;
-                summaryEl.textContent = `Danh bạ tìm nhanh: ${Number(cs.active_customers_count || 0).toLocaleString('vi-VN')} khách thật (đã lọc ${Number(cs.decoy_filtered_count || 0).toLocaleString('vi-VN')} decoy) · ${bfLabel}.`;
+                    : `Đang backfill nền (${Number(cs.backfill_synced_count || 0).toLocaleString('vi-VN')}/${estText})`;
+                const errSuffix = cs.last_error ? ` · Cảnh báo sync: ${cs.last_error}` : '';
+                summaryEl.textContent = `Danh bạ tìm nhanh: ${Number(cs.active_customers_count || 0).toLocaleString('vi-VN')} khách thật (đã lọc ${Number(cs.decoy_filtered_count || 0).toLocaleString('vi-VN')} decoy) · ${bfLabel}.${errSuffix}`;
             }
         } catch (e) {
+            _qoRolesLoaded = false;
+            _setQoRolesSaveEnabled(false);
             if (summaryEl) summaryEl.textContent = 'Không thể tải cấu hình phân quyền Tạo đơn nhanh.';
         }
     }
 
     async function saveQuickOrderRolePermissions() {
         const cbs = Array.from(document.querySelectorAll('.qo-role-cb'));
+        if (!_qoRolesLoaded || !cbs.length) {
+            if (typeof showToast === 'function') {
+                showToast('Chưa tải xong cấu hình phân quyền Role, không thể lưu lúc này.', 'error');
+            }
+            return;
+        }
         const selected = cbs.filter(cb => cb.checked).map(cb => cb.value);
         if (!selected.includes('SUPER_ADMIN')) selected.unshift('SUPER_ADMIN');
-        const btn = document.getElementById('btn-save-qo-roles');
-        if (btn) btn.disabled = true;
+        _setQoRolesSaveEnabled(false);
         try {
             const res = await authFetch('/api/v1/users/quick-order-permissions', {
                 method: 'PATCH',
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({ allowed_roles: selected }),
             });
-            const json = await res.json();
+            const json = await res.json().catch(() => ({}));
             if (!res.ok || !json.success) {
-                if (typeof showToast === 'function') showToast((json && json.message) || 'Lưu phân quyền thất bại.', 'error');
+                if (typeof showToast === 'function') showToast((json && (json.message || json.detail)) || 'Lưu phân quyền thất bại.', 'error');
                 return;
             }
             if (typeof showToast === 'function') showToast('Đã lưu phân quyền Tạo đơn nhanh theo Role!', 'success');
@@ -1133,11 +1167,17 @@
         } catch (e) {
             if (typeof showToast === 'function') showToast('Lỗi kết nối: ' + e.message, 'error');
         } finally {
-            if (btn) btn.disabled = false;
+            _setQoRolesSaveEnabled(_qoRolesLoaded);
         }
     }
 
     async function triggerCustomerDirectorySync(action) {
+        if (_qoCustSyncInFlight) return;
+        _qoCustSyncInFlight = true;
+        const seedBtn = document.getElementById('btn-qo-sync-seed');
+        const incBtn = document.getElementById('btn-qo-sync-inc');
+        if (seedBtn) seedBtn.disabled = true;
+        if (incBtn) incBtn.disabled = true;
         if (typeof showToast === 'function') showToast('Đang chạy đồng bộ danh bạ khách hàng Haravan...', 'info');
         try {
             const res = await authFetch('/api/v1/haravan/customers/sync-trigger', {
@@ -1145,15 +1185,19 @@
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({ action, max_pages: 8 }),
             });
-            const json = await res.json();
+            const json = await res.json().catch(() => ({}));
             if (!res.ok || !json.success) {
-                if (typeof showToast === 'function') showToast((json && json.message) || 'Đồng bộ thất bại.', 'error');
+                if (typeof showToast === 'function') showToast((json && (json.message || json.detail)) || 'Đồng bộ thất bại.', 'error');
                 return;
             }
             if (typeof showToast === 'function') showToast(json.message || 'Đồng bộ khách hàng thành công!', 'success');
             await loadQuickOrderRolePermissions();
         } catch (e) {
             if (typeof showToast === 'function') showToast('Lỗi kết nối: ' + e.message, 'error');
+        } finally {
+            _qoCustSyncInFlight = false;
+            if (seedBtn) seedBtn.disabled = false;
+            if (incBtn) incBtn.disabled = false;
         }
     }
 </script>

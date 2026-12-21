@@ -7,6 +7,7 @@ import json
 import logging
 import os
 from pathlib import Path
+import random
 import re
 import socket
 import time
@@ -73,18 +74,48 @@ class ShopeeMartShipPrecheckError(RuntimeError):
         self.reason_code = reason_code
 
 
+class ShopeeMartHTTPError(RuntimeError):
+    """Typed HTTP/transport error preserving HTTP status code and original httpx cause."""
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        status_code: Optional[int] = None,
+        original_exc: Optional[Exception] = None,
+    ) -> None:
+        super().__init__(message)
+        self.status_code = status_code
+        self.original_exc = original_exc
+
+
 SHOPEE_ALREADY_SHIPPED_ORDER_STATUSES = {
     "PROCESSED",
     "SHIPPED",
     "TO_CONFIRM_RECEIVE",
     "COMPLETED",
 }
+SHOPEE_NON_SHIPPABLE_ORDER_STATUSES = {
+    "UNPAID",
+    "CANCELLED",
+    "IN_CANCEL",
+    "TO_RETURN",
+}
+SHOPEE_ARRANGED_PACKAGE_LOGISTICS_STATUSES = {
+    "LOGISTICS_REQUEST_CREATED",
+    "LOGISTICS_PICKUP_DONE",
+    "LOGISTICS_PICKUP_RETRY",
+    "LOGISTICS_READY",
+    "LOGISTICS_DELIVERY_DONE",
+}
 SHOPEE_TRANSIENT_SHIP_ERROR_CODES = {
     "error_server",
     "error_network",
     "error_timeout",
     "error_system",
+    "error_rate_limit",
     "common.error_system_busy",
+    "common.error_rate_limit",
 }
 _ICT_TZ = timezone(timedelta(hours=7))
 
@@ -1050,8 +1081,21 @@ class ShopeeMartClient:
                 if resp.status_code >= 400:
                     safe_text = _redact_url_secrets(resp.text)
                     safe_err_msg = _redact_url_secrets(err_msg)
+                    if (
+                        attempt == 0
+                        and method.upper() == "GET"
+                        and resp.status_code in (429, 500, 502, 503, 504)
+                    ):
+                        logger.warning(
+                            f"ShopeeMart transient HTTP {resp.status_code} at {path}; retrying GET once..."
+                        )
+                        await asyncio.sleep(0.5 + random.uniform(0.05, 0.35))
+                        continue
                     logger.error(f"ShopeeMart API HTTP {resp.status_code} at {path}: {safe_text}")
-                    raise RuntimeError(f"ShopeeMart API Error {resp.status_code} [{path}]: {safe_err_msg}")
+                    raise ShopeeMartHTTPError(
+                        f"ShopeeMart API Error {resp.status_code} [{path}]: {safe_err_msg}",
+                        status_code=resp.status_code,
+                    )
 
                 if err_code:
                     safe_err_msg = _redact_url_secrets(err_msg)
@@ -1084,14 +1128,25 @@ class ShopeeMartClient:
                 if (
                     attempt == 0
                     and method.upper() == "GET"
-                    and isinstance(ex, (httpx.ConnectError, httpx.TimeoutException, httpx.NetworkError))
+                    and isinstance(
+                        ex,
+                        (
+                            httpx.ConnectError,
+                            httpx.TimeoutException,
+                            httpx.NetworkError,
+                            httpx.RemoteProtocolError,
+                        ),
+                    )
                 ):
                     logger.warning(f"ShopeeMart transient network error at {path}: {safe_ex}; retrying once...")
-                    await asyncio.sleep(0.5)
+                    await asyncio.sleep(0.5 + random.uniform(0.05, 0.35))
                     continue
                 logger.error(f"ShopeeMart HTTP Exception at {path}: {safe_ex}")
                 if isinstance(ex, httpx.HTTPError):
-                    raise RuntimeError(f"ShopeeMart HTTP Exception [{path}]: {safe_ex}") from None
+                    raise ShopeeMartHTTPError(
+                        f"ShopeeMart HTTP Exception [{path}]: {safe_ex}",
+                        original_exc=ex,
+                    ) from None
                 raise
         raise RuntimeError(f"ShopeeMart API failed after retry [{path}]")
 
@@ -1139,12 +1194,22 @@ class ShopeeMartClient:
 
     @staticmethod
     def _is_transient_ship_error(exc: Exception) -> bool:
-        if isinstance(exc, (httpx.ConnectError, httpx.TimeoutException, httpx.NetworkError)):
+        transient_httpx = (
+            httpx.ConnectError,
+            httpx.TimeoutException,
+            httpx.NetworkError,
+            httpx.RemoteProtocolError,
+        )
+        if isinstance(exc, transient_httpx):
             return True
+        if isinstance(exc, ShopeeMartHTTPError):
+            return bool(
+                exc.status_code in {429, 500, 502, 503, 504}
+                or (exc.original_exc is not None and isinstance(exc.original_exc, transient_httpx))
+            )
         if isinstance(exc, ShopeeMartAPIError):
             code = str(exc.error_code or "").strip().lower()
-            if code in SHOPEE_TRANSIENT_SHIP_ERROR_CODES:
-                return True
+            return code in SHOPEE_TRANSIENT_SHIP_ERROR_CODES
         msg_lower = str(exc).lower()
         return any(
             tok in msg_lower
@@ -1154,6 +1219,13 @@ class ShopeeMartClient:
                 "connection reset",
                 "connecterror",
                 "server disconnected",
+                "api error 429",
+                "api error 500",
+                "api error 502",
+                "api error 503",
+                "api error 504",
+                "http 429",
+                "http 500",
                 "http 502",
                 "http 503",
                 "http 504",
@@ -1162,6 +1234,103 @@ class ShopeeMartClient:
                 "504 gateway timeout",
             )
         )
+
+    @staticmethod
+    def _extract_valid_pickup_time_id(addr: Dict[str, Any]) -> Optional[Any]:
+        time_slots = addr.get("time_slot_list") or []
+        for slot in time_slots:
+            if not isinstance(slot, dict):
+                continue
+            tid = slot.get("pickup_time_id")
+            if tid is not None and str(tid).strip() != "":
+                return tid
+        return None
+
+    def _build_pickup_payload(
+        self,
+        order_sn: str,
+        required_pickup: set,
+        address_list: List[Any],
+    ) -> Tuple[Optional[Dict[str, Any]], Optional[str]]:
+        if "tracking_no" in required_pickup or "tracking_number" in required_pickup:
+            return None, f"Đơn {order_sn} yêu cầu pickup.tracking_no thủ công — bỏ qua gọi ship_order tự động."
+        unknown_pickup = sorted(required_pickup - {"address_id", "pickup_time_id"})
+        if unknown_pickup:
+            return None, (
+                f"Đơn {order_sn} yêu cầu tham số pickup chưa hỗ trợ tự động "
+                f"({', '.join(unknown_pickup)}) — bỏ qua gọi ship_order tự động."
+            )
+        valid_addrs = [a for a in address_list if isinstance(a, dict)]
+        require_slot = "pickup_time_id" in required_pickup
+
+        def _addr_rank(item: Tuple[int, Dict[str, Any]]) -> Tuple[int, int, int]:
+            idx, addr = item
+            flags = set(addr.get("address_flag") or [])
+            has_id = addr.get("address_id") is not None
+            has_slot = self._extract_valid_pickup_time_id(addr) is not None
+            # Only prioritize time_slot availability when Shopee actually requires pickup_time_id
+            slot_tier = (0 if has_slot else 2) if require_slot else 0
+            if "pickup_address" in flags:
+                flag_tier = 0
+            elif "default_address" in flags:
+                flag_tier = 1
+            else:
+                flag_tier = 2
+            id_tier = 0 if has_id else 1
+            return (id_tier, slot_tier, flag_tier * 1000 + idx)
+
+        pickup_payload: Dict[str, Any] = {}
+        if valid_addrs:
+            _, chosen_addr = min(enumerate(valid_addrs), key=_addr_rank)
+            if chosen_addr.get("address_id") is not None:
+                pickup_payload["address_id"] = chosen_addr["address_id"]
+            if require_slot or not required_pickup:
+                chosen_slot = self._extract_valid_pickup_time_id(chosen_addr)
+                if chosen_slot is not None:
+                    pickup_payload["pickup_time_id"] = chosen_slot
+
+        if "address_id" in required_pickup and "address_id" not in pickup_payload:
+            return None, f"Đơn {order_sn} yêu cầu pickup.address_id nhưng get_shipping_parameter không trả về address_list hợp lệ."
+        if "pickup_time_id" in required_pickup and "pickup_time_id" not in pickup_payload:
+            return None, f"Đơn {order_sn} yêu cầu pickup.pickup_time_id nhưng không có khung giờ lấy hàng khả dụng."
+        return pickup_payload, None
+
+    @staticmethod
+    def _build_dropoff_payload(
+        order_sn: str,
+        required_dropoff: set,
+        dropoff_info: Dict[str, Any],
+    ) -> Tuple[Optional[Dict[str, Any]], Optional[str]]:
+        if "tracking_no" in required_dropoff or "tracking_number" in required_dropoff:
+            return None, f"Đơn {order_sn} yêu cầu dropoff.tracking_no thủ công — bỏ qua gọi ship_order tự động."
+        if "sender_real_name" in required_dropoff:
+            return None, f"Đơn {order_sn} yêu cầu dropoff.sender_real_name thủ công — bỏ qua gọi ship_order tự động."
+        unknown_dropoff = sorted(required_dropoff - {"branch_id", "slug"})
+        if unknown_dropoff:
+            return None, (
+                f"Đơn {order_sn} yêu cầu tham số dropoff chưa hỗ trợ tự động "
+                f"({', '.join(unknown_dropoff)}) — bỏ qua gọi ship_order tự động."
+            )
+        dropoff_payload: Dict[str, Any] = {}
+        if "branch_id" in required_dropoff:
+            branch_list = dropoff_info.get("branch_list") or []
+            chosen_branch = next(
+                (b.get("branch_id") for b in branch_list if isinstance(b, dict) and b.get("branch_id") is not None),
+                None,
+            )
+            if chosen_branch is None:
+                return None, f"Đơn {order_sn} yêu cầu dropoff.branch_id nhưng không có branch_list khả dụng."
+            dropoff_payload["branch_id"] = chosen_branch
+        if "slug" in required_dropoff:
+            slug_list = dropoff_info.get("slug_list") or []
+            chosen_slug = next(
+                (str(s.get("slug")).strip() for s in slug_list if isinstance(s, dict) and str(s.get("slug") or "").strip()),
+                None,
+            )
+            if not chosen_slug:
+                return None, f"Đơn {order_sn} yêu cầu dropoff.slug nhưng không có slug_list khả dụng."
+            dropoff_payload["slug"] = chosen_slug
+        return dropoff_payload, None
 
     async def ship_order(
         self,
@@ -1172,19 +1341,21 @@ class ShopeeMartClient:
         """
         Notify Shopee that goods are packed and ready for carrier pickup (Ready to ship).
         Strictly validates v2.logistics.get_shipping_parameter before invoking v2.logistics.ship_order
-        (never blindly falls back to empty dropoff when parameter lookup fails), and retries only
-        transient network/server errors after verifying the order was not already shipped.
+        (never blindly falls back to empty dropoff when parameter lookup fails), supports pickup->dropoff
+        fallback when both are advertised in info_needed, and retries only transient network/server errors
+        after verifying the target order/package status on Shopee.
         Endpoint: POST /api/v2/logistics/ship_order
         """
         ship_body: Dict[str, Any] = {"order_sn": order_sn}
-        if package_number:
-            ship_body["package_number"] = str(package_number).strip()
+        clean_pkg_no = str(package_number).strip() if package_number else None
+        if clean_pkg_no:
+            ship_body["package_number"] = clean_pkg_no
 
         try:
             param_resp = await self.get_shipping_parameter(
                 order_sn=order_sn,
                 shop_id=shop_id,
-                package_number=package_number,
+                package_number=clean_pkg_no,
             )
         except Exception as ex:
             err_lower = str(ex).lower()
@@ -1212,65 +1383,40 @@ class ShopeeMartClient:
         info_needed = resp_data.get("info_needed") or {}
         if not isinstance(info_needed, dict):
             info_needed = {}
-        pickup_info = resp_data.get("pickup") or {}
-        dropoff_info = resp_data.get("dropoff") or {}
+        pickup_info = resp_data.get("pickup") if isinstance(resp_data.get("pickup"), dict) else {}
+        dropoff_info = resp_data.get("dropoff") if isinstance(resp_data.get("dropoff"), dict) else {}
         address_list = pickup_info.get("address_list") or []
 
-        if "pickup" in info_needed or (not info_needed and address_list):
+        has_pickup = info_needed.get("pickup") is not None
+        has_dropoff = info_needed.get("dropoff") is not None
+        has_ni = info_needed.get("non_integrated") is not None
+
+        if has_pickup or (not info_needed and address_list):
             required_pickup = {str(f).strip() for f in (info_needed.get("pickup") or []) if f}
-            pickup_payload: Dict[str, Any] = {}
-            chosen_addr = None
-            if address_list:
-                chosen_addr = address_list[0]
-                for addr in address_list:
-                    flags = addr.get("address_flag") or []
-                    if "pickup_address" in flags or "default_address" in flags:
-                        chosen_addr = addr
-                        break
-                if chosen_addr.get("address_id") is not None:
-                    pickup_payload["address_id"] = chosen_addr["address_id"]
-                time_slots = chosen_addr.get("time_slot_list") or []
-                for slot in time_slots:
-                    if isinstance(slot, dict) and slot.get("pickup_time_id") is not None:
-                        pickup_payload["pickup_time_id"] = slot["pickup_time_id"]
-                        break
-            if "address_id" in required_pickup and "address_id" not in pickup_payload:
-                detail = f"Đơn {order_sn} yêu cầu pickup.address_id nhưng get_shipping_parameter không trả về address_list hợp lệ."
-                self.record_ship_order_metric("skipped_param_invalid", order_sn=order_sn, detail=detail)
-                raise ShopeeMartShipPrecheckError(detail, reason_code="invalid_param")
-            if "pickup_time_id" in required_pickup and "pickup_time_id" not in pickup_payload:
-                detail = f"Đơn {order_sn} yêu cầu pickup.pickup_time_id nhưng không có khung giờ lấy hàng khả dụng."
-                self.record_ship_order_metric("skipped_param_invalid", order_sn=order_sn, detail=detail)
-                raise ShopeeMartShipPrecheckError(detail, reason_code="invalid_param")
-            ship_body["pickup"] = pickup_payload
-        elif "dropoff" in info_needed:
-            required_dropoff = {str(f).strip() for f in (info_needed.get("dropoff") or []) if f}
-            if "tracking_no" in required_dropoff or "tracking_number" in required_dropoff:
-                detail = f"Đơn {order_sn} yêu cầu dropoff.tracking_no thủ công — bỏ qua gọi ship_order tự động."
-                self.record_ship_order_metric("skipped_param_invalid", order_sn=order_sn, detail=detail)
-                raise ShopeeMartShipPrecheckError(detail, reason_code="invalid_param")
-            dropoff_payload: Dict[str, Any] = {}
-            if "branch_id" in required_dropoff:
-                branch_list = dropoff_info.get("branch_list") or []
-                chosen_branch = next(
-                    (b.get("branch_id") for b in branch_list if isinstance(b, dict) and b.get("branch_id") is not None),
-                    None,
-                )
-                if chosen_branch is None:
-                    detail = f"Đơn {order_sn} yêu cầu dropoff.branch_id nhưng không có branch_list khả dụng."
+            pickup_payload, pickup_err = self._build_pickup_payload(order_sn, required_pickup, address_list)
+            if pickup_payload is not None:
+                ship_body["pickup"] = pickup_payload
+            elif has_dropoff:
+                # Dual pickup/dropoff carrier: pickup has no available slot/address -> safely try dropoff
+                required_dropoff = {str(f).strip() for f in (info_needed.get("dropoff") or []) if f}
+                dropoff_payload, dropoff_err = self._build_dropoff_payload(order_sn, required_dropoff, dropoff_info)
+                if dropoff_payload is not None:
+                    ship_body["dropoff"] = dropoff_payload
+                else:
+                    detail = f"{pickup_err} Fallback dropoff cũng không khả dụng: {dropoff_err}"
                     self.record_ship_order_metric("skipped_param_invalid", order_sn=order_sn, detail=detail)
                     raise ShopeeMartShipPrecheckError(detail, reason_code="invalid_param")
-                dropoff_payload["branch_id"] = chosen_branch
-            if "slug" in required_dropoff:
-                slug_list = dropoff_info.get("slug_list") or []
-                chosen_slug = next(
-                    (s.get("slug") for s in slug_list if isinstance(s, dict) and s.get("slug")),
-                    None,
-                )
-                if chosen_slug:
-                    dropoff_payload["slug"] = chosen_slug
+            else:
+                self.record_ship_order_metric("skipped_param_invalid", order_sn=order_sn, detail=pickup_err or "")
+                raise ShopeeMartShipPrecheckError(pickup_err or f"Tham số pickup không hợp lệ cho đơn {order_sn}.", reason_code="invalid_param")
+        elif has_dropoff:
+            required_dropoff = {str(f).strip() for f in (info_needed.get("dropoff") or []) if f}
+            dropoff_payload, dropoff_err = self._build_dropoff_payload(order_sn, required_dropoff, dropoff_info)
+            if dropoff_payload is None:
+                self.record_ship_order_metric("skipped_param_invalid", order_sn=order_sn, detail=dropoff_err or "")
+                raise ShopeeMartShipPrecheckError(dropoff_err or f"Tham số dropoff không hợp lệ cho đơn {order_sn}.", reason_code="invalid_param")
             ship_body["dropoff"] = dropoff_payload
-        elif "non_integrated" in info_needed:
+        elif has_ni:
             required_ni = {str(f).strip() for f in (info_needed.get("non_integrated") or []) if f}
             if "tracking_no" in required_ni or "tracking_number" in required_ni:
                 detail = f"Đơn {order_sn} yêu cầu non_integrated.tracking_number thủ công — bỏ qua gọi ship_order tự động."
@@ -1279,32 +1425,97 @@ class ShopeeMartClient:
             ship_body["non_integrated"] = {}
         else:
             is_sandbox_resp = isinstance(param_resp, dict) and param_resp.get("message") == "sandbox_mode_success"
-            if self.is_configured and not is_sandbox_resp and not any(
-                k in resp_data for k in ("pickup", "dropoff", "non_integrated")
-            ):
+            has_valid_shipping_obj = any(
+                isinstance(resp_data.get(k), dict) for k in ("pickup", "dropoff", "non_integrated")
+            )
+            if self.is_configured and not is_sandbox_resp and not has_valid_shipping_obj:
                 detail = f"Đơn {order_sn}: get_shipping_parameter không trả về info_needed/pickup/dropoff hợp lệ."
                 self.record_ship_order_metric("skipped_param_invalid", order_sn=order_sn, detail=detail)
                 raise ShopeeMartShipPrecheckError(detail, reason_code="invalid_param")
-            ship_body["dropoff"] = {}
+            if isinstance(resp_data.get("dropoff"), dict) or is_sandbox_resp or not self.is_configured:
+                ship_body["dropoff"] = {}
+            elif isinstance(resp_data.get("non_integrated"), dict):
+                ship_body["non_integrated"] = {}
+            else:
+                detail = f"Đơn {order_sn}: get_shipping_parameter không có đối tượng dropoff/non_integrated hợp lệ."
+                self.record_ship_order_metric("skipped_param_invalid", order_sn=order_sn, detail=detail)
+                raise ShopeeMartShipPrecheckError(detail, reason_code="invalid_param")
 
         max_attempts = 3
+        last_ship_ex: Optional[Exception] = None
         for attempt in range(max_attempts):
             if attempt > 0:
-                # Before retrying a transient failure, check if the previous POST already succeeded on Shopee
-                try:
-                    det = await self.get_order_detail(order_sn=order_sn, shop_id=shop_id)
-                    olist = (det.get("response") or {}).get("order_list") or [] if isinstance(det, dict) else []
-                    live_st = str(olist[0].get("order_status") or "").strip().upper() if olist and isinstance(olist[0], dict) else ""
-                    if live_st in SHOPEE_ALREADY_SHIPPED_ORDER_STATUSES:
+                # Back off with jitter FIRST before checking if the previous POST succeeded on Shopee
+                await asyncio.sleep(0.8 * attempt + random.uniform(0.1, 0.35))
+                det: Optional[Dict[str, Any]] = None
+                det_err: Optional[Exception] = None
+                for det_try in range(2):
+                    try:
+                        det = await self.get_order_detail(order_sn=order_sn, shop_id=shop_id)
+                        det_err = None
+                        break
+                    except Exception as check_ex:
+                        det_err = check_ex
+                        if det_try == 0:
+                            await asyncio.sleep(0.5)
+                if det_err is not None:
+                    # Do NOT fire a blind duplicate POST when order status cannot be verified on retry
+                    logger.warning(
+                        f"ShopeeMart ship_order retry aborted for {order_sn}: get_order_detail failed twice ({det_err})"
+                    )
+                    self.record_ship_order_metric(
+                        "failed",
+                        order_sn=order_sn,
+                        detail=f"retry_verify_failed:{str(det_err)[:160]}",
+                    )
+                    if last_ship_ex is not None:
+                        raise last_ship_ex from det_err
+                    raise det_err
+                olist = (det.get("response") or {}).get("order_list") or [] if isinstance(det, dict) else []
+                live_ord = olist[0] if olist and isinstance(olist[0], dict) else {}
+                live_st = str(live_ord.get("order_status") or "").strip().upper()
+                if live_st in SHOPEE_ALREADY_SHIPPED_ORDER_STATUSES:
+                    self.record_ship_order_metric(
+                        "succeeded",
+                        order_sn=order_sn,
+                        detail=f"verified_after_transient_retry:{live_st}",
+                    )
+                    return {"error": "", "message": "verified_after_transient_retry", "response": {"order_status": live_st}}
+                if live_st in SHOPEE_NON_SHIPPABLE_ORDER_STATUSES:
+                    detail = f"Đơn {order_sn} đã chuyển sang trạng thái '{live_st}' trong lúc thử lại — dừng gọi ship_order."
+                    self.record_ship_order_metric("skipped_not_ready", order_sn=order_sn, detail=detail)
+                    raise ShopeeMartShipPrecheckError(detail, reason_code="not_ready")
+                pkg_list = [p for p in (live_ord.get("package_list") or []) if isinstance(p, dict)]
+                if clean_pkg_no:
+                    for p in pkg_list:
+                        if str(p.get("package_number") or "").strip() == clean_pkg_no:
+                            pkg_st = str(p.get("logistics_status") or "").strip().upper()
+                            if pkg_st in SHOPEE_ARRANGED_PACKAGE_LOGISTICS_STATUSES:
+                                self.record_ship_order_metric(
+                                    "succeeded",
+                                    order_sn=order_sn,
+                                    detail=f"verified_pkg_after_transient_retry:{clean_pkg_no}:{pkg_st}",
+                                )
+                                return {
+                                    "error": "",
+                                    "message": "verified_after_transient_retry",
+                                    "response": {"order_status": live_st, "package_number": clean_pkg_no, "logistics_status": pkg_st},
+                                }
+                elif pkg_list:
+                    # Single-package order: Shopee often keeps order_status=READY_TO_SHIP briefly
+                    # while immediately setting package_list[0].logistics_status=LOGISTICS_REQUEST_CREATED.
+                    pkg_statuses = [str(p.get("logistics_status") or "").strip().upper() for p in pkg_list]
+                    if all(st in SHOPEE_ARRANGED_PACKAGE_LOGISTICS_STATUSES for st in pkg_statuses):
                         self.record_ship_order_metric(
                             "succeeded",
                             order_sn=order_sn,
-                            detail=f"verified_after_transient_retry:{live_st}",
+                            detail=f"verified_pkg_after_transient_retry:single:{','.join(pkg_statuses)}",
                         )
-                        return {"error": "", "message": "verified_after_transient_retry", "response": {"order_status": live_st}}
-                except Exception:
-                    pass
-                await asyncio.sleep(0.8 * attempt)
+                        return {
+                            "error": "",
+                            "message": "verified_after_transient_retry",
+                            "response": {"order_status": live_st, "logistics_status": pkg_statuses[0]},
+                        }
 
             try:
                 res = await self.call_api(
@@ -1316,6 +1527,22 @@ class ShopeeMartClient:
                 self.record_ship_order_metric("succeeded", order_sn=order_sn)
                 return res
             except Exception as ship_ex:
+                last_ship_ex = ship_ex
+                ship_err_lower = str(ship_ex).lower()
+                if attempt > 0 and (
+                    "package_already_shipped" in ship_err_lower
+                    or "already been shipped" in ship_err_lower
+                ):
+                    self.record_ship_order_metric(
+                        "succeeded",
+                        order_sn=order_sn,
+                        detail="verified_already_shipped_on_retry",
+                    )
+                    return {
+                        "error": "",
+                        "message": "verified_already_shipped_on_retry",
+                        "response": {"order_sn": order_sn},
+                    }
                 if attempt + 1 < max_attempts and self._is_transient_ship_error(ship_ex):
                     logger.warning(
                         f"ShopeeMart ship_order transient error for {order_sn} (attempt {attempt + 1}/{max_attempts}): {ship_ex}; retrying..."

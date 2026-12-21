@@ -5,7 +5,7 @@ import io
 import os
 import re
 import urllib.parse
-from fastapi import APIRouter, Depends, Query, UploadFile, File, Form, Response
+from fastapi import APIRouter, Body, Depends, Header, Query, UploadFile, File, Form, Response
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -18,10 +18,12 @@ from app.api.deps import (
     require_store_manager,
     require_staff,
 )
-from app.core.database import get_db
+from app.core.database import get_db, pg_advisory_lock
+from app.core.exceptions import ConflictError
 from app.core.responses import APIResponse
 from app.models.user import User
 from app.modules.haravan.sync_worker import haravan_sync_worker
+from app.schemas.quick_order import CustomerSyncTriggerRequest, QuickOrderCreateRequest
 from app.services.arito_service import arito_service
 from app.services.file_service import file_service
 
@@ -942,24 +944,32 @@ async def get_haravan_customer_sync_status(
     description="Chạy ngay tác vụ seed từ đơn hàng thật, backfill 1 lô từ Haravan API hoặc đồng bộ incremental (Chỉ SuperAdmin).",
 )
 async def trigger_haravan_customer_sync(
-    payload: Optional[Dict[str, Any]] = None,
+    payload: CustomerSyncTriggerRequest = Body(default_factory=CustomerSyncTriggerRequest),
     current_user: User = Depends(require_super_admin),
     db: AsyncSession = Depends(get_db),
 ):
     from app.modules.haravan.customer_service import haravan_customer_service
-    from app.schemas.quick_order import CustomerSyncTriggerRequest
+    from app.modules.haravan.customer_worker import (
+        HARAVAN_CUSTOMER_SYNC_LOCK_KEY,
+        haravan_customer_worker,
+    )
 
-    req = CustomerSyncTriggerRequest(**(payload or {}))
-    if req.action == "seed":
-        res = await haravan_customer_service.seed_customers_from_local_orders(db)
-    elif req.action == "backfill":
-        res = await haravan_customer_service.backfill_batch_from_haravan(db, max_pages=req.max_pages)
-    else:
-        res = await haravan_customer_service.sync_incremental_from_haravan(db, max_pages=req.max_pages)
-    status = await haravan_customer_service.get_sync_status(db)
+    async with pg_advisory_lock(HARAVAN_CUSTOMER_SYNC_LOCK_KEY, db=db) as locked:
+        if not locked:
+            raise ConflictError(
+                "Đang có tiến trình đồng bộ danh bạ khách hàng Haravan khác chạy nền. Vui lòng thử lại sau ít phút."
+            )
+        if payload.action == "seed":
+            res = await haravan_customer_service.seed_customers_from_local_orders(db)
+        elif payload.action == "backfill":
+            res = await haravan_customer_service.backfill_batch_from_haravan(db, max_pages=payload.max_pages)
+        else:
+            res = await haravan_customer_service.sync_incremental_from_haravan(db, max_pages=payload.max_pages)
+            haravan_customer_worker.reset_incremental_catchup_state()
+        status = await haravan_customer_service.get_sync_status(db)
     return APIResponse.ok(
         data={"result": res, "status": status},
-        message=f"Đã hoàn tất đồng bộ khách hàng Haravan ({req.action}).",
+        message=f"Đã hoàn tất đồng bộ khách hàng Haravan ({payload.action}).",
     )
 
 
@@ -993,11 +1003,13 @@ async def search_quick_order_products(
     from app.services.quick_order_service import quick_order_service
 
     perm = await quick_order_service.require_quick_order_permission(db, current_user)
-    effective_store = perm["locked_store_code"] or store_code
+    locked_store = perm["locked_store_code"]
+    effective_store = locked_store or store_code
     items = await quick_order_service.search_products_for_quick_order(
         db=db,
         q=q,
         store_code=effective_store,
+        restrict_to_store=locked_store,
         limit=limit,
     )
     return APIResponse.ok(data=items, message=f"Tìm thấy {len(items)} sản phẩm.")
@@ -1009,15 +1021,19 @@ async def search_quick_order_products(
     summary="Tạo đơn hàng nhanh nội bộ trên UMP (không đẩy ra Haravan)",
 )
 async def create_ump_quick_order(
-    payload: Dict[str, Any],
+    payload: QuickOrderCreateRequest,
+    idempotency_key: Optional[str] = Header(None, alias="Idempotency-Key", max_length=80),
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    from app.schemas.quick_order import QuickOrderCreateRequest
     from app.services.quick_order_service import quick_order_service
 
-    req = QuickOrderCreateRequest(**payload)
-    created = await quick_order_service.create_quick_order(db=db, payload=req, current_user=current_user)
+    created = await quick_order_service.create_quick_order(
+        db=db,
+        payload=payload,
+        current_user=current_user,
+        idempotency_key=idempotency_key,
+    )
     return APIResponse.ok(
         data=created,
         message=f"Đã tạo đơn nhanh {created['order_number']} thành công (lưu nội bộ UMP).",
@@ -1031,9 +1047,12 @@ async def create_ump_quick_order(
 )
 async def get_haravan_geo_provinces(
     current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
 ):
     from app.modules.haravan.customer_service import haravan_customer_service
+    from app.services.quick_order_service import quick_order_service
 
+    await quick_order_service.require_quick_order_permission(db, current_user)
     rows = await haravan_customer_service.get_provinces()
     return APIResponse.ok(data=rows, message="Lấy danh sách Tỉnh/Thành phố thành công.")
 
@@ -1046,9 +1065,12 @@ async def get_haravan_geo_provinces(
 async def get_haravan_geo_districts(
     province_id: int = Query(..., ge=1),
     current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
 ):
     from app.modules.haravan.customer_service import haravan_customer_service
+    from app.services.quick_order_service import quick_order_service
 
+    await quick_order_service.require_quick_order_permission(db, current_user)
     rows = await haravan_customer_service.get_districts(province_id)
     return APIResponse.ok(data=rows, message="Lấy danh sách Quận/Huyện thành công.")
 
@@ -1061,9 +1083,12 @@ async def get_haravan_geo_districts(
 async def get_haravan_geo_wards(
     district_id: int = Query(..., ge=1),
     current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
 ):
     from app.modules.haravan.customer_service import haravan_customer_service
+    from app.services.quick_order_service import quick_order_service
 
+    await quick_order_service.require_quick_order_permission(db, current_user)
     rows = await haravan_customer_service.get_wards(district_id)
     return APIResponse.ok(data=rows, message="Lấy danh sách Phường/Xã thành công.")
 

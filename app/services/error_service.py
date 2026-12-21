@@ -671,6 +671,8 @@ class ErrorService:
                                     f" · ship_order hôm nay: {ship_m['succeeded']}/{ship_m['attempted']} "
                                     f"({ship_m['success_rate_pct']:.1f}%, chặn trước lỗi: {ship_m['skipped_total']})"
                                 )
+                                if ship_m.get("attempted", 0) >= 5 and ship_m.get("success_rate_pct", 100.0) < 90.0:
+                                    sm_status = "DEGRADED"
                         except Exception:
                             pass
                 except Exception as sm_ex:
@@ -806,6 +808,49 @@ class ErrorService:
                 name="Shopee Mall API (SHOPEE)",
                 status=sh_status,
                 details=sh_details,
+            )
+        )
+
+        # 6d. Haravan Customer Directory Sync dedicated telemetry
+        try:
+            from app.modules.haravan.customer_worker import haravan_customer_worker
+
+            hc_err = getattr(haravan_customer_worker, "last_error", None)
+            hc_fails = int(
+                getattr(haravan_customer_worker, "consecutive_failures", 0) or 0
+            )
+            hc_running = bool(
+                getattr(haravan_customer_worker, "_is_running", False)
+            )
+            hc_enabled = bool(getattr(settings, "HARAVAN_ENABLED", True))
+
+            if hc_err or hc_fails > 0:
+                hc_status = "DEGRADED"
+                hc_details = (
+                    f"Lỗi đồng bộ khách hàng Haravan ({hc_fails} lần liên tiếp): "
+                    f"{str(hc_err or 'unknown')[:140]}"
+                )
+            elif is_test_env:
+                hc_status = "UP"
+                hc_details = "Haravan Customer Directory Sync sẵn sàng (Test mode)"
+            elif not hc_enabled:
+                hc_status = "UP"
+                hc_details = "Đã tắt cấu hình HARAVAN_ENABLED=False"
+            else:
+                hc_status = "UP"
+                hc_details = (
+                    f"Worker {'đang chạy' if hc_running else 'đang chờ'} "
+                    "(Hybrid Seed + Backfill + Incremental 10m)"
+                )
+        except Exception as hc_ex:
+            hc_status = "DEGRADED"
+            hc_details = f"Không thể đọc trạng thái Haravan Customer Sync: {str(hc_ex)[:100]}"
+
+        components.append(
+            ComponentHealth(
+                name="Haravan Customer Directory Sync",
+                status=hc_status,
+                details=hc_details,
             )
         )
 

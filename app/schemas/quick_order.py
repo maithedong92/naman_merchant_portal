@@ -1,19 +1,30 @@
 from typing import List, Literal, Optional
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+
+CONFIGURABLE_QUICK_ORDER_ROLES = (
+    "SUPER_ADMIN",
+    "CS",
+    "STORE_MANAGER",
+    "STAFF",
+)
 
 
 class QuickOrderLineItemCreate(BaseModel):
+    model_config = ConfigDict(str_strip_whitespace=True, allow_inf_nan=False)
+
     sku: str = Field(..., min_length=1, max_length=100, description="Mã SKU sản phẩm")
     product_id: Optional[str] = Field(None, max_length=64, description="ID sản phẩm nội bộ")
     title: str = Field(..., min_length=1, max_length=300, description="Tên sản phẩm hiển thị")
-    quantity: float = Field(..., gt=0, le=10000, description="Số lượng đặt (hỗ trợ số thập phân cho hàng cân ký)")
-    unit_price: float = Field(..., ge=0, description="Đơn giá bán (VNĐ)")
-    discount_amount: float = Field(0.0, ge=0, description="Giảm giá riêng trên dòng sản phẩm (VNĐ)")
+    quantity: float = Field(..., ge=0.01, le=10000, description="Số lượng đặt (hỗ trợ số thập phân cho hàng cân ký, tối thiểu 0.01)")
+    unit_price: float = Field(..., ge=0, le=1_000_000_000, description="Đơn giá bán (VNĐ)")
+    discount_amount: float = Field(0.0, ge=0, le=1_000_000_000, description="Giảm giá riêng trên dòng sản phẩm (VNĐ)")
     unit: Optional[str] = Field(None, max_length=64, description="Đơn vị tính")
     note: Optional[str] = Field(None, max_length=300, description="Ghi chú riêng cho món hàng")
 
 
 class QuickOrderCustomerInput(BaseModel):
+    model_config = ConfigDict(str_strip_whitespace=True, allow_inf_nan=False)
+
     customer_id: Optional[str] = Field(None, max_length=80, description="ID khách hàng trong danh bạ UMP (nếu chọn từ Quick Search)")
     full_name: str = Field(..., min_length=1, max_length=255, description="Họ và tên khách hàng")
     phone: str = Field(..., min_length=8, max_length=32, description="Số điện thoại khách hàng")
@@ -21,6 +32,8 @@ class QuickOrderCustomerInput(BaseModel):
 
 
 class QuickOrderAddressInput(BaseModel):
+    model_config = ConfigDict(str_strip_whitespace=True, allow_inf_nan=False)
+
     recipient_name: Optional[str] = Field(None, max_length=255, description="Tên người nhận (mặc định theo khách hàng)")
     phone: Optional[str] = Field(None, max_length=32, description="SĐT người nhận (mặc định theo khách hàng)")
     address1: str = Field(..., min_length=2, max_length=500, description="Số nhà, tên đường, tòa nhà / căn hộ")
@@ -33,6 +46,8 @@ class QuickOrderAddressInput(BaseModel):
 
 
 class QuickOrderCreateRequest(BaseModel):
+    model_config = ConfigDict(str_strip_whitespace=True, allow_inf_nan=False)
+
     source: Literal["zalo", "phone", "fb", "web", "staff"] = Field(
         "zalo", description="Nguồn đơn hàng (zalo, phone, fb, web, staff)"
     )
@@ -43,19 +58,51 @@ class QuickOrderCreateRequest(BaseModel):
     shipping_address: QuickOrderAddressInput
     line_items: List[QuickOrderLineItemCreate] = Field(..., min_length=1, max_length=100)
     order_discount_type: Literal["amount", "percent"] = Field("amount")
-    order_discount_value: float = Field(0.0, ge=0)
-    shipping_fee: float = Field(0.0, ge=0)
+    order_discount_value: float = Field(0.0, ge=0, le=1_000_000_000)
+    shipping_fee: float = Field(0.0, ge=0, le=1_000_000_000)
     payment_method: Literal["COD", "BANK_TRANSFER", "PAID"] = Field("COD")
     delivery_note: Optional[str] = Field(None, max_length=1000, description="Ghi chú giao hàng / khung giờ giao")
     internal_note: Optional[str] = Field(None, max_length=1000, description="Ghi chú nội bộ cho cửa hàng")
     tags: Optional[str] = Field(None, max_length=300)
+    client_request_id: Optional[str] = Field(
+        None, max_length=80, description="Khóa chống trùng đơn (tùy chọn, bổ trợ cho header Idempotency-Key)"
+    )
+
+    @model_validator(mode="after")
+    def _validate_discount_bounds(self) -> "QuickOrderCreateRequest":
+        if self.order_discount_type == "percent" and self.order_discount_value > 100.0:
+            raise ValueError("Phần trăm giảm giá toàn đơn không được vượt quá 100%.")
+        return self
 
 
 class QuickOrderPermissionsUpdateRequest(BaseModel):
+    model_config = ConfigDict(str_strip_whitespace=True, allow_inf_nan=False)
+
     allowed_roles: List[str] = Field(..., description="Danh sách role được phép dùng nút Tạo đơn nhanh")
+
+    @field_validator("allowed_roles")
+    @classmethod
+    def _validate_allowed_roles(cls, value: List[str]) -> List[str]:
+        normalized: List[str] = []
+        invalid: List[str] = []
+        for raw_role in value:
+            role_val = str(raw_role or "").strip().upper()
+            if role_val not in CONFIGURABLE_QUICK_ORDER_ROLES:
+                invalid.append(str(raw_role))
+                continue
+            if role_val not in normalized:
+                normalized.append(role_val)
+        if invalid:
+            raise ValueError(
+                f"Vai trò không hợp lệ cho Tạo đơn nhanh: {', '.join(invalid)}. "
+                f"Chỉ hỗ trợ: {', '.join(CONFIGURABLE_QUICK_ORDER_ROLES)}."
+            )
+        return normalized
 
 
 class CustomerSyncTriggerRequest(BaseModel):
+    model_config = ConfigDict(str_strip_whitespace=True, allow_inf_nan=False)
+
     action: Literal["seed", "backfill", "incremental"] = Field(
         "incremental", description="Loại tác vụ đồng bộ cần chạy ngay"
     )

@@ -1,3 +1,4 @@
+import asyncio
 from contextlib import asynccontextmanager
 from typing import AsyncGenerator, Optional
 from sqlalchemy import text
@@ -129,13 +130,24 @@ async def pg_advisory_lock(
             try:
                 yield True
             finally:
+                unlock_task = asyncio.create_task(
+                    lock_conn.execute(text("SELECT pg_advisory_unlock(:key)"), {"key": lock_key})
+                )
                 try:
-                    await lock_conn.execute(text("SELECT pg_advisory_unlock(:key)"), {"key": lock_key})
-                except Exception:
+                    await asyncio.wait_for(unlock_task, timeout=3.0)
+                except BaseException as unlock_exc:
+                    if not unlock_task.done():
+                        unlock_task.cancel()
+                        try:
+                            await unlock_task
+                        except BaseException:
+                            pass
                     try:
                         await raw_conn.invalidate()
-                    except Exception:
+                    except BaseException:
                         pass
+                    if not isinstance(unlock_exc, Exception):
+                        raise
         return
 
     # Non-AsyncEngine bind (unit tests using MagicMock/AsyncMock sessions)

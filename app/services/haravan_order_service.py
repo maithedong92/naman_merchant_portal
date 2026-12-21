@@ -113,28 +113,35 @@ class HaravanOrderService:
 
     def _has_global_access(self, current_user: User, allow_read_only: bool = False) -> bool:
         """
-        Kiểm tra quyền truy cập toàn chuỗi (Cross-Store):
+        Kiểm tra quyền truy cập toàn chuỗi (Cross-Store), đồng bộ với `app/api/deps.py:has_cross_store_read_access`:
         - SUPER_ADMIN / is_superuser luôn có quyền toàn chuỗi.
         - CS luôn có quyền xem và phân tuyến đơn hàng toàn chuỗi.
-        - Khi user_store là None: chỉ STORE_MANAGER khối văn phòng (hoặc READ_ONLY khi chỉ đọc) mới có quyền toàn chuỗi.
-        - Tài khoản STAFF chưa gán cửa hàng (store_code=None) TUYỆT ĐỐI không có quyền toàn chuỗi.
+        - HQ_AUDITOR có quyền CHỈ ĐỌC toàn chuỗi khi `allow_read_only=True` (không được mutate).
+        - Khi user_store là None và store_id là None: chỉ STORE_MANAGER khối văn phòng có quyền toàn chuỗi.
+        - Tài khoản STAFF và READ_ONLY chưa gán cửa hàng (store_id=None) TUYỆT ĐỐI fail-closed (False).
         """
         if current_user.is_superuser or current_user.role == UserRole.SUPER_ADMIN.value:
             return True
         if current_user.role == UserRole.CS.value:
             return True
+        if allow_read_only and current_user.role == UserRole.HQ_AUDITOR.value:
+            return True
         user_store = self._get_user_store(current_user)
-        if user_store is None:
+        has_store_id = getattr(current_user, "store_id", None) is not None
+        if user_store is None and not has_store_id:
             if current_user.role == UserRole.STORE_MANAGER.value:
-                return True
-            if allow_read_only and current_user.role == UserRole.READ_ONLY.value:
                 return True
         return False
 
     @staticmethod
     def _ensure_can_mutate(current_user: User) -> None:
-        if not current_user.is_superuser and current_user.role == UserRole.READ_ONLY.value:
-            raise ForbiddenError("Tài khoản READ_ONLY không có quyền thay đổi dữ liệu đơn hàng.")
+        if not current_user.is_superuser and current_user.role in (
+            UserRole.READ_ONLY.value,
+            UserRole.HQ_AUDITOR.value,
+        ):
+            raise ForbiddenError(
+                f"Tài khoản {current_user.role} không có quyền thay đổi dữ liệu đơn hàng."
+            )
 
     @staticmethod
     def _unassigned_clause():
@@ -495,7 +502,7 @@ class HaravanOrderService:
     ) -> Dict[str, Any]:
         async with self._session_scope(db) as (session, _owns):
             row = await self._fetch_order_row(session, order_id_or_sn, for_update=False)
-            if not row:
+            if not row or row.is_decoy:
                 raise NotFoundError("HaravanOrder", order_id_or_sn)
 
             order = row.to_dict()

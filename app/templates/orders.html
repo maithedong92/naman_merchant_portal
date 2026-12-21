@@ -649,6 +649,9 @@
         border-color: #0f172a;
         color: #ffffff;
     }
+    .qo-flex-min-0 {
+        min-width: 0;
+    }
 </style>
 <style id="order-print-page-style"></style>
 {% endblock %}
@@ -1701,7 +1704,7 @@
                             <div>
                                 <label class="block text-[11px] font-bold text-slate-600 mb-1">Giảm giá toàn đơn</label>
                                 <div class="flex items-center gap-1">
-                                    <select id="qo-discount-type" onchange="recalculateQoTotals()" class="px-2 py-2 rounded-xl bg-slate-50 border border-slate-200 text-xs font-bold text-slate-700">
+                                    <select id="qo-discount-type" onchange="onQoDiscountTypeChange()" class="px-2 py-2 rounded-xl bg-slate-50 border border-slate-200 text-xs font-bold text-slate-700">
                                         <option value="amount">VNĐ</option>
                                         <option value="percent">%</option>
                                     </select>
@@ -1799,7 +1802,7 @@
                             </div>
                             <div>
                                 <label for="qo-customer-phone" class="block text-[11px] font-bold text-slate-600 mb-1">Số điện thoại <span class="text-rose-500">*</span></label>
-                                <input type="tel" id="qo-customer-phone" placeholder="09xx xxx xxx" class="w-full px-3 py-2 rounded-xl bg-slate-50 border border-slate-200 text-xs font-mono font-semibold text-slate-900 focus:bg-white focus:outline-none">
+                                <input type="tel" id="qo-customer-phone" oninput="onQoCustomerPhoneManualInput()" placeholder="09xx xxx xxx" class="w-full px-3 py-2 rounded-xl bg-slate-50 border border-slate-200 text-xs font-mono font-semibold text-slate-900 focus:bg-white focus:outline-none">
                             </div>
                         </div>
                         <div>
@@ -1830,7 +1833,7 @@
                             </div>
                             <div>
                                 <label for="qo-ward" class="block text-[11px] font-bold text-slate-600 mb-1">Phường / Xã</label>
-                                <select id="qo-ward" class="w-full px-2.5 py-2 rounded-xl bg-slate-50 border border-slate-200 text-xs text-slate-800 focus:bg-white focus:outline-none">
+                                <select id="qo-ward" onchange="onQoWardManualChange()" class="w-full px-2.5 py-2 rounded-xl bg-slate-50 border border-slate-200 text-xs text-slate-800 focus:bg-white focus:outline-none">
                                     <option value="">-- Chọn Phường/Xã --</option>
                                 </select>
                             </div>
@@ -2019,7 +2022,7 @@
 
     const isReadOnly = () => {
         const u = (typeof TokenManager !== 'undefined' ? TokenManager.getUser() : null) || window.currentUser || {};
-        return u.role === 'READ_ONLY' && !u.is_superuser;
+        return (u.role === 'READ_ONLY' || u.role === 'HQ_AUDITOR') && !u.is_superuser;
     };
 
     function isShopeeMartChannel(code) {
@@ -2608,7 +2611,8 @@
         });
     }
 
-    // Always-on background check for urgent PENDING, newly ACCEPTED, and auto-PROCESSED (PREPARING) Quick-Commerce orders
+    // Always-on background check for urgent PENDING and newly ACCEPTED Quick-Commerce orders
+    // (also includes auto-PROCESSED / PREPARING orders)
     async function checkUrgentPlatformOrders() {
         try {
             const storeParam = currentFilter.store_code ? `&store_code=${encodeURIComponent(currentFilter.store_code)}` : '';
@@ -3025,7 +3029,7 @@
                         ${canShowAssign ? `<button data-id="${safeHrvId}" onclick="openHaravanAssignModal(this.dataset.id)" class="px-2 py-1 rounded-lg bg-slate-900 hover:bg-slate-800 text-white font-bold text-[11px] whitespace-nowrap">Phân Tuyến</button>` : ''}
                         ${!isUnassigned && canDispatch && !isTerminalStatus ? `<button data-id="${safeHrvId}" onclick="openHaravanAssignModal(this.dataset.id)" class="px-2 py-1 rounded-md border border-blue-200 hover:bg-blue-50 text-blue-700 text-[11px] font-bold whitespace-nowrap">Đổi CN</button>` : ''}
                         ${allowHrvFulfill && !isUnassigned && procStatus === 'Đã phân tuyến' ? `<button data-id="${safeHrvId}" onclick="executeHaravanPack(this.dataset.id)" class="px-2 py-1 rounded-lg bg-emerald-700 hover:bg-emerald-600 text-white font-bold text-[11px] whitespace-nowrap">Đóng Gói</button>` : ''}
-                        ${canShowShip ? `<button data-id="${safeHrvId}" data-code="${safeHrvNum}" onclick="openHaravanShipModal(this.dataset.id, this.dataset.code)" class="px-2 py-1 rounded-lg bg-sky-700 hover:bg-sky-600 text-white font-bold text-[11px] whitespace-nowrap">Gửi VĐ</button>` : ''}
+                        ${canShowShip ? `<button data-id="${safeHrvId}" data-code="${safeHrvNum}" onclick="openHaravanShipModal(this.dataset.id, this.dataset.code)" class="px-2 py-1 rounded-lg bg-blue-700 hover:bg-blue-600 text-white font-bold text-[11px] whitespace-nowrap">Gửi VĐ</button>` : ''}
                         ${allowHrvFulfill && !isUnassigned && (procStatus === 'Đã gửi vận đơn' || procStatus === 'Đã đóng gói') ? `<button data-id="${safeHrvId}" data-code="${safeHrvNum}" data-total="${Number(totalAmount || 0)}" onclick="openHaravanCompleteModal(this.dataset.id, this.dataset.code, Number(this.dataset.total))" class="px-2 py-1 rounded-lg bg-slate-900 hover:bg-slate-800 text-white font-bold text-[11px] whitespace-nowrap">Hoàn Tất</button>` : ''}
                     </div>
                 `;
@@ -3074,7 +3078,7 @@
                     <div class="orders-actions-group">
                         ${!readOnlyUser && isPending ? `<button data-id="${safeOrderId}" data-code="${safeOrderCode}" onclick="openCancelModal(this.dataset.id, this.dataset.code)" class="px-2 py-1 rounded-md border border-rose-200 hover:bg-rose-50 text-rose-700 text-[11px] font-bold whitespace-nowrap">Hủy</button><button data-id="${safeOrderId}" onclick="transitionOrderStatus(this.dataset.id, 'ACCEPTED', 'Xác nhận tiếp nhận đơn')" class="px-2 py-1 rounded-lg bg-slate-900 hover:bg-slate-800 text-white font-bold text-[11px] whitespace-nowrap">Xác Nhận</button>` : ''}
                         ${!readOnlyUser && isAccepted ? `<button data-id="${safeOrderId}" onclick="transitionOrderStatus(this.dataset.id, 'READY', 'Đã soạn hàng xong, sẵn sàng bàn giao')" class="px-2 py-1 rounded-lg bg-emerald-700 hover:bg-emerald-600 text-white font-bold text-[11px] whitespace-nowrap">Báo Xong</button>` : ''}
-                        ${!readOnlyUser && isReady ? `<button data-id="${safeOrderId}" onclick="transitionOrderStatus(this.dataset.id, 'PICKED_UP', 'Đã bàn giao đơn hàng cho tài xế')" class="px-2 py-1 rounded-lg bg-sky-700 hover:bg-sky-600 text-white font-bold text-[11px] whitespace-nowrap">Giao Xế</button>` : ''}
+                        ${!readOnlyUser && isReady ? `<button data-id="${safeOrderId}" onclick="transitionOrderStatus(this.dataset.id, 'PICKED_UP', 'Đã bàn giao đơn hàng cho tài xế')" class="px-2 py-1 rounded-lg bg-blue-700 hover:bg-blue-600 text-white font-bold text-[11px] whitespace-nowrap">Giao Xế</button>` : ''}
                         ${isShopeeMartChannel(o.channel_code) ? `<button data-sn="${safeAwbSn}" onclick="openShopeeAwbModal(this.dataset.sn)" class="px-2 py-1 rounded-md bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 text-[11px] font-bold whitespace-nowrap">AWB</button>` : ''}
                     </div>
                 `;
@@ -3154,7 +3158,7 @@
 
             html += `
                 <div class="bg-white rounded-2xl p-4 border border-slate-200/80 apple-shadow flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                    <div class="space-y-1 min-w-0">
+                    <div class="space-y-1 qo-flex-min-0">
                         <div class="flex flex-wrap items-center gap-2">
                             ${channelBadge}
                             <button type="button" data-id="${id}" onclick="openDetailsModal(this.dataset.id)" class="font-mono font-extrabold text-sm text-slate-900 hover:text-emerald-700 hover:underline">${code}</button>
@@ -8742,15 +8746,30 @@
     // =========================================================================
     const qoState = {
         canCreate: false,
+        canOverridePrice: false,
         lockedStoreCode: null,
         source: 'zalo',
         cart: [],
         selectedCustomer: null,
+        fallbackAddressGeo: null,
         provinces: [],
+        provincesPromise: null,
         districtsByProv: {},
         wardsByDist: {},
         productSearchTimer: null,
         customerSearchTimer: null,
+        prodSearchSeq: 0,
+        custSearchSeq: 0,
+        geoProvSeq: 0,
+        geoDistSeq: 0,
+        geoApplySeq: 0,
+        prodAbort: null,
+        custAbort: null,
+        geoDistAbort: null,
+        geoWardAbort: null,
+        idempotencyKey: null,
+        delegationBound: false,
+        permInitInFlight: false,
         submitting: false,
     };
 
@@ -8759,25 +8778,165 @@
         return val.toLocaleString('vi-VN') + 'đ';
     }
 
+    function _normalizeQoPhoneDigits(raw) {
+        let d = String(raw || '').replace(/\D+/g, '');
+        if (d.startsWith('00840') && (d.length === 14 || d.length === 15)) d = d.slice(4);
+        else if (d.startsWith('0084') && (d.length === 13 || d.length === 14)) d = '0' + d.slice(4);
+        else if (d.startsWith('840') && (d.length === 12 || d.length === 13)) d = d.slice(2);
+        else if (d.startsWith('84') && (d.length === 11 || d.length === 12)) d = '0' + d.slice(2);
+        return d;
+    }
+
+    function resetQoIdempotencyKey() {
+        qoState.idempotencyKey = null;
+    }
+
+    function ensureQoIdempotencyKey() {
+        if (!qoState.idempotencyKey) {
+            const rand = (window.crypto && typeof window.crypto.randomUUID === 'function')
+                ? window.crypto.randomUUID()
+                : `${Date.now()}-${Math.random().toString(36).slice(2, 12)}`;
+            qoState.idempotencyKey = `qo-${rand}`;
+        }
+        return qoState.idempotencyKey;
+    }
+
+    function initQuickOrderDelegation() {
+        if (qoState.delegationBound) return;
+        qoState.delegationBound = true;
+
+        const prodDd = document.getElementById('qo-product-dropdown');
+        if (prodDd) {
+            prodDd.addEventListener('click', (e) => {
+                const btn = e.target.closest('[data-qo-prod-idx]');
+                if (!btn) return;
+                const idx = parseInt(btn.getAttribute('data-qo-prod-idx'), 10);
+                if (!isNaN(idx)) addQoProductByIndex(idx);
+            });
+        }
+
+        const custDd = document.getElementById('qo-customer-dropdown');
+        if (custDd) {
+            custDd.addEventListener('click', (e) => {
+                const btn = e.target.closest('[data-qo-cust-idx]');
+                if (!btn) return;
+                const idx = parseInt(btn.getAttribute('data-qo-cust-idx'), 10);
+                if (!isNaN(idx)) selectQoCustomerByIndex(idx);
+            });
+        }
+
+        const cartTbody = document.getElementById('qo-cart-tbody');
+        if (cartTbody) {
+            cartTbody.addEventListener('click', (e) => {
+                const stepBtn = e.target.closest('[data-qo-step-idx]');
+                if (stepBtn) {
+                    const idx = parseInt(stepBtn.getAttribute('data-qo-step-idx'), 10);
+                    const delta = parseFloat(stepBtn.getAttribute('data-qo-delta') || '0');
+                    if (!isNaN(idx) && delta) stepQoCartQty(idx, delta);
+                    return;
+                }
+                const rmBtn = e.target.closest('[data-qo-remove-idx]');
+                if (rmBtn) {
+                    const idx = parseInt(rmBtn.getAttribute('data-qo-remove-idx'), 10);
+                    if (!isNaN(idx)) removeQoCartItem(idx);
+                }
+            });
+            cartTbody.addEventListener('input', (e) => {
+                const inp = e.target.closest('[data-qo-field-idx]');
+                if (!inp) return;
+                const idx = parseInt(inp.getAttribute('data-qo-field-idx'), 10);
+                const field = inp.getAttribute('data-qo-field');
+                if (!isNaN(idx) && field && field !== 'note') {
+                    updateQoCartField(idx, field, inp.value, null);
+                }
+            });
+            cartTbody.addEventListener('change', (e) => {
+                const inp = e.target.closest('[data-qo-field-idx]');
+                if (!inp) return;
+                const idx = parseInt(inp.getAttribute('data-qo-field-idx'), 10);
+                const field = inp.getAttribute('data-qo-field');
+                if (!isNaN(idx) && field) {
+                    updateQoCartField(idx, field, inp.value, inp);
+                }
+            });
+        }
+        const modal = document.getElementById('quick-order-modal');
+        if (modal) {
+            const _onAnyOrderFieldEdit = (e) => {
+                const t = e.target;
+                if (!t || !t.matches('input, select, textarea')) return;
+                if (t.id === 'qo-product-search' || t.id === 'qo-customer-search') return;
+                resetQoIdempotencyKey();
+            };
+            modal.addEventListener('input', _onAnyOrderFieldEdit);
+            modal.addEventListener('change', _onAnyOrderFieldEdit);
+        }
+    }
+
+    function applyQoPriceOverrideUI() {
+        const allow = Boolean(qoState.canOverridePrice);
+        const discType = document.getElementById('qo-discount-type');
+        const discVal = document.getElementById('qo-discount-value');
+        if (discType) {
+            discType.disabled = !allow;
+            discType.classList.toggle('opacity-50', !allow);
+            discType.classList.toggle('cursor-not-allowed', !allow);
+        }
+        if (discVal) {
+            discVal.disabled = !allow;
+            discVal.readOnly = !allow;
+            discVal.classList.toggle('opacity-50', !allow);
+            discVal.classList.toggle('cursor-not-allowed', !allow);
+            if (!allow) discVal.value = '0';
+        }
+        const paySel = document.getElementById('qo-payment-method');
+        if (paySel) {
+            const paidOpt = paySel.querySelector('option[value="PAID"]');
+            if (paidOpt) paidOpt.disabled = !allow;
+            if (!allow && paySel.value === 'PAID') paySel.value = 'COD';
+        }
+    }
+
     async function initQuickOrderFeature() {
+        initQuickOrderDelegation();
+        if (qoState.permInitInFlight) return;
+        qoState.permInitInFlight = true;
         try {
             const res = await authFetch('/api/v1/haravan/quick-orders/permissions');
             if (!res.ok) return;
-            const json = await res.json();
+            const json = await res.json().catch(() => ({}));
             const d = (json && json.data) || {};
             qoState.canCreate = Boolean(d.can_create);
+            qoState.canOverridePrice = Boolean(d.can_override_price);
             qoState.lockedStoreCode = d.locked_store_code || null;
 
             const fab = document.getElementById('btn-quick-order-fab');
             if (fab) fab.classList.toggle('hidden', !qoState.canCreate);
 
-            const storeSel = document.getElementById('qo-assigned-store');
-            if (storeSel && qoState.lockedStoreCode) {
-                storeSel.value = String(qoState.lockedStoreCode);
-                storeSel.disabled = true;
+            const modal = document.getElementById('quick-order-modal');
+            if (!qoState.canCreate && modal && !modal.classList.contains('hidden')) {
+                closeQuickOrderModal();
+                showToast('Quyền Tạo đơn nhanh của tài khoản đã bị thu hồi.', 'error');
             }
+            if (!qoState.canOverridePrice && Array.isArray(qoState.cart)) {
+                qoState.cart.forEach(it => { it.discount_amount = 0; });
+            }
+
+            const storeSel = document.getElementById('qo-assigned-store');
+            if (storeSel) {
+                if (qoState.lockedStoreCode) {
+                    storeSel.value = String(qoState.lockedStoreCode);
+                    storeSel.disabled = true;
+                } else {
+                    storeSel.disabled = false;
+                }
+            }
+            applyQoPriceOverrideUI();
+            renderQoCart();
         } catch (e) {
             console.debug('Quick order permission check skipped:', e);
+        } finally {
+            qoState.permInitInFlight = false;
         }
     }
 
@@ -8812,6 +8971,7 @@
 
     async function openQuickOrderModal() {
         if (!qoState.canCreate) return;
+        initQuickOrderDelegation();
         const modal = document.getElementById('quick-order-modal');
         if (!modal) return;
         modal.classList.remove('hidden');
@@ -8825,9 +8985,59 @@
         if (modal) modal.classList.add('hidden');
     }
 
+    function resetQoGeoSelects() {
+        qoState.geoProvSeq += 1;
+        qoState.geoDistSeq += 1;
+        if (qoState.geoDistAbort) {
+            try { qoState.geoDistAbort.abort(); } catch (_) {}
+            qoState.geoDistAbort = null;
+        }
+        if (qoState.geoWardAbort) {
+            try { qoState.geoWardAbort.abort(); } catch (_) {}
+            qoState.geoWardAbort = null;
+        }
+        const provSel = document.getElementById('qo-province');
+        const distSel = document.getElementById('qo-district');
+        const wardSel = document.getElementById('qo-ward');
+        if (provSel) provSel.value = '';
+        if (distSel) distSel.innerHTML = `<option value="">-- Chọn Quận/Huyện --</option>`;
+        if (wardSel) wardSel.innerHTML = `<option value="">-- Chọn Phường/Xã --</option>`;
+    }
+
+    function onQoDiscountTypeChange() {
+        const discType = (document.getElementById('qo-discount-type') || {}).value || 'amount';
+        const discVal = document.getElementById('qo-discount-value');
+        if (discVal) {
+            if (discType === 'percent') {
+                discVal.step = '1';
+                discVal.max = '100';
+                if (parseFloat(discVal.value) > 100) discVal.value = '100';
+            } else {
+                discVal.step = '1000';
+                discVal.removeAttribute('max');
+            }
+        }
+        resetQoIdempotencyKey();
+        recalculateQoTotals();
+    }
+
+    function onQoCustomerPhoneManualInput() {
+        resetQoIdempotencyKey();
+        if (!qoState.selectedCustomer) return;
+        const phoneEl = document.getElementById('qo-customer-phone');
+        const currentNorm = _normalizeQoPhoneDigits(phoneEl ? phoneEl.value : '');
+        const selectedNorm = _normalizeQoPhoneDigits(qoState.selectedCustomer.phone || '');
+        if (selectedNorm && currentNorm !== selectedNorm) {
+            clearQoSelectedCustomer();
+        }
+    }
+
     function resetQuickOrderForm() {
         qoState.cart = [];
         qoState.selectedCustomer = null;
+        qoState.fallbackAddressGeo = null;
+        qoState.geoApplySeq += 1;
+        resetQoIdempotencyKey();
         selectQoSource('zalo');
         const storeSel = document.getElementById('qo-assigned-store');
         if (storeSel) {
@@ -8843,21 +9053,30 @@
         const shipFee = document.getElementById('qo-shipping-fee');
         const paySel = document.getElementById('qo-payment-method');
         if (discType) discType.value = 'amount';
-        if (discVal) discVal.value = '0';
+        if (discVal) {
+            discVal.value = '0';
+            discVal.step = '1000';
+            discVal.removeAttribute('max');
+        }
         if (shipFee) shipFee.value = '0';
         if (paySel) paySel.value = 'COD';
+        resetQoGeoSelects();
         clearQoSelectedCustomer();
         renderQoCart();
+        const statusEl = document.getElementById('qo-footer-status');
+        if (statusEl) statusEl.textContent = 'Sẵn sàng tạo đơn nội bộ UMP.';
     }
 
     function selectQoSource(src) {
         qoState.source = src || 'zalo';
+        resetQoIdempotencyKey();
         document.querySelectorAll('[data-qo-source]').forEach(btn => {
             btn.classList.toggle('is-active', btn.getAttribute('data-qo-source') === qoState.source);
         });
     }
 
     function onQoStoreChange() {
+        resetQoIdempotencyKey();
         const q = (document.getElementById('qo-product-search') || {}).value || '';
         if (q.trim()) fetchQoProducts(q);
     }
@@ -8871,15 +9090,32 @@
     async function fetchQoProducts(q) {
         const dd = document.getElementById('qo-product-dropdown');
         if (!dd) return;
+        const seq = ++qoState.prodSearchSeq;
+        if (qoState.prodAbort) {
+            try { qoState.prodAbort.abort(); } catch (_) {}
+        }
+        const controller = (typeof AbortController !== 'undefined') ? new AbortController() : null;
+        qoState.prodAbort = controller;
+
         const storeCode = (document.getElementById('qo-assigned-store') || {}).value || '';
         const params = new URLSearchParams({ q: String(q || '').trim(), limit: '20' });
         if (storeCode) params.set('store_code', storeCode);
         try {
-            const res = await authFetch('/api/v1/haravan/quick-orders/products?' + params.toString());
-            if (!res.ok) return;
-            const json = await res.json();
+            const fetchOpts = controller ? { signal: controller.signal } : {};
+            const res = await authFetch('/api/v1/haravan/quick-orders/products?' + params.toString(), fetchOpts);
+            if (seq !== qoState.prodSearchSeq) return;
+            if (!res.ok) {
+                window._qoLastProducts = [];
+                dd.innerHTML = `<div class="p-3 text-xs text-rose-600 text-center">Không thể tìm sản phẩm (HTTP ${res.status}). Vui lòng thử lại.</div>`;
+                dd.classList.remove('hidden');
+                if (res.status === 403) initQuickOrderFeature();
+                return;
+            }
+            const json = await res.json().catch(() => ({}));
+            if (seq !== qoState.prodSearchSeq) return;
             const items = (json && json.data) || [];
             if (!items.length) {
+                window._qoLastProducts = [];
                 dd.innerHTML = `<div class="p-3 text-xs text-slate-400 text-center">Không tìm thấy sản phẩm phù hợp.</div>`;
                 dd.classList.remove('hidden');
                 return;
@@ -8894,8 +9130,8 @@
                     ? `CN ${escapeHtml(storeCode)}: ${stockNum}`
                     : `Tổng tồn: ${stockNum}`;
                 return `
-                    <button type="button" onclick="addQoProductByIndex(${idx})" class="w-full text-left px-3 py-2 hover:bg-slate-50 border-b border-slate-100 flex items-center justify-between gap-2 transition-colors">
-                        <div class="min-w-0 flex-1">
+                    <button type="button" data-qo-prod-idx="${idx}" class="w-full text-left px-3 py-2 hover:bg-slate-50 border-b border-slate-100 flex items-center justify-between gap-2 transition-colors">
+                        <div class="qo-flex-min-0 flex-1">
                             <div class="text-xs font-bold text-slate-900 truncate">${escapeHtml(p.name)}</div>
                             <div class="text-[10px] text-slate-500 font-mono">SKU: ${escapeHtml(p.sku)} · ĐVT: ${escapeHtml(p.unit || 'Cái')}</div>
                         </div>
@@ -8908,7 +9144,11 @@
             }).join('');
             dd.classList.remove('hidden');
         } catch (e) {
+            if (e && e.name === 'AbortError') return;
             console.error('Product quick search error:', e);
+            window._qoLastProducts = [];
+            dd.innerHTML = `<div class="p-3 text-xs text-rose-600 text-center">Lỗi kết nối khi tìm sản phẩm.</div>`;
+            dd.classList.remove('hidden');
         }
     }
 
@@ -8916,6 +9156,7 @@
         const list = window._qoLastProducts || [];
         const p = list[idx];
         if (!p) return;
+        resetQoIdempotencyKey();
         const dd = document.getElementById('qo-product-dropdown');
         if (dd) dd.classList.add('hidden');
         const input = document.getElementById('qo-product-search');
@@ -8939,22 +9180,30 @@
         renderQoCart();
     }
 
-    function updateQoCartField(idx, field, value) {
+    function updateQoCartField(idx, field, value, syncInputEl) {
         const item = qoState.cart[idx];
         if (!item) return;
+        resetQoIdempotencyKey();
         if (field === 'quantity') {
             const num = parseFloat(value);
-            item.quantity = isNaN(num) || num <= 0 ? 0.1 : num;
+            if (isNaN(num) || num < 0.01) {
+                item.quantity = syncInputEl ? 0.1 : 0;
+                if (syncInputEl) syncInputEl.value = String(item.quantity);
+            } else {
+                item.quantity = num;
+            }
         } else if (field === 'unit_price' || field === 'discount_amount') {
             const num = parseFloat(value);
             item[field] = isNaN(num) || num < 0 ? 0 : num;
+            if (syncInputEl && (isNaN(num) || num < 0)) syncInputEl.value = '0';
         } else if (field === 'note') {
             item.note = String(value || '');
         }
         recalculateQoTotals();
         const lineTotalEl = document.getElementById(`qo-line-total-${idx}`);
         if (lineTotalEl) {
-            const net = Math.max(0, (item.quantity * item.unit_price) - (item.discount_amount || 0));
+            const gross = Math.round(Math.max(0, Number(item.quantity || 0) * Number(item.unit_price || 0)));
+            const net = Math.max(0, gross - Math.round(Number(item.discount_amount || 0)));
             lineTotalEl.textContent = formatQoMoney(net);
         }
     }
@@ -8962,12 +9211,14 @@
     function stepQoCartQty(idx, delta) {
         const item = qoState.cart[idx];
         if (!item) return;
+        resetQoIdempotencyKey();
         const next = Math.max(0.1, Math.round((Number(item.quantity || 1) + delta) * 1000) / 1000);
         item.quantity = next;
         renderQoCart();
     }
 
     function removeQoCartItem(idx) {
+        resetQoIdempotencyKey();
         qoState.cart.splice(idx, 1);
         renderQoCart();
     }
@@ -8984,29 +9235,31 @@
         }
         tbody.innerHTML = qoState.cart.map((it, idx) => {
             const net = Math.max(0, (Number(it.quantity) * Number(it.unit_price)) - Number(it.discount_amount || 0));
+            const priceLockAttrs = qoState.canOverridePrice ? '' : 'disabled readonly';
+            const priceLockCls = qoState.canOverridePrice ? '' : 'bg-slate-100 text-slate-500 cursor-not-allowed';
             return `
                 <tr class="hover:bg-slate-50/70">
                     <td class="py-2 px-3 align-top">
                         <div class="font-bold text-slate-900 leading-snug">${escapeHtml(it.title)}</div>
                         <div class="text-[10px] font-mono text-slate-500">${escapeHtml(it.sku)} · ${escapeHtml(it.unit || '')}</div>
-                        <input type="text" value="${escapeHtml(it.note || '')}" onchange="updateQoCartField(${idx}, 'note', this.value)" placeholder="Ghi chú món (cắt lát, chín vừa...)" class="mt-1 w-full px-2 py-1 rounded bg-slate-50 border border-slate-200 text-[10px] text-slate-700 focus:bg-white focus:outline-none">
+                        <input type="text" value="${escapeHtml(it.note || '')}" data-qo-field-idx="${idx}" data-qo-field="note" placeholder="Ghi chú món (cắt lát, chín vừa...)" class="mt-1 w-full px-2 py-1 rounded bg-slate-50 border border-slate-200 text-[10px] text-slate-700 focus:bg-white focus:outline-none">
                     </td>
                     <td class="py-2 px-2 align-top">
                         <div class="flex items-center justify-center gap-1">
-                            <button type="button" onclick="stepQoCartQty(${idx}, -1)" class="w-6 h-6 rounded border border-slate-200 bg-white text-slate-700 font-bold hover:bg-slate-100">-</button>
-                            <input type="number" min="0.1" step="any" value="${it.quantity}" oninput="updateQoCartField(${idx}, 'quantity', this.value)" class="w-12 px-1 py-1 text-center rounded border border-slate-200 font-mono text-xs font-bold">
-                            <button type="button" onclick="stepQoCartQty(${idx}, 1)" class="w-6 h-6 rounded border border-slate-200 bg-white text-slate-700 font-bold hover:bg-slate-100">+</button>
+                            <button type="button" data-qo-step-idx="${idx}" data-qo-delta="-1" class="w-6 h-6 rounded border border-slate-200 bg-white text-slate-700 font-bold hover:bg-slate-100">-</button>
+                            <input type="number" min="0.1" step="any" value="${it.quantity}" data-qo-field-idx="${idx}" data-qo-field="quantity" class="w-12 px-1 py-1 text-center rounded border border-slate-200 font-mono text-xs font-bold">
+                            <button type="button" data-qo-step-idx="${idx}" data-qo-delta="1" class="w-6 h-6 rounded border border-slate-200 bg-white text-slate-700 font-bold hover:bg-slate-100">+</button>
                         </div>
                     </td>
                     <td class="py-2 px-2 align-top text-right">
-                        <input type="number" min="0" step="1000" value="${it.unit_price}" oninput="updateQoCartField(${idx}, 'unit_price', this.value)" class="w-24 px-2 py-1 text-right rounded border border-slate-200 font-mono text-xs font-semibold">
+                        <input type="number" min="0" step="1000" value="${it.unit_price}" ${priceLockAttrs} data-qo-field-idx="${idx}" data-qo-field="unit_price" class="w-24 px-2 py-1 text-right rounded border border-slate-200 font-mono text-xs font-semibold ${priceLockCls}">
                     </td>
                     <td class="py-2 px-2 align-top text-right">
-                        <input type="number" min="0" step="1000" value="${it.discount_amount || 0}" oninput="updateQoCartField(${idx}, 'discount_amount', this.value)" class="w-20 px-2 py-1 text-right rounded border border-slate-200 font-mono text-xs text-rose-600">
+                        <input type="number" min="0" step="1000" value="${it.discount_amount || 0}" ${priceLockAttrs} data-qo-field-idx="${idx}" data-qo-field="discount_amount" class="w-20 px-2 py-1 text-right rounded border border-slate-200 font-mono text-xs text-rose-600 ${priceLockCls}">
                     </td>
                     <td id="qo-line-total-${idx}" class="py-2 px-3 align-top text-right font-mono font-bold text-slate-900">${formatQoMoney(net)}</td>
                     <td class="py-2 px-2 align-top text-center">
-                        <button type="button" onclick="removeQoCartItem(${idx})" class="text-slate-400 hover:text-rose-600 font-bold text-sm" title="Xóa dòng">&times;</button>
+                        <button type="button" data-qo-remove-idx="${idx}" class="text-slate-400 hover:text-rose-600 font-bold text-sm" title="Xóa dòng">&times;</button>
                     </td>
                 </tr>
             `;
@@ -9017,20 +9270,27 @@
     function recalculateQoTotals() {
         let subtotal = 0;
         let lineDiscounts = 0;
+        let discountOverflow = false;
         qoState.cart.forEach(it => {
-            const gross = Math.max(0, Number(it.quantity || 0) * Number(it.unit_price || 0));
-            const ld = Math.min(gross, Math.max(0, Number(it.discount_amount || 0)));
+            const gross = Math.round(Math.max(0, Number(it.quantity || 0) * Number(it.unit_price || 0)));
+            const rawLd = Math.round(Math.max(0, Number(it.discount_amount || 0)));
+            if (rawLd > gross) discountOverflow = true;
+            const ld = Math.min(gross, rawLd);
             subtotal += gross;
             lineDiscounts += ld;
         });
         const afterLine = Math.max(0, subtotal - lineDiscounts);
         const discType = (document.getElementById('qo-discount-type') || {}).value || 'amount';
-        const discVal = Math.max(0, parseFloat((document.getElementById('qo-discount-value') || {}).value) || 0);
+        const rawDiscVal = parseFloat((document.getElementById('qo-discount-value') || {}).value);
+        const discVal = isNaN(rawDiscVal) ? 0 : Math.max(0, rawDiscVal);
+        if (discType === 'percent' && discVal > 100) discountOverflow = true;
+        if (discType !== 'percent' && Math.round(discVal) > afterLine) discountOverflow = true;
         const orderDisc = discType === 'percent'
-            ? Math.round(afterLine * (Math.min(100, discVal) / 100))
-            : Math.min(afterLine, discVal);
+            ? Math.min(afterLine, Math.round(afterLine * (Math.min(100, discVal) / 100)))
+            : Math.min(afterLine, Math.round(discVal));
         const totalDiscount = lineDiscounts + orderDisc;
-        const shipFee = Math.max(0, parseFloat((document.getElementById('qo-shipping-fee') || {}).value) || 0);
+        const rawShipFee = parseFloat((document.getElementById('qo-shipping-fee') || {}).value);
+        const shipFee = Math.round(isNaN(rawShipFee) ? 0 : Math.max(0, rawShipFee));
         const grandTotal = Math.max(0, subtotal - totalDiscount + shipFee);
 
         const setTxt = (id, txt) => { const el = document.getElementById(id); if (el) el.textContent = txt; };
@@ -9038,6 +9298,10 @@
         setTxt('qo-sum-discount', '-' + formatQoMoney(totalDiscount));
         setTxt('qo-sum-shipping', formatQoMoney(shipFee));
         setTxt('qo-sum-total', formatQoMoney(grandTotal));
+        const statusEl = document.getElementById('qo-footer-status');
+        if (statusEl && discountOverflow) {
+            statusEl.textContent = 'Cảnh báo: Số tiền giảm giá đang vượt quá thành tiền, vui lòng kiểm tra lại.';
+        }
     }
 
     // ---- Customer Quick Search & Multi-Address Selector ----
@@ -9049,13 +9313,30 @@
     async function fetchQoCustomers(q) {
         const dd = document.getElementById('qo-customer-dropdown');
         if (!dd) return;
+        const seq = ++qoState.custSearchSeq;
+        if (qoState.custAbort) {
+            try { qoState.custAbort.abort(); } catch (_) {}
+        }
+        const controller = (typeof AbortController !== 'undefined') ? new AbortController() : null;
+        qoState.custAbort = controller;
+
         const params = new URLSearchParams({ q: String(q || '').trim(), limit: '15' });
         try {
-            const res = await authFetch('/api/v1/haravan/customers/search?' + params.toString());
-            if (!res.ok) return;
-            const json = await res.json();
+            const fetchOpts = controller ? { signal: controller.signal } : {};
+            const res = await authFetch('/api/v1/haravan/customers/search?' + params.toString(), fetchOpts);
+            if (seq !== qoState.custSearchSeq) return;
+            if (!res.ok) {
+                window._qoLastCustomers = [];
+                dd.innerHTML = `<div class="p-3 text-xs text-rose-600 text-center">Không thể tìm khách hàng (HTTP ${res.status}). Vui lòng thử lại.</div>`;
+                dd.classList.remove('hidden');
+                if (res.status === 403) initQuickOrderFeature();
+                return;
+            }
+            const json = await res.json().catch(() => ({}));
+            if (seq !== qoState.custSearchSeq) return;
             const items = (json && json.data) || [];
             if (!items.length) {
+                window._qoLastCustomers = [];
                 dd.innerHTML = `<div class="p-3 text-xs text-slate-500 text-center">Chưa thấy khách hàng khớp. Anh/chị có thể nhập trực tiếp tên &amp; SĐT bên dưới để tự lưu khách mới.</div>`;
                 dd.classList.remove('hidden');
                 return;
@@ -9064,7 +9345,7 @@
             dd.innerHTML = items.map((c, idx) => {
                 const addrText = (c.default_address && c.default_address.full_address) ? c.default_address.full_address : 'Chưa có địa chỉ mặc định';
                 return `
-                    <button type="button" onclick="selectQoCustomerByIndex(${idx})" class="w-full text-left px-3 py-2 hover:bg-slate-50 border-b border-slate-100 transition-colors">
+                    <button type="button" data-qo-cust-idx="${idx}" class="w-full text-left px-3 py-2 hover:bg-slate-50 border-b border-slate-100 transition-colors">
                         <div class="flex items-center justify-between gap-2">
                             <span class="text-xs font-bold text-slate-900 truncate">${escapeHtml(c.full_name || 'Khách hàng')}</span>
                             <span class="text-[11px] font-mono font-bold text-emerald-700 shrink-0">${escapeHtml(c.phone || '')}</span>
@@ -9078,7 +9359,11 @@
             }).join('');
             dd.classList.remove('hidden');
         } catch (e) {
+            if (e && e.name === 'AbortError') return;
             console.error('Customer quick search error:', e);
+            window._qoLastCustomers = [];
+            dd.innerHTML = `<div class="p-3 text-xs text-rose-600 text-center">Lỗi kết nối khi tìm khách hàng.</div>`;
+            dd.classList.remove('hidden');
         }
     }
 
@@ -9086,6 +9371,7 @@
         const c = (window._qoLastCustomers || [])[idx];
         if (!c) return;
         qoState.selectedCustomer = c;
+        resetQoIdempotencyKey();
         const dd = document.getElementById('qo-customer-dropdown');
         if (dd) dd.classList.add('hidden');
 
@@ -9122,8 +9408,9 @@
             ).join('');
             addrWrap.classList.remove('hidden');
             await applyQoAddressToForm(addrs[0]);
-        } else if (addrWrap) {
-            addrWrap.classList.add('hidden');
+        } else {
+            if (addrWrap) addrWrap.classList.add('hidden');
+            resetQoGeoSelects();
         }
     }
 
@@ -9139,6 +9426,8 @@
 
     function clearQoSelectedCustomer() {
         qoState.selectedCustomer = null;
+        qoState.fallbackAddressGeo = null;
+        resetQoIdempotencyKey();
         const card = document.getElementById('qo-selected-customer-card');
         const clearBtn = document.getElementById('btn-qo-clear-customer');
         const addrWrap = document.getElementById('qo-saved-addresses-wrap');
@@ -9149,69 +9438,172 @@
 
     // ---- Cascading Vietnam Geo Selectors (Haravan Official Cached) ----
     function _normGeoStr(s) {
-        return String(s || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/đ/g, 'd').replace(/Đ/g, 'D').toLowerCase().trim();
+        return String(s || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/đ/g, 'd').replace(/Đ/g, 'D').toLowerCase().replace(/\s+/g, ' ').trim();
+    }
+
+    function _stripGeoAdminPrefix(s) {
+        return _normGeoStr(s)
+            .replace(/^(thanh pho|tp\.?|tinh|quan|q\.?|huyen|thi xa|tx\.?|phuong|p\.?|xa|thi tran|tt\.?)\s+/i, '')
+            .trim();
+    }
+
+    function _matchGeoOption(list, code, name) {
+        const targetCode = String(code || '').trim().toUpperCase();
+        if (targetCode) {
+            const byCode = list.find(item => String(item.code || '').trim().toUpperCase() === targetCode);
+            if (byCode) return byCode;
+        }
+        const targetNorm = _normGeoStr(name);
+        if (!targetNorm) return null;
+        const exact = list.find(item => _normGeoStr(item.name) === targetNorm);
+        if (exact) return exact;
+
+        const targetCore = _stripGeoAdminPrefix(name);
+        if (!targetCore) return null;
+        const coreExact = list.find(item => _stripGeoAdminPrefix(item.name) === targetCore);
+        if (coreExact) return coreExact;
+
+        // Avoid digit substring collisions such as "quan 1" matching "quan 10"
+        if (/\d/.test(targetCore)) return null;
+        return list.find(item => {
+            const itemCore = _stripGeoAdminPrefix(item.name);
+            return itemCore === targetCore || itemCore.startsWith(targetCore + ' ') || itemCore.endsWith(' ' + targetCore);
+        }) || null;
     }
 
     async function ensureQoProvincesLoaded() {
         if (qoState.provinces.length) return;
+        if (qoState.provincesPromise) return qoState.provincesPromise;
         const provSel = document.getElementById('qo-province');
         if (!provSel) return;
-        try {
-            const res = await authFetch('/api/v1/haravan/geo/provinces');
-            if (!res.ok) return;
-            const json = await res.json();
-            qoState.provinces = (json && json.data) || [];
-            provSel.innerHTML = `<option value="">-- Chọn Tỉnh/TP --</option>` + qoState.provinces.map(p =>
-                `<option value="${p.id}" data-code="${escapeHtml(p.code)}" data-name="${escapeHtml(p.name)}">${escapeHtml(p.name)}</option>`
-            ).join('');
-        } catch (e) {
-            console.debug('Could not load provinces:', e);
+        qoState.provincesPromise = (async () => {
+            try {
+                const res = await authFetch('/api/v1/haravan/geo/provinces');
+                if (!res.ok) {
+                    const statusEl = document.getElementById('qo-footer-status');
+                    if (statusEl) statusEl.textContent = 'Lưu ý: Không tải được danh mục Tỉnh/TP, vẫn có thể nhập địa chỉ tự do.';
+                    return;
+                }
+                const json = await res.json().catch(() => ({}));
+                const list = (json && json.data) || [];
+                qoState.provinces = list;
+                const prevVal = provSel.value;
+                provSel.innerHTML = `<option value="">-- Chọn Tỉnh/TP --</option>` + qoState.provinces.map(p =>
+                    `<option value="${p.id}" data-code="${escapeHtml(p.code)}" data-name="${escapeHtml(p.name)}">${escapeHtml(p.name)}</option>`
+                ).join('');
+                if (prevVal) provSel.value = prevVal;
+            } catch (e) {
+                console.debug('Could not load provinces:', e);
+                const statusEl = document.getElementById('qo-footer-status');
+                if (statusEl) statusEl.textContent = 'Lưu ý: Không tải được danh mục Tỉnh/TP do lỗi kết nối, vẫn có thể nhập địa chỉ tự do.';
+            } finally {
+                if (!qoState.provinces.length) qoState.provincesPromise = null;
+            }
+        })();
+        return qoState.provincesPromise;
+    }
+
+    function onQoWardManualChange() {
+        if (qoState.fallbackAddressGeo) {
+            qoState.fallbackAddressGeo.ward = null;
+            qoState.fallbackAddressGeo.ward_code = null;
         }
     }
 
-    async function onQoProvinceChange() {
+    async function onQoProvinceChange(isAutoApply) {
+        if (!isAutoApply) {
+            qoState.fallbackAddressGeo = null;
+        }
         const provSel = document.getElementById('qo-province');
         const distSel = document.getElementById('qo-district');
         const wardSel = document.getElementById('qo-ward');
         if (!provSel || !distSel || !wardSel) return;
+        const seq = ++qoState.geoProvSeq;
+        qoState.geoDistSeq += 1;
+        if (qoState.geoDistAbort) {
+            try { qoState.geoDistAbort.abort(); } catch (_) {}
+        }
+        if (qoState.geoWardAbort) {
+            try { qoState.geoWardAbort.abort(); } catch (_) {}
+        }
         const pid = parseInt(provSel.value, 10);
         distSel.innerHTML = `<option value="">-- Chọn Quận/Huyện --</option>`;
         wardSel.innerHTML = `<option value="">-- Chọn Phường/Xã --</option>`;
         if (!pid) return;
         let rows = qoState.districtsByProv[pid];
         if (!rows) {
+            const controller = (typeof AbortController !== 'undefined') ? new AbortController() : null;
+            qoState.geoDistAbort = controller;
             try {
-                const res = await authFetch(`/api/v1/haravan/geo/districts?province_id=${pid}`);
+                const fetchOpts = controller ? { signal: controller.signal } : {};
+                const res = await authFetch(`/api/v1/haravan/geo/districts?province_id=${pid}`, fetchOpts);
+                if (seq !== qoState.geoProvSeq) return;
                 if (res.ok) {
-                    const json = await res.json();
+                    const json = await res.json().catch(() => ({}));
+                    if (seq !== qoState.geoProvSeq) return;
                     rows = (json && json.data) || [];
-                    qoState.districtsByProv[pid] = rows;
+                    if (rows.length) qoState.districtsByProv[pid] = rows;
+                } else {
+                    const statusEl = document.getElementById('qo-footer-status');
+                    if (statusEl) statusEl.textContent = 'Lưu ý: Tạm thời không tải được Quận/Huyện, vẫn có thể nhập địa chỉ tự do.';
+                    rows = [];
                 }
-            } catch (_) { rows = []; }
+            } catch (e) {
+                if (e && e.name === 'AbortError') return;
+                const statusEl = document.getElementById('qo-footer-status');
+                if (statusEl) statusEl.textContent = 'Lưu ý: Lỗi kết nối khi tải Quận/Huyện, vẫn có thể nhập địa chỉ tự do.';
+                rows = [];
+            }
         }
+        if (seq !== qoState.geoProvSeq) return;
         distSel.innerHTML = `<option value="">-- Chọn Quận/Huyện --</option>` + (rows || []).map(d =>
             `<option value="${d.id}" data-code="${escapeHtml(d.code)}" data-name="${escapeHtml(d.name)}">${escapeHtml(d.name)}</option>`
         ).join('');
     }
 
-    async function onQoDistrictChange() {
+    async function onQoDistrictChange(isAutoApply) {
+        if (!isAutoApply && qoState.fallbackAddressGeo) {
+            qoState.fallbackAddressGeo.district = null;
+            qoState.fallbackAddressGeo.district_code = null;
+            qoState.fallbackAddressGeo.ward = null;
+            qoState.fallbackAddressGeo.ward_code = null;
+        }
         const distSel = document.getElementById('qo-district');
         const wardSel = document.getElementById('qo-ward');
         if (!distSel || !wardSel) return;
+        const seq = ++qoState.geoDistSeq;
+        if (qoState.geoWardAbort) {
+            try { qoState.geoWardAbort.abort(); } catch (_) {}
+        }
         const did = parseInt(distSel.value, 10);
         wardSel.innerHTML = `<option value="">-- Chọn Phường/Xã --</option>`;
         if (!did) return;
         let rows = qoState.wardsByDist[did];
         if (!rows) {
+            const controller = (typeof AbortController !== 'undefined') ? new AbortController() : null;
+            qoState.geoWardAbort = controller;
             try {
-                const res = await authFetch(`/api/v1/haravan/geo/wards?district_id=${did}`);
+                const fetchOpts = controller ? { signal: controller.signal } : {};
+                const res = await authFetch(`/api/v1/haravan/geo/wards?district_id=${did}`, fetchOpts);
+                if (seq !== qoState.geoDistSeq) return;
                 if (res.ok) {
-                    const json = await res.json();
+                    const json = await res.json().catch(() => ({}));
+                    if (seq !== qoState.geoDistSeq) return;
                     rows = (json && json.data) || [];
-                    qoState.wardsByDist[did] = rows;
+                    if (rows.length) qoState.wardsByDist[did] = rows;
+                } else {
+                    const statusEl = document.getElementById('qo-footer-status');
+                    if (statusEl) statusEl.textContent = 'Lưu ý: Tạm thời không tải được Phường/Xã, vẫn có thể nhập địa chỉ tự do.';
+                    rows = [];
                 }
-            } catch (_) { rows = []; }
+            } catch (e) {
+                if (e && e.name === 'AbortError') return;
+                const statusEl = document.getElementById('qo-footer-status');
+                if (statusEl) statusEl.textContent = 'Lưu ý: Lỗi kết nối khi tải Phường/Xã, vẫn có thể nhập địa chỉ tự do.';
+                rows = [];
+            }
         }
+        if (seq !== qoState.geoDistSeq) return;
         wardSel.innerHTML = `<option value="">-- Chọn Phường/Xã --</option>` + (rows || []).map(w =>
             `<option value="${escapeHtml(w.code || w.name)}" data-code="${escapeHtml(w.code)}" data-name="${escapeHtml(w.name)}">${escapeHtml(w.name)}</option>`
         ).join('');
@@ -9219,40 +9611,38 @@
 
     async function applyQoAddressToForm(addr) {
         if (!addr) return;
+        const applySeq = ++qoState.geoApplySeq;
+        qoState.fallbackAddressGeo = {
+            province: addr.province || null,
+            province_code: addr.province_code || null,
+            district: addr.district || null,
+            district_code: addr.district_code || null,
+            ward: addr.ward || null,
+            ward_code: addr.ward_code || null,
+        };
         const addr1El = document.getElementById('qo-address1');
         if (addr1El) addr1El.value = addr.address1 || '';
+        resetQoGeoSelects();
         await ensureQoProvincesLoaded();
+        if (applySeq !== qoState.geoApplySeq) return;
 
         const provSel = document.getElementById('qo-province');
         if (provSel && (addr.province_code || addr.province)) {
-            const targetCode = String(addr.province_code || '').toUpperCase();
-            const targetName = _normGeoStr(addr.province);
-            const matchedProv = qoState.provinces.find(p =>
-                (targetCode && String(p.code || '').toUpperCase() === targetCode)
-                || (targetName && _normGeoStr(p.name).includes(targetName))
-            );
+            const matchedProv = _matchGeoOption(qoState.provinces, addr.province_code, addr.province);
             if (matchedProv) {
                 provSel.value = String(matchedProv.id);
-                await onQoProvinceChange();
+                await onQoProvinceChange(true);
+                if (applySeq !== qoState.geoApplySeq) return;
                 const dists = qoState.districtsByProv[matchedProv.id] || [];
                 const distSel = document.getElementById('qo-district');
-                const dCode = String(addr.district_code || '').toUpperCase();
-                const dName = _normGeoStr(addr.district);
-                const matchedDist = dists.find(d =>
-                    (dCode && String(d.code || '').toUpperCase() === dCode)
-                    || (dName && _normGeoStr(d.name).includes(dName))
-                );
+                const matchedDist = _matchGeoOption(dists, addr.district_code, addr.district);
                 if (distSel && matchedDist) {
                     distSel.value = String(matchedDist.id);
-                    await onQoDistrictChange();
+                    await onQoDistrictChange(true);
+                    if (applySeq !== qoState.geoApplySeq) return;
                     const wards = qoState.wardsByDist[matchedDist.id] || [];
                     const wardSel = document.getElementById('qo-ward');
-                    const wCode = String(addr.ward_code || '').toUpperCase();
-                    const wName = _normGeoStr(addr.ward);
-                    const matchedWard = wards.find(w =>
-                        (wCode && String(w.code || '').toUpperCase() === wCode)
-                        || (wName && _normGeoStr(w.name).includes(wName))
-                    );
+                    const matchedWard = _matchGeoOption(wards, addr.ward_code, addr.ward);
                     if (wardSel && matchedWard) {
                         wardSel.value = String(matchedWard.code || matchedWard.name);
                     }
@@ -9287,19 +9677,80 @@
             showToast('Vui lòng nhập đầy đủ Họ tên và Số điện thoại khách hàng.', 'error');
             return;
         }
-        if (!address1) {
-            showToast('Vui lòng nhập Địa chỉ giao hàng chi tiết.', 'error');
+        const normPhoneDigits = _normalizeQoPhoneDigits(custPhone);
+        if (normPhoneDigits.length < 8 || normPhoneDigits.length > 15) {
+            showToast('Số điện thoại khách hàng không hợp lệ (cần 8–15 chữ số).', 'error');
+            return;
+        }
+        if (!address1 || address1.length < 2) {
+            showToast('Vui lòng nhập Địa chỉ giao hàng chi tiết (tối thiểu 2 ký tự).', 'error');
+            return;
+        }
+
+        // Pre-submit client validation matching backend pricing & quantity invariants
+        let subtotalCheck = 0;
+        let lineDiscCheck = 0;
+        for (let i = 0; i < qoState.cart.length; i++) {
+            const it = qoState.cart[i];
+            const qty = Number(it.quantity);
+            const price = Number(it.unit_price);
+            const ld = Number(it.discount_amount || 0);
+            if (!isFinite(qty) || qty < 0.01) {
+                showToast(`Số lượng sản phẩm "${it.title}" phải lớn hơn hoặc bằng 0.01.`, 'error');
+                return;
+            }
+            if (!isFinite(price) || price < 0) {
+                showToast(`Đơn giá sản phẩm "${it.title}" không hợp lệ.`, 'error');
+                return;
+            }
+            const gross = Math.round(qty * price);
+            if (!isFinite(ld) || ld < 0 || Math.round(ld) > gross) {
+                showToast(`Giảm giá dòng sản phẩm "${it.title}" không được âm hoặc vượt quá thành tiền dòng.`, 'error');
+                return;
+            }
+            subtotalCheck += gross;
+            lineDiscCheck += Math.round(ld);
+        }
+        const afterLineCheck = Math.max(0, subtotalCheck - lineDiscCheck);
+        const discType = (document.getElementById('qo-discount-type') || {}).value || 'amount';
+        const rawOrderDisc = parseFloat((document.getElementById('qo-discount-value') || {}).value);
+        const orderDiscVal = isNaN(rawOrderDisc) ? 0 : rawOrderDisc;
+        if (orderDiscVal < 0) {
+            showToast('Giảm giá toàn đơn không được nhỏ hơn 0.', 'error');
+            return;
+        }
+        if (discType === 'percent' && orderDiscVal > 100) {
+            showToast('Phần trăm giảm giá toàn đơn không được vượt quá 100%.', 'error');
+            return;
+        }
+        if (discType !== 'percent' && Math.round(orderDiscVal) > afterLineCheck) {
+            showToast('Giảm giá toàn đơn không được vượt quá tạm tính sau giảm dòng.', 'error');
+            return;
+        }
+        const rawShipFee = parseFloat((document.getElementById('qo-shipping-fee') || {}).value);
+        const shipFeeVal = isNaN(rawShipFee) ? 0 : rawShipFee;
+        if (shipFeeVal < 0) {
+            showToast('Phí giao hàng không được nhỏ hơn 0.', 'error');
             return;
         }
 
         const provMeta = _getSelectedOptionMeta('qo-province');
         const distMeta = _getSelectedOptionMeta('qo-district');
         const wardMeta = _getSelectedOptionMeta('qo-ward');
+        const fbGeo = qoState.fallbackAddressGeo || {};
+        const finalProvName = provMeta.name || fbGeo.province || null;
+        const finalProvCode = provMeta.name ? provMeta.code : (fbGeo.province_code || null);
+        const finalDistName = distMeta.name || fbGeo.district || null;
+        const finalDistCode = distMeta.name ? distMeta.code : (fbGeo.district_code || null);
+        const finalWardName = wardMeta.name || fbGeo.ward || null;
+        const finalWardCode = wardMeta.name ? wardMeta.code : (fbGeo.ward_code || null);
         const assignedStore = ((document.getElementById('qo-assigned-store') || {}).value || '').trim() || null;
 
+        const idemKey = ensureQoIdempotencyKey();
         const payload = {
             source: qoState.source || 'zalo',
             assigned_store: assignedStore,
+            client_request_id: idemKey,
             customer: {
                 customer_id: qoState.selectedCustomer ? qoState.selectedCustomer.id : null,
                 full_name: custName,
@@ -9310,12 +9761,12 @@
                 recipient_name: custName,
                 phone: custPhone,
                 address1,
-                province: provMeta.name,
-                province_code: provMeta.code,
-                district: distMeta.name,
-                district_code: distMeta.code,
-                ward: wardMeta.name,
-                ward_code: wardMeta.code,
+                province: finalProvName,
+                province_code: finalProvCode,
+                district: finalDistName,
+                district_code: finalDistCode,
+                ward: finalWardName,
+                ward_code: finalWardCode,
             },
             line_items: qoState.cart.map(it => ({
                 sku: it.sku,
@@ -9327,15 +9778,16 @@
                 unit: it.unit || null,
                 note: it.note || null,
             })),
-            order_discount_type: (document.getElementById('qo-discount-type') || {}).value || 'amount',
-            order_discount_value: parseFloat((document.getElementById('qo-discount-value') || {}).value) || 0,
-            shipping_fee: parseFloat((document.getElementById('qo-shipping-fee') || {}).value) || 0,
+            order_discount_type: discType,
+            order_discount_value: orderDiscVal,
+            shipping_fee: shipFeeVal,
             payment_method: (document.getElementById('qo-payment-method') || {}).value || 'COD',
             delivery_note: ((document.getElementById('qo-delivery-note') || {}).value || '').trim() || null,
             internal_note: ((document.getElementById('qo-internal-note') || {}).value || '').trim() || null,
         };
 
         qoState.submitting = true;
+        let succeeded = false;
         const submitBtn = document.getElementById('btn-qo-submit');
         const statusEl = document.getElementById('qo-footer-status');
         if (submitBtn) {
@@ -9347,18 +9799,29 @@
         try {
             const res = await authFetch('/api/v1/haravan/quick-orders', {
                 method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
+                headers: {
+                    'Content-Type': 'application/json',
+                    'Idempotency-Key': idemKey,
+                },
                 body: JSON.stringify(payload),
             });
-            const json = await res.json();
+            const json = await res.json().catch(() => ({}));
             if (!res.ok || !json.success) {
-                const msg = (json && (json.message || json.detail)) || 'Tạo đơn nhanh thất bại.';
+                if (res.status >= 400 && res.status < 500) {
+                    resetQoIdempotencyKey();
+                }
+                if (res.status === 403) {
+                    initQuickOrderFeature();
+                }
+                const msg = (json && (json.message || json.detail)) || `Tạo đơn nhanh thất bại (HTTP ${res.status}).`;
                 showToast(msg, 'error');
                 if (statusEl) statusEl.textContent = 'Lỗi: ' + msg;
                 return;
             }
+            succeeded = true;
             const created = json.data || {};
-            showToast(`Đã tạo đơn ${created.order_number || ''} thành công (nội bộ UMP)!`, 'success');
+            const replayNote = created.idempotent_replay ? ' (đã đồng bộ lại đơn trước đó, không tạo trùng)' : '';
+            showToast(`Đã tạo đơn ${created.order_number || ''} thành công (nội bộ UMP)${replayNote}!`, 'success');
             resetQuickOrderForm();
             closeQuickOrderModal();
             await loadOrdersFeed(true);
@@ -9371,7 +9834,9 @@
                 submitBtn.disabled = false;
                 submitBtn.innerHTML = '<span>Tạo đơn hàng</span>';
             }
-            if (statusEl) statusEl.textContent = 'Sẵn sàng tạo đơn nội bộ UMP.';
+            if (succeeded && statusEl) {
+                statusEl.textContent = 'Sẵn sàng tạo đơn nội bộ UMP.';
+            }
         }
     }
 </script>

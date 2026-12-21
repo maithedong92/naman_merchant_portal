@@ -20,7 +20,6 @@ class HaravanCustomer(Base, TimestampMixin):
     __tablename__ = "haravan_customers"
     __table_args__ = (
         Index("ix_haravan_customers_active_phone", "is_decoy", "phone"),
-        Index("ix_haravan_customers_active_last_order", "is_decoy", "last_order_at"),
     )
 
     id: Mapped[str] = mapped_column(String(80), primary_key=True)
@@ -29,10 +28,10 @@ class HaravanCustomer(Base, TimestampMixin):
     )
     phone: Mapped[Optional[str]] = mapped_column(String(32), index=True, nullable=True)
     phone_raw: Mapped[Optional[str]] = mapped_column(String(64), nullable=True)
-    email: Mapped[Optional[str]] = mapped_column(String(255), index=True, nullable=True)
+    email: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
     first_name: Mapped[Optional[str]] = mapped_column(String(120), nullable=True)
     last_name: Mapped[Optional[str]] = mapped_column(String(120), nullable=True)
-    full_name: Mapped[str] = mapped_column(String(255), index=True, nullable=False, default="")
+    full_name: Mapped[str] = mapped_column(String(255), nullable=False, default="")
     search_text: Mapped[str] = mapped_column(Text, nullable=False, default="")
 
     default_address: Mapped[Optional[Dict[str, Any]]] = mapped_column(
@@ -53,7 +52,7 @@ class HaravanCustomer(Base, TimestampMixin):
     group_name: Mapped[Optional[str]] = mapped_column(String(120), nullable=True)
     source: Mapped[str] = mapped_column(String(32), nullable=False, default="HARAVAN_API")
     is_decoy: Mapped[bool] = mapped_column(
-        Boolean, default=False, server_default="false", nullable=False, index=True
+        Boolean, default=False, server_default="false", nullable=False
     )
     haravan_updated_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
     synced_at: Mapped[datetime] = mapped_column(

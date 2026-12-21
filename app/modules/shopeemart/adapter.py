@@ -35,6 +35,7 @@ from app.services.poppies_channel_push import (
 )
 from app.modules.shopeemart.service import (
     SHOPEE_ALREADY_SHIPPED_ORDER_STATUSES,
+    SHOPEE_ARRANGED_PACKAGE_LOGISTICS_STATUSES,
     ShopeeMartShipPrecheckError,
     shopeemart_client,
 )
@@ -49,7 +50,7 @@ SHOPEE_RETRY_SHIPPABLE_PACKAGE_LOGISTICS_STATUSES = {
     "LOGISTICS_PICKUP_FAILED",
     "LOGISTICS_REQUEST_CANCELED",
 }
-RECENTLY_SHIPPED_TTL_SECONDS = 600.0
+RECENTLY_SHIPPED_TTL_SECONDS = 30.0
 _ship_order_locks: Dict[str, asyncio.Lock] = {}
 _recently_shipped_orders: Dict[str, float] = {}
 
@@ -104,14 +105,16 @@ def evaluate_shopee_order_ship_readiness(live_order: Dict[str, Any]) -> Tuple[st
       - action == "ship": order is READY_TO_SHIP or RETRY_SHIP with shippable package(s) -> call ship_order
     """
     live_status = str(live_order.get("order_status") or "").strip().upper()
+    if not live_status:
+        return "not_ready", [], "order_status=EMPTY"
     if live_status in SHOPEE_ALREADY_SHIPPED_ORDER_STATUSES:
         return "already_shipped", [], f"order_status={live_status}"
-    if live_status and live_status not in SHOPEE_SHIPPABLE_ORDER_STATUSES:
+    if live_status not in SHOPEE_SHIPPABLE_ORDER_STATUSES:
         return "not_ready", [], f"order_status={live_status}"
 
     package_list = [p for p in (live_order.get("package_list") or []) if isinstance(p, dict)]
     if not package_list:
-        return "ship", [None], f"order_status={live_status or 'UNKNOWN'}"
+        return "ship", [None], f"order_status={live_status}"
 
     allowed_pkg_statuses = (
         SHOPEE_RETRY_SHIPPABLE_PACKAGE_LOGISTICS_STATUSES
@@ -120,20 +123,28 @@ def evaluate_shopee_order_ship_readiness(live_order: Dict[str, Any]) -> Tuple[st
     )
     shippable_pkgs: List[Dict[str, Any]] = []
     pkg_statuses: List[str] = []
+    all_arranged = True
     for pkg in package_list:
         l_status = str(pkg.get("logistics_status") or "").strip().upper()
         pkg_statuses.append(l_status or "UNKNOWN")
         if l_status in allowed_pkg_statuses:
             shippable_pkgs.append(pkg)
+            all_arranged = False
+        elif l_status not in SHOPEE_ARRANGED_PACKAGE_LOGISTICS_STATUSES:
+            all_arranged = False
 
     if not shippable_pkgs:
-        return "already_shipped", [], f"order_status={live_status}, package_logistics={','.join(pkg_statuses)}"
+        if all_arranged:
+            return "already_shipped", [], f"order_status={live_status}, package_logistics={','.join(pkg_statuses)}"
+        return "not_ready", [], f"order_status={live_status}, package_logistics={','.join(pkg_statuses)}"
 
     if len(package_list) > 1:
         pkg_numbers: List[Optional[str]] = []
         for pkg in shippable_pkgs:
             pno = str(pkg.get("package_number") or "").strip()
-            pkg_numbers.append(pno or None)
+            if not pno:
+                return "not_ready", [], f"order_status={live_status}, missing_split_package_number"
+            pkg_numbers.append(pno)
         return "ship", pkg_numbers, f"order_status={live_status}, split_packages={len(pkg_numbers)}"
 
     return "ship", [None], f"order_status={live_status}, package_logistics={','.join(pkg_statuses)}"
@@ -1376,6 +1387,8 @@ class ShopeeMartChannelAdapter(BaseChannelAdapter):
 
         # Snapshot status / address / items before DB transaction so HTTP calls never keep a DB tx open
         raw_status = str(data.get("status") or data.get("order_status") or "READY_TO_SHIP").strip().upper()
+        if raw_status == "RETRY_SHIP":
+            clear_ship_order_dedup_cache(order_sn)
         status_map = {
             "UNPAID": UnifiedOrderStatus.PENDING,
             "READY_TO_SHIP": UnifiedOrderStatus.ACCEPTED,
@@ -1655,8 +1668,8 @@ class ShopeeMartChannelAdapter(BaseChannelAdapter):
                             f"Pre-flight get_order_detail skipped in sandbox/test mode for {channel_order_id}: {pre_det_ex}"
                         )
 
-                    try:
-                        for pkg_no in package_targets:
+                    for pkg_no in package_targets:
+                        try:
                             if pkg_no:
                                 await shopeemart_client.ship_order(
                                     order_sn=channel_order_id,
@@ -1668,59 +1681,92 @@ class ShopeeMartChannelAdapter(BaseChannelAdapter):
                                     order_sn=channel_order_id,
                                     shop_id=partner_store_id,
                                 )
-                    except ShopeeMartShipPrecheckError as pre_ex:
-                        if pre_ex.reason_code == "already_shipped":
-                            _mark_recently_shipped(channel_order_id)
-                            logger.info(
-                                f"Đơn ShopeeMart {channel_order_id} đã giao hàng trước đó (pre-check): {pre_ex}"
+                        except ShopeeMartShipPrecheckError as pre_ex:
+                            if pre_ex.reason_code == "already_shipped":
+                                logger.info(
+                                    f"Đơn ShopeeMart {channel_order_id} (pkg={pkg_no or 'single'}) đã giao hàng trước đó (pre-check): {pre_ex}"
+                                )
+                                continue
+                            logger.warning(
+                                f"Chặn gọi ship_order cho đơn ShopeeMart {channel_order_id} (pkg={pkg_no or 'single'}, {pre_ex.reason_code}): {pre_ex}"
                             )
-                            return True
-                        logger.warning(
-                            f"Chặn gọi ship_order cho đơn ShopeeMart {channel_order_id} ({pre_ex.reason_code}): {pre_ex}"
-                        )
-                        return False
-                    except Exception as ship_ex:
-                        ship_err_lower = str(ship_ex).lower()
-                        if "package_already_shipped" in ship_err_lower or "already been shipped" in ship_err_lower:
-                            _mark_recently_shipped(channel_order_id)
-                            logger.info(
-                                f"Đơn ShopeeMart {channel_order_id} đã được xử lý giao hàng trước đó trên sàn (idempotent READY): {ship_ex}"
-                            )
-                            return True
-                        if "ship_order_not_ready_to_ship" in ship_err_lower or "not_ready_to_ship" in ship_err_lower:
-                            try:
-                                detail_resp = await shopeemart_client.get_order_detail(
-                                    order_sn=channel_order_id,
-                                    shop_id=partner_store_id,
+                            return False
+                        except Exception as ship_ex:
+                            ship_err_lower = str(ship_ex).lower()
+                            if "package_already_shipped" in ship_err_lower or "already been shipped" in ship_err_lower:
+                                logger.info(
+                                    f"Đơn ShopeeMart {channel_order_id} (pkg={pkg_no or 'single'}) đã được xử lý giao hàng trước đó trên sàn (idempotent READY): {ship_ex}"
                                 )
-                                order_list = (
-                                    (detail_resp.get("response") or {}).get("order_list") or []
-                                    if isinstance(detail_resp, dict)
-                                    else []
-                                )
-                                live_status = (
-                                    str(order_list[0].get("order_status") or "").strip().upper()
-                                    if order_list and isinstance(order_list[0], dict)
-                                    else ""
-                                )
-                                if live_status in SHOPEE_ALREADY_SHIPPED_ORDER_STATUSES:
-                                    _mark_recently_shipped(channel_order_id)
-                                    logger.info(
-                                        f"Đơn ShopeeMart {channel_order_id} đã ở trạng thái '{live_status}' "
-                                        f"trên sàn (idempotent READY): {ship_ex}"
+                                continue
+                            if "ship_order_not_ready_to_ship" in ship_err_lower or "not_ready_to_ship" in ship_err_lower:
+                                try:
+                                    detail_resp = await shopeemart_client.get_order_detail(
+                                        order_sn=channel_order_id,
+                                        shop_id=partner_store_id,
                                     )
-                                    return True
-                                if live_status in ("UNPAID", "CANCELLED", "IN_CANCEL"):
-                                    logger.warning(
-                                        f"Đơn ShopeeMart {channel_order_id} đang ở trạng thái '{live_status}' "
-                                        f"nên chưa thể gọi ship_order (không ghi lỗi nghiêm trọng): {ship_ex}"
+                                    order_list = (
+                                        (detail_resp.get("response") or {}).get("order_list") or []
+                                        if isinstance(detail_resp, dict)
+                                        else []
                                     )
-                                    return False
-                            except Exception as det_ex:
-                                logger.debug(
-                                    f"ShopeeMart get_order_detail check failed for {channel_order_id}: {det_ex}"
-                                )
-                        raise
+                                    live_ord = (
+                                        order_list[0]
+                                        if order_list and isinstance(order_list[0], dict)
+                                        else {}
+                                    )
+                                    live_status = str(live_ord.get("order_status") or "").strip().upper()
+                                    pkg_list = [p for p in (live_ord.get("package_list") or []) if isinstance(p, dict)]
+                                    if pkg_no:
+                                        matched_pkg = next(
+                                            (p for p in pkg_list if str(p.get("package_number") or "").strip() == pkg_no),
+                                            None,
+                                        )
+                                        pkg_st = str((matched_pkg or {}).get("logistics_status") or "").strip().upper()
+                                        if pkg_st in SHOPEE_ARRANGED_PACKAGE_LOGISTICS_STATUSES:
+                                            logger.info(
+                                                f"Kiện {pkg_no} của đơn ShopeeMart {channel_order_id} đã ở trạng thái '{pkg_st}' "
+                                                f"trên sàn — tiếp tục kiện còn lại: {ship_ex}"
+                                            )
+                                            continue
+                                        if live_status in SHOPEE_ALREADY_SHIPPED_ORDER_STATUSES:
+                                            _mark_recently_shipped(channel_order_id)
+                                            logger.info(
+                                                f"Đơn ShopeeMart {channel_order_id} (pkg={pkg_no}) đã ở trạng thái '{live_status}' "
+                                                f"trên sàn (idempotent READY): {ship_ex}"
+                                            )
+                                            return True
+                                    else:
+                                        if live_status in SHOPEE_ALREADY_SHIPPED_ORDER_STATUSES:
+                                            _mark_recently_shipped(channel_order_id)
+                                            logger.info(
+                                                f"Đơn ShopeeMart {channel_order_id} đã ở trạng thái '{live_status}' "
+                                                f"trên sàn (idempotent READY): {ship_ex}"
+                                            )
+                                            return True
+                                        pkg_statuses = [
+                                            str(p.get("logistics_status") or "").strip().upper()
+                                            for p in pkg_list
+                                        ]
+                                        if pkg_statuses and all(
+                                            st in SHOPEE_ARRANGED_PACKAGE_LOGISTICS_STATUSES for st in pkg_statuses
+                                        ):
+                                            _mark_recently_shipped(channel_order_id)
+                                            logger.info(
+                                                f"Đơn ShopeeMart {channel_order_id} đã có kiện ở trạng thái '{','.join(pkg_statuses)}' "
+                                                f"trên sàn (idempotent READY): {ship_ex}"
+                                            )
+                                            return True
+                                    if live_status in ("UNPAID", "CANCELLED", "IN_CANCEL"):
+                                        logger.warning(
+                                            f"Đơn ShopeeMart {channel_order_id} đang ở trạng thái '{live_status}' "
+                                            f"nên chưa thể gọi ship_order (không ghi lỗi nghiêm trọng): {ship_ex}"
+                                        )
+                                        return False
+                                except Exception as det_ex:
+                                    logger.debug(
+                                        f"ShopeeMart get_order_detail check failed for {channel_order_id}: {det_ex}"
+                                    )
+                            raise
                     _mark_recently_shipped(channel_order_id)
                     logger.info(f"Đã gọi Shopee ship_order cho đơn {channel_order_id} shop {partner_store_id}")
                     return True
@@ -1785,7 +1831,11 @@ class ShopeeMartChannelAdapter(BaseChannelAdapter):
                 error_code="SHOPEEMART_SYNC_ORDER_STATUS_ERROR",
                 message=f"Lỗi gửi cập nhật trạng thái đơn {channel_order_id} sang '{new_status}' lên ShopeeMart: {str(ex)}",
                 severity=ErrorSeverity.ERROR,
-                endpoint="/api/v2/logistics/ship_order",
+                endpoint=(
+                    "/api/v2/order/cancel_order"
+                    if new_status == UnifiedOrderStatus.CANCELLED
+                    else "/api/v2/logistics/ship_order"
+                ),
                 request_payload={"order_id": channel_order_id, "partner_store_id": partner_store_id, "new_status": str(new_status), "error": str(ex)},
             )
             return False

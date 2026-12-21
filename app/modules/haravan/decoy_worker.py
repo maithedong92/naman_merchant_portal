@@ -1,8 +1,12 @@
 import asyncio
+from contextlib import suppress
 from datetime import datetime, timezone
 import logging
+import os
 import random
 from typing import Optional
+
+from app.core.config import get_settings
 
 from app.core.database import AsyncSessionLocal, pg_advisory_lock
 from app.modules.haravan.decoy_service import HaravanDecoyService, haravan_decoy_service
@@ -145,20 +149,36 @@ class HaravanDecoyWorker:
                 break
 
     def start_background_worker(self) -> None:
-        if self._is_running:
+        app_settings = get_settings()
+        if not app_settings.HARAVAN_ENABLED:
+            return
+        if (
+            app_settings.ENVIRONMENT.lower() == "test"
+            or os.environ.get("ENVIRONMENT", "").lower() == "test"
+            or os.environ.get("PYTEST_CURRENT_TEST")
+        ):
+            return
+        if self._is_running and self._background_task is not None and not self._background_task.done():
             return
         self._is_running = True
         self._background_task = asyncio.create_task(self._loop(), name="haravan_decoy_worker")
 
-    async def stop_background_worker(self) -> None:
+    def stop_background_worker(self) -> None:
         self._is_running = False
-        if self._background_task is not None:
-            self._background_task.cancel()
-            try:
-                await self._background_task
-            except asyncio.CancelledError:
-                pass
-            self._background_task = None
+        task = self._background_task
+        if task is not None and not task.done():
+            with suppress(RuntimeError):
+                if not task.get_loop().is_closed():
+                    task.cancel()
+
+    async def stop_and_wait(self, timeout: float = 5.0) -> None:
+        self.stop_background_worker()
+        task = self._background_task
+        self._background_task = None
+        if task is not None and not task.done():
+            with suppress(asyncio.CancelledError, asyncio.TimeoutError, RuntimeError):
+                if not task.get_loop().is_closed() and task.get_loop() is asyncio.get_running_loop():
+                    await asyncio.wait_for(task, timeout=timeout)
 
 
 haravan_decoy_worker = HaravanDecoyWorker()

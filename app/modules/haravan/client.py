@@ -599,7 +599,6 @@ class HaravanClient:
         order: Optional[str] = None,
         limit: int = 50,
         page: Optional[int] = None,
-        query: Optional[str] = None,
     ) -> List[Dict[str, Any]]:
         """Fetch a page of Haravan customers (`GET /customers.json`) with rate-limit pacing."""
         params: Dict[str, Any] = {"limit": min(50, max(1, int(limit)))}
@@ -612,26 +611,39 @@ class HaravanClient:
             params["updated_at_min"] = str(updated_at_min).strip()
         if page is not None:
             params["page"] = max(1, int(page))
-        if query and str(query).strip():
-            params["query"] = str(query).strip()
         data = await self._request_json_with_retry("GET", "/customers.json", params=params)
         customers = data.get("customers") or []
         return customers if isinstance(customers, list) else []
 
     async def fetch_provinces(self, country_id: int = 241) -> List[Dict[str, Any]]:
         """Fetch official Haravan Vietnam provinces (`GET /countries/241/provinces.json`)."""
-        data = await self._request_json_with_retry("GET", f"/countries/{int(country_id)}/provinces.json")
+        data = await self._request_json_with_retry(
+            "GET",
+            f"/countries/{int(country_id)}/provinces.json",
+            max_retries=1,
+            timeout=8.0,
+        )
         rows = data.get("provinces") or []
         return rows if isinstance(rows, list) else []
 
     async def fetch_districts(self, province_id: int) -> List[Dict[str, Any]]:
         """Fetch official Haravan districts for a province (`GET /provinces/{id}/districts.json`)."""
-        data = await self._request_json_with_retry("GET", f"/provinces/{int(province_id)}/districts.json")
+        data = await self._request_json_with_retry(
+            "GET",
+            f"/provinces/{int(province_id)}/districts.json",
+            max_retries=1,
+            timeout=8.0,
+        )
         rows = data.get("districts") or []
         return rows if isinstance(rows, list) else []
 
     async def fetch_wards(self, district_id: int) -> List[Dict[str, Any]]:
         """Fetch official Haravan wards for a district (`GET /districts/{id}/wards.json`)."""
-        data = await self._request_json_with_retry("GET", f"/districts/{int(district_id)}/wards.json")
+        data = await self._request_json_with_retry(
+            "GET",
+            f"/districts/{int(district_id)}/wards.json",
+            max_retries=1,
+            timeout=8.0,
+        )
         rows = data.get("wards") or []
         return rows if isinstance(rows, list) else []

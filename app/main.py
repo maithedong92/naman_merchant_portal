@@ -90,7 +90,11 @@ async def _stop_worker(worker) -> None:
     if hasattr(worker, "stop_and_wait"):
         await worker.stop_and_wait()
         return
-    worker.stop_background_worker()
+    res = worker.stop_background_worker()
+    if asyncio.iscoroutine(res):
+        with suppress(asyncio.CancelledError, asyncio.TimeoutError):
+            await asyncio.wait_for(res, timeout=5.0)
+        return
     task = getattr(worker, "_background_task", None)
     if task is not None and not task.done():
         with suppress(asyncio.CancelledError, asyncio.TimeoutError):

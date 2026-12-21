@@ -161,6 +161,7 @@ class HaravanDecoyService:
         updated_by: str = "SUPER_ADMIN",
     ) -> HaravanDecoySetting:
         setting = await self.get_or_create_settings(db)
+        old_pool_set = set(setting.owned_phone_pool or [])
 
         if owned_phone_pool is not None:
             setting.owned_phone_pool = normalize_phone_pool(owned_phone_pool)
@@ -198,6 +199,25 @@ class HaravanDecoyService:
             if reset_errors:
                 setting.last_error = None
         setting.updated_by = updated_by
+        if owned_phone_pool is not None or append_phone_pool is not None:
+            try:
+                from app.modules.haravan.customer_service import haravan_customer_service
+
+                current_pool = list(setting.owned_phone_pool or [])
+                newly_added = [p for p in current_pool if p not in old_pool_set]
+                phones_to_flag = (
+                    newly_added
+                    if (old_pool_set and (owned_phone_pool is None or len(current_pool) > 50))
+                    else current_pool
+                )
+                if phones_to_flag:
+                    async with db.begin_nested():
+                        await haravan_customer_service.flag_decoy_customers_by_phones(
+                            db, phones_to_flag
+                        )
+                haravan_customer_service.invalidate_decoy_phone_cache()
+            except Exception as flag_ex:
+                logger.warning("Best-effort decoy customer phone flagging failed during settings update: %s", flag_ex)
         await db.commit()
         if target_enabled or reset_errors:
             try:
@@ -225,17 +245,6 @@ class HaravanDecoyService:
         setting.auto_paused_reason = reason
         setting.updated_by = updated_by
         await db.commit()
-        if target_enabled or reset_errors:
-            try:
-                await error_service.auto_resolve_by_code(
-                    db=db,
-                    module="HARAVAN",
-                    error_code="HARAVAN_DECOY_AUTO_PAUSED",
-                    resolution_notes="Đã bật lại/reset trạng thái lỗi Haravan Decoy từ cấu hình quản trị.",
-                    resolved_by=updated_by,
-                )
-            except Exception:
-                pass
         await db.refresh(setting)
         return setting
 
@@ -563,6 +572,16 @@ class HaravanDecoyService:
         setting.consecutive_errors = 0
         setting.last_created_at = now_utc
         setting.last_error = None
+        try:
+            from app.modules.haravan.customer_service import haravan_customer_service
+
+            async with db.begin_nested():
+                await haravan_customer_service.flag_decoy_customers_by_phones(
+                    db, [mirrors.get("customer_phone"), cust_phone]
+                )
+            haravan_customer_service.invalidate_decoy_phone_cache()
+        except Exception as flag_ex:
+            logger.warning("Best-effort decoy customer phone flagging failed after decoy order creation: %s", flag_ex)
         await db.commit()
 
         try:

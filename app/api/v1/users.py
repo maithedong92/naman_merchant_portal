@@ -1,16 +1,17 @@
 import logging
 from typing import Any, Dict, List, Optional
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter, Depends, Query, Request
 from pydantic import BaseModel
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.api.deps import require_super_admin
+from app.api.deps import get_client_ip_and_ua, require_super_admin
 from app.core.config import get_settings
 from app.core.database import get_db
 from app.core.exceptions import ForbiddenError
 from app.core.responses import APIResponse
 from app.models.user import User, UserRole
 from app.schemas.common import PaginatedResponse, PaginationMeta
+from app.schemas.quick_order import QuickOrderPermissionsUpdateRequest
 from app.schemas.user import (
     AuditSecurityLogResponse,
     UserCreate,
@@ -121,18 +122,21 @@ async def get_quick_order_role_permissions(
     description="Cho phép SuperAdmin bật/tắt quyền dùng nút Tạo đơn nhanh cho từng Role (SUPER_ADMIN luôn bật).",
 )
 async def update_quick_order_role_permissions(
-    payload: Dict[str, Any],
+    payload: QuickOrderPermissionsUpdateRequest,
+    request: Request,
     current_admin: User = Depends(require_super_admin),
     db: AsyncSession = Depends(get_db),
 ):
-    from app.schemas.quick_order import QuickOrderPermissionsUpdateRequest
     from app.services.quick_order_service import ALL_CONFIGURABLE_ROLES, quick_order_service
 
-    req = QuickOrderPermissionsUpdateRequest(**payload)
+    ip_address, user_agent = get_client_ip_and_ua(request)
     updated = await quick_order_service.update_allowed_roles(
         db,
-        req.allowed_roles,
+        payload.allowed_roles,
         updated_by=current_admin.username,
+        actor_user_id=current_admin.id,
+        ip_address=ip_address,
+        user_agent=user_agent,
     )
     return APIResponse.ok(
         data={
