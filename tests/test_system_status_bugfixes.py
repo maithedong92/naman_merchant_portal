@@ -124,13 +124,16 @@ async def test_picked_up_to_delivered_releases_legacy_stuck_reserved_stock(bugfi
 
 @pytest.mark.asyncio
 async def test_shopeemart_ship_order_not_ready_idempotent_when_already_processed():
-    """ship_order raising ship_order_not_ready_to_ship succeeds idempotently iff live order is already PROCESSED+/TO_CONFIRM_RECEIVE."""
+    """Pre-flight get_order_detail blocks ship_order for PROCESSED+/TO_CONFIRM_RECEIVE (returns True) and UNPAID (returns False) without calling ship_order."""
+    from app.modules.shopeemart.adapter import clear_ship_order_dedup_cache
+
+    clear_ship_order_dedup_cache()
     adapter = ShopeeMartChannelAdapter()
     ship_err = ShopeeMartAPIError("ShopeeMart Error [logistics.ship_order_not_ready_to_ship]: Package is not ready to ship")
 
-    # 1. Live status is TO_CONFIRM_RECEIVE -> idempotent True, no error logged
+    # 1. Live status is TO_CONFIRM_RECEIVE -> pre-flight skips ship_order, returns idempotent True, no error logged
     with (
-        patch.object(shopeemart_client, "ship_order", AsyncMock(side_effect=ship_err)),
+        patch.object(shopeemart_client, "ship_order", AsyncMock(side_effect=ship_err)) as mock_ship1,
         patch.object(
             shopeemart_client,
             "get_order_detail",
@@ -145,11 +148,12 @@ async def test_shopeemart_ship_order_not_ready_idempotent_when_already_processed
             db=AsyncMock(),
         )
         assert ok is True
+        mock_ship1.assert_not_awaited()
         mock_err_log.assert_not_awaited()
 
-    # 2. Live status is UNPAID -> genuine failure, returns False and logs error
+    # 2. Live status is UNPAID -> pre-flight blocks ship_order (protects >90% API success rate), returns False cleanly
     with (
-        patch.object(shopeemart_client, "ship_order", AsyncMock(side_effect=ship_err)),
+        patch.object(shopeemart_client, "ship_order", AsyncMock(side_effect=ship_err)) as mock_ship2,
         patch.object(
             shopeemart_client,
             "get_order_detail",
@@ -164,7 +168,8 @@ async def test_shopeemart_ship_order_not_ready_idempotent_when_already_processed
             db=AsyncMock(),
         )
         assert ok2 is False
-        mock_err_log2.assert_awaited_once()
+        mock_ship2.assert_not_awaited()
+        mock_err_log2.assert_not_awaited()
 
 
 @pytest.mark.asyncio

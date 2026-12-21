@@ -218,6 +218,10 @@ async def test_shopeemart_ready_package_already_shipped_is_idempotent():
         assert ok is True
         assert mock_rec.await_count == 0
 
+    from app.modules.shopeemart.adapter import clear_ship_order_dedup_cache
+
+    clear_ship_order_dedup_cache("261130MCYT40VM")
+
     with (
         patch(
             "app.modules.shopeemart.adapter.shopeemart_client.ship_order",

@@ -664,6 +664,15 @@ class ErrorService:
                             f"{len(valid_expirations)} gian hàng đã ủy quyền · "
                             f"Token ngắn nhất còn ~{min_ttl_min} phút"
                         )
+                        try:
+                            ship_m = shopeemart_client.get_ship_order_metrics()
+                            if ship_m.get("attempted", 0) > 0 or ship_m.get("skipped_total", 0) > 0:
+                                sm_details += (
+                                    f" · ship_order hôm nay: {ship_m['succeeded']}/{ship_m['attempted']} "
+                                    f"({ship_m['success_rate_pct']:.1f}%, chặn trước lỗi: {ship_m['skipped_total']})"
+                                )
+                        except Exception:
+                            pass
                 except Exception as sm_ex:
                     sm_status = "DEGRADED"
                     sm_details = f"Không thể kiểm tra token ShopeeMart: {str(sm_ex)[:100]}"

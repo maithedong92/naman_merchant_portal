@@ -65,6 +65,30 @@ class ShopeeMartAPIError(RuntimeError):
         self.raw_response = raw_response
 
 
+class ShopeeMartShipPrecheckError(RuntimeError):
+    """Raised when pre-flight validation prevents calling v2.logistics.ship_order."""
+
+    def __init__(self, message: str, *, reason_code: str = "not_ready") -> None:
+        super().__init__(message)
+        self.reason_code = reason_code
+
+
+SHOPEE_ALREADY_SHIPPED_ORDER_STATUSES = {
+    "PROCESSED",
+    "SHIPPED",
+    "TO_CONFIRM_RECEIVE",
+    "COMPLETED",
+}
+SHOPEE_TRANSIENT_SHIP_ERROR_CODES = {
+    "error_server",
+    "error_network",
+    "error_timeout",
+    "error_system",
+    "common.error_system_busy",
+}
+_ICT_TZ = timezone(timedelta(hours=7))
+
+
 def _extract_batch_fail_detail(payload: Dict[str, Any]) -> Tuple[Optional[str], Optional[str]]:
     """Extract the first per-order (fail_error, fail_message) from Shopee batch result_list/failure_list."""
     if not isinstance(payload, dict):
@@ -151,9 +175,82 @@ class ShopeeMartClient:
         # Token cache format: {shop_id: {"access_token": str, "refresh_token": str, "expires_at": float}}
         self._token_cache: Dict[str, Dict[str, Any]] = {}
         self._outlet_listing_limit_until: Dict[int, float] = {}
+        self._ship_metrics: Dict[str, Any] = {}
         self._http_client: Optional[httpx.AsyncClient] = None
         self._load_credentials()
         self._load_token_cache()
+
+    def _ensure_today_ship_metrics(self) -> Dict[str, Any]:
+        today_ict = datetime.now(_ICT_TZ).strftime("%Y-%m-%d")
+        if self._ship_metrics.get("date_ict") != today_ict:
+            self._ship_metrics = {
+                "date_ict": today_ict,
+                "attempted": 0,
+                "succeeded": 0,
+                "failed": 0,
+                "skipped_already_shipped": 0,
+                "skipped_not_ready": 0,
+                "skipped_param_invalid": 0,
+                "recent_errors": [],
+            }
+        return self._ship_metrics
+
+    def record_ship_order_metric(self, event: str, order_sn: str = "", detail: str = "") -> Dict[str, Any]:
+        """Track daily ICT success rate & pre-flight skips for v2.logistics.ship_order compliance."""
+        m = self._ensure_today_ship_metrics()
+        if event == "succeeded":
+            m["attempted"] += 1
+            m["succeeded"] += 1
+        elif event == "failed":
+            m["attempted"] += 1
+            m["failed"] += 1
+            if detail:
+                recent = list(m.get("recent_errors") or [])
+                recent.append({
+                    "at": datetime.now(timezone.utc).isoformat(),
+                    "order_sn": order_sn,
+                    "detail": str(detail)[:240],
+                })
+                m["recent_errors"] = recent[-10:]
+        elif event in ("skipped_already_shipped", "skipped_not_ready", "skipped_param_invalid"):
+            m[event] = int(m.get(event, 0)) + 1
+
+        attempted = int(m["attempted"])
+        succeeded = int(m["succeeded"])
+        rate_pct = round((succeeded / attempted) * 100.0, 2) if attempted > 0 else 100.0
+        logger.info(
+            "[SHOPEEMART_SHIP_ORDER_METRIC] event=%s order_sn=%s date_ict=%s "
+            "succeeded=%d/%d (%.2f%%) skipped_already=%d skipped_not_ready=%d skipped_param=%d%s",
+            event,
+            order_sn,
+            m["date_ict"],
+            succeeded,
+            attempted,
+            rate_pct,
+            m["skipped_already_shipped"],
+            m["skipped_not_ready"],
+            m["skipped_param_invalid"],
+            f" detail={str(detail)[:160]}" if detail else "",
+        )
+        return self.get_ship_order_metrics()
+
+    def get_ship_order_metrics(self) -> Dict[str, Any]:
+        """Return today's ICT v2.logistics.ship_order call & pre-flight compliance statistics."""
+        m = self._ensure_today_ship_metrics()
+        attempted = int(m["attempted"])
+        succeeded = int(m["succeeded"])
+        failed = int(m["failed"])
+        skipped_total = (
+            int(m["skipped_already_shipped"])
+            + int(m["skipped_not_ready"])
+            + int(m["skipped_param_invalid"])
+        )
+        return {
+            **m,
+            "skipped_total": skipped_total,
+            "success_rate_pct": round((succeeded / attempted) * 100.0, 2) if attempted > 0 else 100.0,
+            "failed": failed,
+        }
 
     def is_outlet_listing_limit_active(self, outlet_shop_id: int) -> bool:
         """Return True while auto-publish to an outlet shop is cooled down after MPSKU limit."""
@@ -1020,66 +1117,214 @@ class ShopeeMartClient:
             }
         )
 
-    async def get_shipping_parameter(self, order_sn: str, shop_id: Optional[str] = None) -> Dict[str, Any]:
+    async def get_shipping_parameter(
+        self,
+        order_sn: str,
+        shop_id: Optional[str] = None,
+        package_number: Optional[str] = None,
+    ) -> Dict[str, Any]:
         """
         Query required logistics parameters (pickup address/time_slot vs dropoff) before shipping an order.
         Endpoint: GET /api/v2/logistics/get_shipping_parameter
         """
+        params: Dict[str, Any] = {"order_sn": order_sn}
+        if package_number:
+            params["package_number"] = str(package_number).strip()
         return await self.call_api(
             method="GET",
             path="/api/v2/logistics/get_shipping_parameter",
             shop_id=shop_id,
-            params={"order_sn": order_sn}
+            params=params,
         )
 
-    async def ship_order(self, order_sn: str, shop_id: Optional[str] = None) -> Dict[str, Any]:
+    @staticmethod
+    def _is_transient_ship_error(exc: Exception) -> bool:
+        if isinstance(exc, (httpx.ConnectError, httpx.TimeoutException, httpx.NetworkError)):
+            return True
+        if isinstance(exc, ShopeeMartAPIError):
+            code = str(exc.error_code or "").strip().lower()
+            if code in SHOPEE_TRANSIENT_SHIP_ERROR_CODES:
+                return True
+        msg_lower = str(exc).lower()
+        return any(
+            tok in msg_lower
+            for tok in (
+                "timed out",
+                "timeout",
+                "connection reset",
+                "connecterror",
+                "server disconnected",
+                "http 502",
+                "http 503",
+                "http 504",
+                "502 bad gateway",
+                "503 service unavailable",
+                "504 gateway timeout",
+            )
+        )
+
+    async def ship_order(
+        self,
+        order_sn: str,
+        shop_id: Optional[str] = None,
+        package_number: Optional[str] = None,
+    ) -> Dict[str, Any]:
         """
         Notify Shopee that goods are packed and ready for carrier pickup (Ready to ship).
-        Automatically queries v2.logistics.get_shipping_parameter to determine pickup vs dropoff parameters
-        for Shopee-integrated 3PL carriers (SPX Express, Instant, GrabExpress).
+        Strictly validates v2.logistics.get_shipping_parameter before invoking v2.logistics.ship_order
+        (never blindly falls back to empty dropoff when parameter lookup fails), and retries only
+        transient network/server errors after verifying the order was not already shipped.
         Endpoint: POST /api/v2/logistics/ship_order
         """
         ship_body: Dict[str, Any] = {"order_sn": order_sn}
+        if package_number:
+            ship_body["package_number"] = str(package_number).strip()
 
         try:
-            param_resp = await self.get_shipping_parameter(order_sn=order_sn, shop_id=shop_id)
-            resp_data = param_resp.get("response") or param_resp
-            info_needed = resp_data.get("info_needed") or {}
-            pickup_info = resp_data.get("pickup") or {}
-            address_list = pickup_info.get("address_list") or []
-
-            if "pickup" in info_needed or address_list:
-                pickup_payload: Dict[str, Any] = {}
-                if address_list:
-                    # Pick default pickup address or first available
-                    chosen_addr = address_list[0]
-                    for addr in address_list:
-                        flags = addr.get("address_flag") or []
-                        if "pickup_address" in flags or "default_address" in flags:
-                            chosen_addr = addr
-                            break
-                    if chosen_addr.get("address_id") is not None:
-                        pickup_payload["address_id"] = chosen_addr["address_id"]
-                    time_slots = chosen_addr.get("time_slot_list") or []
-                    if time_slots and time_slots[0].get("pickup_time_id") is not None:
-                        pickup_payload["pickup_time_id"] = time_slots[0]["pickup_time_id"]
-                ship_body["pickup"] = pickup_payload
-            elif "dropoff" in info_needed:
-                ship_body["dropoff"] = {}
-            elif "non_integrated" in info_needed:
-                ship_body["non_integrated"] = {}
-            else:
-                ship_body["dropoff"] = {}
+            param_resp = await self.get_shipping_parameter(
+                order_sn=order_sn,
+                shop_id=shop_id,
+                package_number=package_number,
+            )
         except Exception as ex:
-            logger.warning(f"Could not fetch get_shipping_parameter for {order_sn}, falling back to default ship payload: {ex}")
+            err_lower = str(ex).lower()
+            if "package_already_shipped" in err_lower or "already been shipped" in err_lower or "already shipped" in err_lower:
+                self.record_ship_order_metric("skipped_already_shipped", order_sn=order_sn, detail=str(ex))
+                raise ShopeeMartShipPrecheckError(
+                    f"Đơn {order_sn} đã được giao/xác nhận vận chuyển trước đó (phát hiện từ get_shipping_parameter): {ex}",
+                    reason_code="already_shipped",
+                ) from ex
+            if "not_ready_to_ship" in err_lower or "ship_order_not_ready" in err_lower:
+                self.record_ship_order_metric("skipped_not_ready", order_sn=order_sn, detail=str(ex))
+                raise ShopeeMartShipPrecheckError(
+                    f"Đơn {order_sn} chưa sẵn sàng giao hàng (phát hiện từ get_shipping_parameter): {ex}",
+                    reason_code="not_ready",
+                ) from ex
+            self.record_ship_order_metric("skipped_param_invalid", order_sn=order_sn, detail=str(ex))
+            raise ShopeeMartShipPrecheckError(
+                f"Không thể lấy get_shipping_parameter cho đơn {order_sn} — hủy gọi ship_order để tránh lỗi tham số: {ex}",
+                reason_code="param_fetch_failed",
+            ) from ex
+
+        resp_data = (param_resp.get("response") if isinstance(param_resp, dict) else None) or (
+            param_resp if isinstance(param_resp, dict) else {}
+        )
+        info_needed = resp_data.get("info_needed") or {}
+        if not isinstance(info_needed, dict):
+            info_needed = {}
+        pickup_info = resp_data.get("pickup") or {}
+        dropoff_info = resp_data.get("dropoff") or {}
+        address_list = pickup_info.get("address_list") or []
+
+        if "pickup" in info_needed or (not info_needed and address_list):
+            required_pickup = {str(f).strip() for f in (info_needed.get("pickup") or []) if f}
+            pickup_payload: Dict[str, Any] = {}
+            chosen_addr = None
+            if address_list:
+                chosen_addr = address_list[0]
+                for addr in address_list:
+                    flags = addr.get("address_flag") or []
+                    if "pickup_address" in flags or "default_address" in flags:
+                        chosen_addr = addr
+                        break
+                if chosen_addr.get("address_id") is not None:
+                    pickup_payload["address_id"] = chosen_addr["address_id"]
+                time_slots = chosen_addr.get("time_slot_list") or []
+                for slot in time_slots:
+                    if isinstance(slot, dict) and slot.get("pickup_time_id") is not None:
+                        pickup_payload["pickup_time_id"] = slot["pickup_time_id"]
+                        break
+            if "address_id" in required_pickup and "address_id" not in pickup_payload:
+                detail = f"Đơn {order_sn} yêu cầu pickup.address_id nhưng get_shipping_parameter không trả về address_list hợp lệ."
+                self.record_ship_order_metric("skipped_param_invalid", order_sn=order_sn, detail=detail)
+                raise ShopeeMartShipPrecheckError(detail, reason_code="invalid_param")
+            if "pickup_time_id" in required_pickup and "pickup_time_id" not in pickup_payload:
+                detail = f"Đơn {order_sn} yêu cầu pickup.pickup_time_id nhưng không có khung giờ lấy hàng khả dụng."
+                self.record_ship_order_metric("skipped_param_invalid", order_sn=order_sn, detail=detail)
+                raise ShopeeMartShipPrecheckError(detail, reason_code="invalid_param")
+            ship_body["pickup"] = pickup_payload
+        elif "dropoff" in info_needed:
+            required_dropoff = {str(f).strip() for f in (info_needed.get("dropoff") or []) if f}
+            if "tracking_no" in required_dropoff or "tracking_number" in required_dropoff:
+                detail = f"Đơn {order_sn} yêu cầu dropoff.tracking_no thủ công — bỏ qua gọi ship_order tự động."
+                self.record_ship_order_metric("skipped_param_invalid", order_sn=order_sn, detail=detail)
+                raise ShopeeMartShipPrecheckError(detail, reason_code="invalid_param")
+            dropoff_payload: Dict[str, Any] = {}
+            if "branch_id" in required_dropoff:
+                branch_list = dropoff_info.get("branch_list") or []
+                chosen_branch = next(
+                    (b.get("branch_id") for b in branch_list if isinstance(b, dict) and b.get("branch_id") is not None),
+                    None,
+                )
+                if chosen_branch is None:
+                    detail = f"Đơn {order_sn} yêu cầu dropoff.branch_id nhưng không có branch_list khả dụng."
+                    self.record_ship_order_metric("skipped_param_invalid", order_sn=order_sn, detail=detail)
+                    raise ShopeeMartShipPrecheckError(detail, reason_code="invalid_param")
+                dropoff_payload["branch_id"] = chosen_branch
+            if "slug" in required_dropoff:
+                slug_list = dropoff_info.get("slug_list") or []
+                chosen_slug = next(
+                    (s.get("slug") for s in slug_list if isinstance(s, dict) and s.get("slug")),
+                    None,
+                )
+                if chosen_slug:
+                    dropoff_payload["slug"] = chosen_slug
+            ship_body["dropoff"] = dropoff_payload
+        elif "non_integrated" in info_needed:
+            required_ni = {str(f).strip() for f in (info_needed.get("non_integrated") or []) if f}
+            if "tracking_no" in required_ni or "tracking_number" in required_ni:
+                detail = f"Đơn {order_sn} yêu cầu non_integrated.tracking_number thủ công — bỏ qua gọi ship_order tự động."
+                self.record_ship_order_metric("skipped_param_invalid", order_sn=order_sn, detail=detail)
+                raise ShopeeMartShipPrecheckError(detail, reason_code="invalid_param")
+            ship_body["non_integrated"] = {}
+        else:
+            is_sandbox_resp = isinstance(param_resp, dict) and param_resp.get("message") == "sandbox_mode_success"
+            if self.is_configured and not is_sandbox_resp and not any(
+                k in resp_data for k in ("pickup", "dropoff", "non_integrated")
+            ):
+                detail = f"Đơn {order_sn}: get_shipping_parameter không trả về info_needed/pickup/dropoff hợp lệ."
+                self.record_ship_order_metric("skipped_param_invalid", order_sn=order_sn, detail=detail)
+                raise ShopeeMartShipPrecheckError(detail, reason_code="invalid_param")
             ship_body["dropoff"] = {}
 
-        return await self.call_api(
-            method="POST",
-            path="/api/v2/logistics/ship_order",
-            shop_id=shop_id,
-            body=ship_body
-        )
+        max_attempts = 3
+        for attempt in range(max_attempts):
+            if attempt > 0:
+                # Before retrying a transient failure, check if the previous POST already succeeded on Shopee
+                try:
+                    det = await self.get_order_detail(order_sn=order_sn, shop_id=shop_id)
+                    olist = (det.get("response") or {}).get("order_list") or [] if isinstance(det, dict) else []
+                    live_st = str(olist[0].get("order_status") or "").strip().upper() if olist and isinstance(olist[0], dict) else ""
+                    if live_st in SHOPEE_ALREADY_SHIPPED_ORDER_STATUSES:
+                        self.record_ship_order_metric(
+                            "succeeded",
+                            order_sn=order_sn,
+                            detail=f"verified_after_transient_retry:{live_st}",
+                        )
+                        return {"error": "", "message": "verified_after_transient_retry", "response": {"order_status": live_st}}
+                except Exception:
+                    pass
+                await asyncio.sleep(0.8 * attempt)
+
+            try:
+                res = await self.call_api(
+                    method="POST",
+                    path="/api/v2/logistics/ship_order",
+                    shop_id=shop_id,
+                    body=ship_body,
+                )
+                self.record_ship_order_metric("succeeded", order_sn=order_sn)
+                return res
+            except Exception as ship_ex:
+                if attempt + 1 < max_attempts and self._is_transient_ship_error(ship_ex):
+                    logger.warning(
+                        f"ShopeeMart ship_order transient error for {order_sn} (attempt {attempt + 1}/{max_attempts}): {ship_ex}; retrying..."
+                    )
+                    continue
+                self.record_ship_order_metric("failed", order_sn=order_sn, detail=str(ship_ex))
+                raise
+
+        raise RuntimeError(f"ShopeeMart ship_order failed after {max_attempts} attempts for {order_sn}")
 
     async def cancel_order(
         self,
