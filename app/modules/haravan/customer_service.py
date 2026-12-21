@@ -717,7 +717,7 @@ class HaravanCustomerService:
         completed = False
 
         for page_idx in range(max(1, int(max_pages))):
-            batch = await self.client.fetch_customers_page(since_id=cursor_id, limit=50)
+            batch = await self.client.fetch_customers_page(since_id=cursor_id, order="id asc", limit=50)
             if not batch:
                 completed = True
                 break

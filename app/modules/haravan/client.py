@@ -596,6 +596,7 @@ class HaravanClient:
         *,
         since_id: Optional[str] = None,
         updated_at_min: Optional[str] = None,
+        order: Optional[str] = None,
         limit: int = 50,
         page: Optional[int] = None,
         query: Optional[str] = None,
@@ -604,6 +605,9 @@ class HaravanClient:
         params: Dict[str, Any] = {"limit": min(50, max(1, int(limit)))}
         if since_id is not None and str(since_id).strip():
             params["since_id"] = str(since_id).strip()
+            params["order"] = str(order or "id asc").strip()
+        elif order:
+            params["order"] = str(order).strip()
         if updated_at_min:
             params["updated_at_min"] = str(updated_at_min).strip()
         if page is not None:
