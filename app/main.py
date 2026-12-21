@@ -19,10 +19,14 @@ from app.core.database import Base, engine, AsyncSessionLocal
 from app.core.exceptions import AppException
 from app.core.responses import APIResponse
 from app.models.operational_error import ErrorSeverity
-from app.modules.grabmart import GrabMartChannelAdapter, grabmart_webhook_router
-from app.modules.shopee import ShopeeMallChannelAdapter, shopee_router
-from app.modules.shopeefood import ShopeeFoodChannelAdapter, shopeefood_webhook_router
-from app.modules.shopeemart import ShopeeMartChannelAdapter, shopeemart_webhook_router
+from app.modules.grabmart import GrabMartChannelAdapter
+from app.modules.grabmart.router import grabmart_admin_router, grabmart_webhook_router
+from app.modules.shopee import ShopeeMallChannelAdapter
+from app.modules.shopee.router import shopee_admin_router, shopee_webhook_router
+from app.modules.shopeefood import ShopeeFoodChannelAdapter
+from app.modules.shopeefood.router import shopeefood_admin_router, shopeefood_webhook_router
+from app.modules.shopeemart import ShopeeMartChannelAdapter
+from app.modules.shopeemart.router import shopeemart_admin_router, shopeemart_webhook_router
 from app.services.channel_registry import channel_registry
 from app.services.channel_service import channel_service
 from app.services.auth_service import auth_service
@@ -394,6 +398,11 @@ class SecurityHeadersMiddleware:
                     )
                 if path.startswith("/api/v1/") and "cache-control" not in headers:
                     headers["Cache-Control"] = "no-store"
+                authz_version = (scope.get("state") or {}).get("authz_version")
+                if authz_version:
+                    headers["X-Authz-Version"] = str(authz_version)
+                    if "cache-control" not in headers:
+                        headers["Cache-Control"] = "no-store"
             await send(message)
 
         await self.asgi_app(scope, receive, send_with_security_headers)
@@ -417,6 +426,7 @@ app.add_middleware(
         "X-Event-Id",
         "Idempotency-Key",
     ],
+    expose_headers=["X-Authz-Version"],
 )
 app.add_middleware(SecurityHeadersMiddleware)
 
@@ -569,15 +579,21 @@ from app.web import web_router
 # Mount Core API Routers
 app.include_router(api_v1_router)
 
-# Mount Channel Webhook Routers under /api/v1 and root
+# Mount Channel Webhook Routers under /api/v1 and root (S2S partner callbacks only)
 app.include_router(shopeefood_webhook_router, prefix="/api/v1")
 app.include_router(shopeefood_webhook_router)  # Allows root /shopeefoodapi/{store_code}.json
 app.include_router(grabmart_webhook_router, prefix="/api/v1")
-app.include_router(grabmart_webhook_router)     # Allows root /grabmart/... endpoints
+app.include_router(grabmart_webhook_router)     # Allows root /grabmart/... webhook endpoints
 app.include_router(shopeemart_webhook_router, prefix="/api/v1")
-app.include_router(shopeemart_webhook_router)     # Allows root /shopeemart/... endpoints
-app.include_router(shopee_router, prefix="/api/v1")
-app.include_router(shopee_router)                 # Allows root /shopee/... endpoints
+app.include_router(shopeemart_webhook_router)  # Allows root /shopeemart/... webhook endpoints
+app.include_router(shopee_webhook_router, prefix="/api/v1")
+app.include_router(shopee_webhook_router)      # Allows root /shopee/... webhook endpoints
+
+# Mount Channel Admin/Operator Routers ONLY under /api/v1 (zero double-mounting)
+app.include_router(shopeefood_admin_router, prefix="/api/v1")
+app.include_router(grabmart_admin_router, prefix="/api/v1")
+app.include_router(shopeemart_admin_router, prefix="/api/v1")
+app.include_router(shopee_admin_router, prefix="/api/v1")
 
 
 @app.post("/oauth/token", include_in_schema=False)

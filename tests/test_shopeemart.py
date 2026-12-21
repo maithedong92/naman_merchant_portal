@@ -118,13 +118,16 @@ async def test_shopeemart_token_exchange_simulation():
 
 
 def test_shopeemart_connection_status_endpoint(client, mock_admin_user):
-    """Test authenticated connection status endpoint (and 401 when unauthenticated)."""
-    unauth = client.get("/shopeemart/connection-status?shop_id=10001")
+    """Test authenticated connection status endpoint on /api/v1 (and 404 at unmounted root, 401 when unauthenticated)."""
+    root_unmounted = client.get("/shopeemart/connection-status?shop_id=10001")
+    assert root_unmounted.status_code == 404
+
+    unauth = client.get("/api/v1/shopeemart/connection-status?shop_id=10001")
     assert unauth.status_code == 401
 
     app.dependency_overrides[get_current_active_user] = lambda: mock_admin_user
     try:
-        response = client.get("/shopeemart/connection-status?shop_id=10001")
+        response = client.get("/api/v1/shopeemart/connection-status?shop_id=10001")
         assert response.status_code == 200
     finally:
         app.dependency_overrides.clear()

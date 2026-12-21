@@ -29,19 +29,21 @@
                 </p>
             </div>
 
-            <!-- Controls: Trigger Test Error (non-production only), Auto Refresh, Refresh -->
+            <!-- Controls: Trigger Test Error (system.admin & non-production), Bulk Resolve (system.admin), Auto Refresh, Refresh -->
             <div class="flex flex-wrap items-center gap-2 shrink-0">
-                {% if (environment | default('production')) | lower != 'production' %}
+                {% if can is defined and can('system.admin') and (environment | default('production')) | lower != 'production' %}
                 <button onclick="triggerSimulatedError()" class="px-2.5 py-1.5 rounded text-xs font-medium text-[#D44C47] bg-[#FFE2DD]/30 border border-[#FFE2DD] hover:bg-[#FFE2DD]/60 transition-colors inline-flex items-center space-x-1.5 shadow-2xs">
                     <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M13 10V3L4 14h7v7l9-11h-7z"/></svg>
                     <span>Tạo Lỗi Thử Nghiệm</span>
                 </button>
                 {% endif %}
 
+                {% if can is defined and can('system.admin') %}
                 <button id="btn-bulk-resolve-errors" type="button" onclick="openBulkResolveModal()" class="px-2.5 py-1.5 rounded text-xs font-medium text-[#0F7B6C] bg-[#DBEDDB]/40 border border-[#DBEDDB] hover:bg-[#DBEDDB]/70 transition-colors inline-flex items-center space-x-1.5 shadow-2xs">
                     <span>✓</span>
                     <span>Xử Lý Hàng Loạt</span>
                 </button>
+                {% endif %}
 
                 <div class="flex items-center space-x-1.5 bg-white px-2.5 py-1 rounded border border-[#E9E9E7] shadow-2xs text-xs text-[#787774]">
                     <span>Tự động:</span>
@@ -244,10 +246,12 @@
                             class="px-2.5 py-1.5 rounded border border-[#E9E9E7] text-xs text-[#37352F] bg-white focus:outline-none focus:border-[#2F3437] cursor-pointer">
                         <option value="">-- Đang tải lịch sử quét --</option>
                     </select>
+                    {% if can is defined and can('system.admin') %}
                     <button id="btn-run-audit-now" type="button" onclick="triggerAuditNow()"
                             class="px-3 py-1.5 rounded text-xs font-medium bg-[#2F3437] text-white hover:bg-[#474C50] disabled:opacity-40 shadow-2xs transition-colors">
                         ▶ Quét Ngay
                     </button>
+                    {% endif %}
                     <button id="btn-export-audit-csv" type="button" onclick="exportSelectedAudit('csv')" disabled
                             class="px-2.5 py-1.5 rounded text-xs font-medium text-[#37352F] bg-white border border-[#E9E9E7] hover:bg-[#F7F6F3] disabled:opacity-40 transition-colors shadow-2xs">
                         ⬇ CSV
@@ -669,7 +673,7 @@
                     <button data-id="${safeId}" onclick="viewErrorDetail(this.dataset.id)" class="px-2.5 py-1 rounded text-xs font-medium text-[#37352F] bg-white border border-[#E9E9E7] hover:bg-[#F7F6F3] transition-colors shadow-2xs">
                         Chi tiết
                     </button>
-                    ${(e.resolution_status !== 'RESOLVED' && e.resolution_status !== 'IGNORED') ? `
+                    ${window.can('system.admin') ? ((e.resolution_status !== 'RESOLVED' && e.resolution_status !== 'IGNORED') ? `
                         <button data-id="${safeId}" onclick="openResolveModal(this.dataset.id)" class="px-2.5 py-1 rounded text-xs font-medium bg-[#2F3437] text-white hover:bg-[#474C50] shadow-2xs transition-colors">
                             Xử lý
                         </button>
@@ -680,7 +684,7 @@
                         <button data-id="${safeId}" onclick="reopenIncident(this.dataset.id)" class="px-2.5 py-1 rounded text-xs font-medium text-[#787774] bg-[#F1F1EF] hover:bg-[#E9E9E7] transition-colors">
                             Mở lại
                         </button>
-                    `}
+                    `) : ''}
                 </td>
             `;
             tbody.appendChild(tr);
@@ -762,11 +766,13 @@
         }
 
         const resolveBtn = document.getElementById('modal-btn-resolve-trigger');
-        if (err.resolution_status !== 'RESOLVED') {
-            resolveBtn.classList.remove('hidden');
-            resolveBtn.onclick = () => { closeDetailModal(); openResolveModal(err.id); };
-        } else {
-            resolveBtn.classList.add('hidden');
+        if (resolveBtn) {
+            if (window.can('system.admin') && err.resolution_status !== 'RESOLVED') {
+                resolveBtn.classList.remove('hidden');
+                resolveBtn.onclick = () => { closeDetailModal(); openResolveModal(err.id); };
+            } else {
+                resolveBtn.classList.add('hidden');
+            }
         }
 
         document.getElementById('modal-error-detail').classList.remove('hidden');

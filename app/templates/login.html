@@ -149,10 +149,16 @@
                     }
                 } catch (_storageErr) {}
 
-                // Redirect: Super Admin -> /admin, Store/MKT/Staff -> /admin/orders (Validate local path to block Open Redirect)
+                // Redirect using AuthContext SSOT: UNASSIGNED -> /admin/onboarding-pending (ignoring ?redirect=), otherwise validated ?redirect= or default_route
                 const urlParams = new URLSearchParams(window.location.search);
                 const userObj = (data.data && data.data.user) || {};
-                const defaultTarget = (userObj.role === 'SUPER_ADMIN' || userObj.is_superuser) ? '/admin' : '/admin/orders';
+                const authCtx = (data.data && data.data.auth_ctx) || {};
+                const storeScope = authCtx.store_scope || userObj.store_scope || 'UNASSIGNED';
+                if (storeScope === 'UNASSIGNED') {
+                    window.location.href = '/admin/onboarding-pending';
+                    return;
+                }
+                const defaultTarget = authCtx.default_route || userObj.default_route || ((userObj.role_code === 'SUPER_ADMIN' || userObj.role === 'SUPER_ADMIN' || userObj.is_superuser) ? '/admin' : '/admin/orders');
                 const safeRedirect = resolveSafeRedirect(urlParams.get('redirect'), defaultTarget);
                 window.location.href = safeRedirect;
             } catch (err) {

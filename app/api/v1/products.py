@@ -2,10 +2,9 @@ from typing import List, Optional
 from fastapi import APIRouter, Depends, Query
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.api.deps import get_current_user, require_head_office_manager
+from app.api.deps import require_permission
 from app.core.database import get_db
 from app.core.responses import APIResponse
-from app.models.user import User
 from app.schemas.common import PaginatedResponse, PaginationMeta
 from app.schemas.product import (
     CategoryCreate,
@@ -16,6 +15,7 @@ from app.schemas.product import (
     ProductCreate,
     ProductResponse,
 )
+from app.services.authz_service import EffectiveAuthContext
 from app.services.poppies_service import poppies_service
 from app.services.product_service import ProductService
 
@@ -24,7 +24,7 @@ router = APIRouter(prefix="/products", tags=["Catalog & Products"])
 
 @router.get("/categories", response_model=APIResponse[List[CategoryResponse]])
 async def list_categories(
-    current_user: User = Depends(get_current_user),
+    ctx: EffectiveAuthContext = Depends(require_permission("catalog.view", "channels.view", "inventory.view")),
     db: AsyncSession = Depends(get_db)
 ):
     """List all product categories in hierarchical order."""
@@ -35,7 +35,7 @@ async def list_categories(
 @router.post("/categories", response_model=APIResponse[CategoryResponse], status_code=201)
 async def create_category(
     payload: CategoryCreate,
-    current_user: User = Depends(require_head_office_manager),
+    ctx: EffectiveAuthContext = Depends(require_permission("catalog.manage")),
     db: AsyncSession = Depends(get_db)
 ):
     """Create a new product category."""
@@ -50,7 +50,7 @@ async def list_products(
     page_size: int = Query(20, ge=1, le=100),
     category_id: Optional[str] = Query(None),
     search: Optional[str] = Query(None),
-    current_user: User = Depends(get_current_user),
+    ctx: EffectiveAuthContext = Depends(require_permission("catalog.view", "channels.view", "inventory.view")),
     db: AsyncSession = Depends(get_db)
 ):
     """List products with pagination and category / keyword search."""
@@ -78,7 +78,7 @@ async def list_products(
 @router.post("", response_model=APIResponse[ProductResponse], status_code=201)
 async def create_product(
     payload: ProductCreate,
-    current_user: User = Depends(require_head_office_manager),
+    ctx: EffectiveAuthContext = Depends(require_permission("catalog.manage")),
     db: AsyncSession = Depends(get_db)
 ):
     """Create a new master product SKU."""
@@ -89,7 +89,7 @@ async def create_product(
 @router.get("/{product_id}", response_model=APIResponse[ProductResponse])
 async def get_product(
     product_id: str,
-    current_user: User = Depends(get_current_user),
+    ctx: EffectiveAuthContext = Depends(require_permission("catalog.view", "channels.view", "inventory.view")),
     db: AsyncSession = Depends(get_db)
 ):
     """Get product details by UUID."""
@@ -100,7 +100,7 @@ async def get_product(
 @router.get("/by-sku/{sku}/channels", response_model=APIResponse[ProductChannelPublishOverviewResponse])
 async def get_product_channels_by_sku(
     sku: str,
-    current_user: User = Depends(get_current_user),
+    ctx: EffectiveAuthContext = Depends(require_permission("catalog.view", "channels.view", "inventory.view")),
     db: AsyncSession = Depends(get_db)
 ):
     """Get multichannel publish status for a SKU."""
@@ -113,7 +113,7 @@ async def toggle_product_channel_by_sku(
     sku: str,
     channel_code: str,
     payload: ProductChannelPublishToggleRequest,
-    current_user: User = Depends(require_head_office_manager),
+    ctx: EffectiveAuthContext = Depends(require_permission("catalog.manage")),
     db: AsyncSession = Depends(get_db)
 ):
     """Toggle publish status for 1 SKU on 1 channel and synchronize with Poppies ERP."""

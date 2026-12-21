@@ -11,12 +11,8 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
-from app.api.deps import (
-    _is_trusted_proxy,
-    check_store_access,
-    get_current_active_user,
-    reject_non_channel_mutator,
-)
+from app.api.deps import _is_trusted_proxy, require_permission
+from app.services.authz_service import EffectiveAuthContext
 from app.core.database import get_db
 from app.core.exceptions import ForbiddenError
 from app.core.security import redact_sensitive_headers, verify_hmac_sha256
@@ -24,7 +20,6 @@ from app.core.config import get_settings
 from app.models.channel import Channel
 from app.models.operational_error import ErrorSeverity
 from app.models.store import Store, StoreChannelMapping
-from app.models.user import User, UserRole
 from app.modules.shopeefood.adapter import (
     ShopeeFoodChannelAdapter,
     remap_shopeefood_partner_ids_to_sku,
@@ -35,14 +30,13 @@ import traceback
 
 logger = logging.getLogger("naman_portal.modules.shopeefood.router")
 router = APIRouter(tags=["ShopeeFood / Foody S2S"])
+shopeefood_webhook_router = router
+admin_router = APIRouter(tags=["ShopeeFood / Foody S2S"])
+shopeefood_admin_router = admin_router
 adapter = ShopeeFoodChannelAdapter()
 settings = get_settings()
 
 security = HTTPBasic(auto_error=False)
-
-
-def _reject_read_only(current_user: User) -> None:
-    reject_non_channel_mutator(current_user)
 
 
 def _is_trusted_webhook_proxy(request: Request) -> bool:
@@ -433,14 +427,17 @@ async def get_shopeefood_store_menu_json(
 # 3. Manual / Testing Sync Trigger Endpoints
 # ==============================================================================
 
-@router.post("/shopeefood/sync/menu/{partner_store_id}")
+@admin_router.post("/shopeefood/sync/menu/{partner_store_id}")
 async def trigger_shopeefood_menu_sync(
     partner_store_id: str,
     db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(get_current_active_user),
+    ctx: EffectiveAuthContext = Depends(require_permission("catalog.manage", "inventory.update_stock")),
 ):
     """Trigger manual menu synchronization for a ShopeeFood outlet."""
-    _reject_read_only(current_user)
+    if not ctx.can("catalog.manage") and ctx.role_code not in {"STORE_MANAGER", "CLUSTER_MANAGER"}:
+        raise ForbiddenError("Không có quyền đồng bộ thực đơn ShopeeFood.")
+
+    await ctx.assert_partner_shop_access(db, "SHOPEEFOOD", partner_store_id)
 
     resolved_store_id = partner_store_id
     resolved_partner_store_id = partner_store_id
@@ -474,7 +471,7 @@ async def trigger_shopeefood_menu_sync(
     except Exception as ex:
         logger.warning(f"Could not resolve store for ShopeeFood menu sync ({partner_store_id}): {ex}")
 
-    check_store_access(current_user, resolved_store_id)
+    await ctx.assert_store_access_by_key(db, resolved_store_id)
 
     res = await adapter.sync_menu(
         store_id=resolved_store_id,
@@ -484,16 +481,16 @@ async def trigger_shopeefood_menu_sync(
     return res
 
 
-@router.post("/shopeefood/reconcile-live/{partner_store_id}")
+@admin_router.post("/shopeefood/reconcile-live/{partner_store_id}")
 async def trigger_shopeefood_live_reconcile(
     partner_store_id: str,
     sync_prices: bool = Query(True),
     dry_run: bool = Query(False),
     db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(get_current_active_user),
+    ctx: EffectiveAuthContext = Depends(require_permission("orders.dispatch", "orders.process")),
 ):
     """Safely reconcile live ShopeeFood stock (status 1/3) & prices directly via S2S without menu crawler wipe."""
-    _reject_read_only(current_user)
+    await ctx.assert_partner_shop_access(db, "SHOPEEFOOD", partner_store_id)
 
     resolved_store_id = partner_store_id
     resolved_partner_store_id = partner_store_id
@@ -527,7 +524,7 @@ async def trigger_shopeefood_live_reconcile(
     except Exception as ex:
         logger.warning(f"Could not resolve store for ShopeeFood live reconcile ({partner_store_id}): {ex}")
 
-    check_store_access(current_user, resolved_store_id)
+    await ctx.assert_store_access_by_key(db, resolved_store_id)
     return await adapter.reconcile_store_live_stock_and_prices(
         store_id=resolved_store_id,
         partner_store_id=resolved_partner_store_id,
@@ -537,18 +534,16 @@ async def trigger_shopeefood_live_reconcile(
     )
 
 
-@router.post("/shopeefood/remap-partner-ids")
+@admin_router.post("/shopeefood/remap-partner-ids")
 async def trigger_shopeefood_remap_partner_ids(
     payload: Optional[Dict[str, Any]] = Body(default=None),
     db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(get_current_active_user),
+    ctx: EffectiveAuthContext = Depends(require_permission("system.admin")),
 ):
     """
     SuperAdmin utility: remap ShopeeFood `partner_dish_id` in-place to Poppies SKU
     via `/s2s/dish/update_partner_id_mappings` and optionally reconcile live stock & prices.
     """
-    if current_user.role != UserRole.SUPER_ADMIN:
-        raise ForbiddenError("Chỉ SuperAdmin mới được phép chạy ánh xạ partner_dish_id ShopeeFood.")
 
     body = payload if isinstance(payload, dict) else {}
     raw_stores = body.get("store_codes")

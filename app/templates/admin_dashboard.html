@@ -26,17 +26,23 @@
 
             <!-- Header Quick Actions -->
             <div class="flex flex-wrap items-center gap-2 shrink-0">
-                <a href="/admin/users" id="dash-users-link" class="hidden px-3 py-1.5 rounded text-xs font-medium bg-[#2F3437] text-white hover:bg-[#474C50] shadow-2xs transition-colors inline-flex items-center space-x-1.5">
+                {% if can is defined and can('users.view') %}
+                <a href="/admin/users" id="dash-users-link" class="px-3 py-1.5 rounded text-xs font-medium bg-[#2F3437] text-white hover:bg-[#474C50] shadow-2xs transition-colors inline-flex items-center space-x-1.5">
                     <span>👥</span>
                     <span>Phân Quyền User</span>
                 </a>
+                {% endif %}
+                {% if can is defined and can('orders.view') %}
                 <a href="/admin/orders" class="px-3 py-1.5 rounded text-xs font-medium text-[#37352F] bg-white border border-[#E9E9E7] hover:bg-[#F7F6F3] shadow-2xs transition-colors inline-flex items-center space-x-1.5">
                     <span>📦</span>
                     <span>Xử lý Đơn hàng</span>
                 </a>
-                <a href="/system-status" id="dash-system-status-link" class="hidden px-3 py-1.5 rounded text-xs font-medium text-[#787774] bg-[#F1F1EF] hover:bg-[#E9E9E7] hover:text-[#37352F] transition-colors">
+                {% endif %}
+                {% if can is defined and can('system.view_health') %}
+                <a href="/system-status" id="dash-system-status-link" class="px-3 py-1.5 rounded text-xs font-medium text-[#787774] bg-[#F1F1EF] hover:bg-[#E9E9E7] hover:text-[#37352F] transition-colors">
                     Sự Cố Vận Hành
                 </a>
+                {% endif %}
                 {% if debug %}
                 <a href="/docs" target="_blank" class="px-3 py-1.5 rounded text-xs font-medium text-[#787774] bg-[#F1F1EF] hover:bg-[#E9E9E7] hover:text-[#37352F] transition-colors inline-flex items-center space-x-1">
                     <span>Swagger API</span>
@@ -47,6 +53,7 @@
         </div>
     </div>
 
+    {% if can is defined and can('system.view_health') %}
     <!-- Active Incident Warning Banner (Dynamic Callout) -->
     <div id="active-incidents-banner" class="hidden rounded-lg border border-[#FFE2DD] bg-[#FFE2DD]/30 p-3.5 flex items-center justify-between">
         <div class="flex items-center space-x-3">
@@ -60,9 +67,11 @@
             Xem sự cố
         </a>
     </div>
+    {% endif %}
 
-    <!-- Notion KPI Metrics (4 blocks) -->
+    <!-- Notion KPI Metrics -->
     <div class="grid grid-cols-2 lg:grid-cols-4 gap-3">
+        {% if can is defined and can('system.view_health') %}
         <!-- Metric 1: System Status -->
         <div class="bg-white p-3.5 rounded-lg border border-[#E9E9E7] shadow-2xs">
             <div class="flex items-center justify-between">
@@ -88,6 +97,7 @@
             </div>
             <p id="kpi-critical-errors" class="mt-1 text-[11px] text-[#D44C47] font-medium">0 lỗi nghiêm trọng</p>
         </div>
+        {% endif %}
 
         <!-- Metric 3: Active Retail Channels -->
         <div class="bg-white p-3.5 rounded-lg border border-[#E9E9E7] shadow-2xs">
@@ -124,6 +134,7 @@
                 <p class="text-xs text-[#787774]">Bật/tắt linh hoạt từng tính năng (nhận đơn, tự động duyệt, tồn kho, thực đơn) và đồng bộ chuẩn Canonical từ Poppies ERP.</p>
             </div>
             <div class="flex flex-wrap items-center gap-2 shrink-0">
+                {% if can is defined and can('system.admin') %}
                 <button id="btn-sync-poppies-channels" onclick="triggerPoppiesChannelSync(false)" class="px-3 py-1.5 rounded text-xs font-medium bg-[#0F7B6C] text-white hover:bg-[#0B6256] transition-colors inline-flex items-center space-x-1.5 shadow-2xs" title="Kéo danh sách 14+ kênh bán hàng từ Poppies ERP, chuẩn hóa alias cũ và khớp 4 chi nhánh">
                     <svg id="poppies-ch-spinner" class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15"/></svg>
                     <span>Đồng Bộ & Matching Kênh Poppies</span>
@@ -132,6 +143,7 @@
                     <span>⚡</span>
                     <span>Đồng Bộ Kênh + Giá Sàn</span>
                 </button>
+                {% endif %}
                 <button onclick="loadChannelFeatureFlags(); loadPoppiesMatchingTable();" class="px-2.5 py-1.5 rounded text-xs font-medium text-[#37352F] bg-white border border-[#E9E9E7] hover:bg-[#F7F6F3] transition-colors inline-flex items-center space-x-1 shadow-2xs">
                     <svg class="w-3.5 h-3.5 text-[#787774]" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15"/></svg>
                     <span>Làm mới</span>
@@ -229,9 +241,11 @@
                 <!-- Card Footer -->
                 <div class="mt-3 pt-3 border-t border-[#E9E9E7]/60 flex items-center justify-between text-xs">
                     <span class="text-[#9B9A97] font-mono text-[11px]">Kênh tích hợp • Adapter</span>
+                    {% if can is defined and (can('catalog.manage') or ((auth_ctx | default({})).get('role_code') in ['STORE_MANAGER', 'CLUSTER_MANAGER'] and can('inventory.update_stock'))) %}
                     <button onclick="triggerSync('SHOPEEFOOD')" class="text-xs font-medium text-[#2F3437] hover:underline transition-colors">
                         Đồng bộ Menu &rarr;
                     </button>
+                    {% endif %}
                 </div>
             </div>
 
@@ -323,9 +337,11 @@
                 <!-- Card Footer -->
                 <div class="mt-3 pt-3 border-t border-[#E9E9E7]/60 flex items-center justify-between text-xs">
                     <span class="text-[#9B9A97] font-mono text-[11px]">Kênh tích hợp • Adapter</span>
+                    {% if can is defined and (can('catalog.manage') or ((auth_ctx | default({})).get('role_code') in ['STORE_MANAGER', 'CLUSTER_MANAGER'] and can('inventory.update_stock'))) %}
                     <button onclick="triggerSync('GRABMART')" class="text-xs font-medium text-[#2F3437] hover:underline transition-colors">
                         Đồng bộ Menu &rarr;
                     </button>
+                    {% endif %}
                 </div>
             </div>
 
@@ -419,18 +435,22 @@
                     <span id="shopeemart-oauth-badge" class="inline-flex items-center px-2 py-0.5 rounded text-[11px] font-medium bg-[#F1F1EF] text-[#787774] truncate" title="Trạng thái phiên ủy quyền OAuth Shopee">
                         Đang kiểm tra OAuth...
                     </span>
+                    {% if can is defined and can('system.admin') %}
                     <button id="btn-shopeemart-oauth" type="button" onclick="startShopeeMartOAuth()" class="px-2.5 py-1 rounded text-[11px] font-medium bg-[#FFE2DD]/70 text-[#D44C47] border border-[#FFE2DD] hover:bg-[#FFE2DD] transition-colors shrink-0 inline-flex items-center gap-1">
                         <span>🔑</span>
                         <span>Cấp quyền OAuth</span>
                     </button>
+                    {% endif %}
                 </div>
 
                 <!-- Card Footer -->
                 <div class="mt-2.5 pt-2.5 border-t border-[#E9E9E7]/60 flex items-center justify-between text-xs">
                     <span class="text-[#9B9A97] font-mono text-[11px]">Kênh tích hợp • Adapter</span>
+                    {% if can is defined and (can('catalog.manage') or ((auth_ctx | default({})).get('role_code') in ['STORE_MANAGER', 'CLUSTER_MANAGER'] and can('inventory.update_stock'))) %}
                     <button onclick="triggerSync('SHOPEEMART')" class="text-xs font-medium text-[#2F3437] hover:underline transition-colors">
                         Đồng bộ Danh mục &rarr;
                     </button>
+                    {% endif %}
                 </div>
             </div>
 
@@ -473,6 +493,7 @@
                         </div>
                     </div>
 
+                    {% if can is defined and can('system.admin') %}
                     <div class="mt-2.5 grid grid-cols-2 gap-1.5">
                         <button type="button" onclick="triggerShopeeMallCatalogSync()" class="px-2 py-1.5 rounded text-[11px] font-medium bg-white border border-[#E9E9E7] hover:bg-[#F7F6F3] text-[#37352F] transition-colors">
                             🔄 Khớp Danh Mục
@@ -487,6 +508,7 @@
                             🧪 Dry-Run Giá
                         </button>
                     </div>
+                    {% endif %}
                 </div>
 
                 <!-- Shopee Mall OAuth Status & 1-Click Connect -->
@@ -494,17 +516,21 @@
                     <span id="shopee-mall-oauth-badge" class="inline-flex items-center px-2 py-0.5 rounded text-[11px] font-medium bg-[#F1F1EF] text-[#787774] truncate">
                         Đang kiểm tra OAuth...
                     </span>
+                    {% if can is defined and can('system.admin') %}
                     <button id="btn-shopee-mall-oauth" type="button" onclick="startShopeeMallOAuth()" class="px-2.5 py-1 rounded text-[11px] font-medium bg-[#FFF1EB] text-[#EE4D2D] border border-[#FFD6C8] hover:bg-[#FFE2D6] transition-colors shrink-0 inline-flex items-center gap-1">
                         <span>🔑</span>
                         <span>Kết nối OAuth</span>
                     </button>
+                    {% endif %}
                 </div>
 
                 <div class="mt-2.5 pt-2.5 border-t border-[#E9E9E7]/60 flex items-center justify-between text-xs">
                     <span class="text-[#9B9A97] font-mono text-[11px]">Partner App Riêng</span>
+                    {% if can is defined and can('system.admin') %}
                     <button type="button" onclick="openShopeeMallModal()" class="text-xs font-medium text-[#2F3437] hover:underline transition-colors">
                         Thiết lập chi tiết &rarr;
                     </button>
+                    {% endif %}
                 </div>
             </div>
 
@@ -639,10 +665,12 @@
                     Đối chiếu trực tiếp danh mục kênh bán hàng từ <strong>Poppies ERP</strong> với mã kế toán Arito, cơ chế kế thừa giá và Adapter tại NAM-UMP.
                 </p>
             </div>
+            {% if can is defined and can('system.admin') %}
             <button onclick="triggerPoppiesChannelSync(false)" class="px-3 py-1.5 rounded text-xs font-medium text-[#0F7B6C] bg-[#DBEDDB]/50 border border-[#DBEDDB] hover:bg-[#DBEDDB] transition-colors inline-flex items-center space-x-1.5 self-start sm:self-auto shrink-0">
                 <span>🔄</span>
                 <span>Chuẩn Hóa & Khớp Ngay</span>
             </button>
+            {% endif %}
         </div>
 
         <div class="overflow-x-auto mt-3">
@@ -901,9 +929,14 @@
         }
     }
 
-    // Manual sync trigger
+    // Manual sync trigger (uses AuthContext SSOT instead of hardcoded fallback)
     async function triggerSync(channelCode) {
-        const branchCode = (window.currentUser && window.currentUser.store_code) || 'ALL';
+        const scope = typeof window.currentStoreScope === 'function' ? window.currentStoreScope() : {};
+        const branchCode = scope.store_scope === 'ALL_STORES' ? 'ALL' : (scope.primary_store_code || '');
+        if (!branchCode) {
+            showToast('Tài khoản chưa được gán chi nhánh để đồng bộ thực đơn.', 'error');
+            return;
+        }
         showToast(`Đang gửi yêu cầu đồng bộ danh mục tới ${channelCode}...`, 'info');
         try {
             const url = `/api/v1/channels/${encodeURIComponent(channelCode)}/sync-menu?store_id=${encodeURIComponent(branchCode)}`;
@@ -1122,9 +1155,9 @@
                         ${matchBadge}
                     </td>
                     <td class="py-2.5 px-3 text-right">
-                        <button data-code="${safeCode}" onclick="syncSingleChannelSnapshot(this.dataset.code, this)" class="px-2.5 py-1 rounded text-xs font-medium text-[#37352F] bg-white border border-[#E9E9E7] hover:bg-[#F7F6F3] transition-colors shadow-2xs">
-                            Kéo Snapshot Giá
-                        </button>
+                        ${(window.can('catalog.manage') || ((['STORE_MANAGER', 'CLUSTER_MANAGER'].includes((window.__AUTH_CTX__ || {}).role_code)) && window.can('inventory.update_stock')))
+                            ? `<button data-code="${safeCode}" onclick="syncSingleChannelSnapshot(this.dataset.code, this)" class="px-2.5 py-1 rounded text-xs font-medium text-[#37352F] bg-white border border-[#E9E9E7] hover:bg-[#F7F6F3] transition-colors shadow-2xs">Kéo Snapshot Giá</button>`
+                            : ''}
                         ${snapVer}
                     </td>
                 </tr>
@@ -1146,8 +1179,9 @@
                     : 'Đang kéo danh sách kênh chuẩn từ Poppies ERP & chuẩn hóa matching...',
                 'info'
             );
-            const branchCode = (window.currentUser && window.currentUser.store_code) || '10001';
-            const url = `/api/v1/channels/sync-poppies?branch_code=${encodeURIComponent(branchCode)}&sync_pricing=${includePricing ? 'true' : 'false'}`;
+            const scope = typeof window.currentStoreScope === 'function' ? window.currentStoreScope() : {};
+            const branchParam = scope.primary_store_code ? `branch_code=${encodeURIComponent(scope.primary_store_code)}&` : '';
+            const url = `/api/v1/channels/sync-poppies?${branchParam}sync_pricing=${includePricing ? 'true' : 'false'}`;
             const res = await authFetch(url, { method: 'POST' });
             const json = await res.json();
             if (res.ok && json.success) {
@@ -1180,7 +1214,12 @@
         }
         try {
             showToast(`Đang kéo Pricing & Exclusions Snapshot kênh ${channelCode} từ Poppies ERP...`, 'info');
-            const branchCode = (window.currentUser && window.currentUser.store_code) || '10001';
+            const scope = typeof window.currentStoreScope === 'function' ? window.currentStoreScope() : {};
+            const branchCode = scope.store_scope === 'ALL_STORES' ? 'ALL' : (scope.primary_store_code || '');
+            if (!branchCode) {
+                showToast('Tài khoản chưa có phạm vi chi nhánh để kéo snapshot.', 'error');
+                return;
+            }
             const res = await authFetch(`/api/v1/pricing/snapshots/sync?branch_code=${encodeURIComponent(branchCode)}&channel_code=${encodeURIComponent(channelCode)}`, {
                 method: 'POST'
             });
@@ -1245,8 +1284,9 @@
                     // Incident Banner
                     if (openTotal > 0) {
                         const banner = document.getElementById('active-incidents-banner');
-                        banner.classList.remove('hidden');
-                        document.getElementById('incidents-banner-text').textContent = `Đang có ${openTotal} sự cố (${errSum.critical_errors} nghiêm trọng) cần được xem xét và xử lý.`;
+                        const bannerText = document.getElementById('incidents-banner-text');
+                        if (banner) banner.classList.remove('hidden');
+                        if (bannerText) bannerText.textContent = `Đang có ${openTotal} sự cố (${errSum.critical_errors} nghiêm trọng) cần được xem xét và xử lý.`;
                     }
                 }
             }
@@ -1413,27 +1453,32 @@
         }
     }
 
-    function applyDashboardRbac(userArg) {
-        const user = userArg || (typeof TokenManager !== 'undefined' ? TokenManager.getUser() : {});
-        const isSuperAdmin = Boolean(user && (user.role === 'SUPER_ADMIN' || user.is_superuser));
+    function applyDashboardRbac() {
+        const canUsers = window.can('users.view');
+        const canHealth = window.can('system.view_health');
+        const canSysAdmin = window.can('system.admin');
+        const canMappings = canSysAdmin || window.can('reports.view_financial');
 
-        const adminIds = ['dash-users-link', 'dash-system-status-link', 'dash-arch-system-status-link', 'section-store-mappings'];
-        adminIds.forEach(id => {
+        const toggleEl = (id, show) => {
             const el = document.getElementById(id);
             if (!el) return;
-            el.classList.toggle('hidden', !isSuperAdmin);
-        });
+            el.classList.toggle('hidden', !show);
+        };
+        toggleEl('dash-users-link', canUsers);
+        toggleEl('dash-system-status-link', canHealth);
+        toggleEl('dash-arch-system-status-link', canHealth);
+        toggleEl('section-store-mappings', canSysAdmin);
 
-        // Hide/disable channel feature toggles for non-SUPER_ADMIN users
+        // Hide/disable channel feature toggles for users without system.admin
         document.querySelectorAll('input[id^="toggle-"]').forEach(input => {
-            input.disabled = !isSuperAdmin;
+            input.disabled = !canSysAdmin;
             const label = input.closest('label');
             if (label) {
-                label.classList.toggle('hidden', !isSuperAdmin);
+                label.classList.toggle('hidden', !canSysAdmin);
             }
         });
 
-        if (isSuperAdmin) {
+        if (canMappings) {
             loadStoreMappingsTable();
         }
     }
@@ -1672,7 +1717,9 @@
 
     document.addEventListener('DOMContentLoaded', () => {
         applyDashboardRbac();
-        loadDashboardMetrics();
+        if (window.can('system.view_health')) {
+            loadDashboardMetrics();
+        }
         loadChannelFeatureFlags();
         loadShopeeMartOAuthStatus();
         loadShopeeMallStatus();
@@ -1685,6 +1732,10 @@
             window.history.replaceState({}, document.title, window.location.pathname);
         }
     });
-    setInterval(loadDashboardMetrics, 20000);
+    setInterval(() => {
+        if (window.can('system.view_health')) {
+            loadDashboardMetrics();
+        }
+    }, 20000);
 </script>
 {% endblock %}

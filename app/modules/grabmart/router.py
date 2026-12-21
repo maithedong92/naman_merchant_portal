@@ -11,13 +11,8 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
-from app.api.deps import (
-    check_store_access,
-    get_current_active_user,
-    is_head_office_manager_or_admin,
-    reject_non_channel_mutator,
-    require_order_dispatcher,
-)
+from app.api.deps import require_permission
+from app.services.authz_service import EffectiveAuthContext
 from app.core.config import get_settings
 from app.core.database import get_db, get_optional_db
 from app.core.exceptions import AppException, ForbiddenError
@@ -28,7 +23,7 @@ from app.models.inventory import StoreInventory
 from app.models.operational_error import ErrorSeverity
 from app.models.order import UnifiedOrder, UnifiedOrderStatus
 from app.models.store import Store, StoreChannelMapping
-from app.models.user import User, UserRole
+from app.models.user import UserRole
 from app.modules.grabmart.adapter import GrabMartChannelAdapter, STORE_CODE_BY_GRAB_MERCHANT
 from app.modules.grabmart.schemas import (
     GrabCancelOrderRequest,
@@ -46,12 +41,11 @@ from app.services.poppies_channels import get_channel_family_codes
 logger = logging.getLogger("naman_portal.modules.grabmart.router")
 
 router = APIRouter(prefix="/grabmart", tags=["Channel - GrabMart VN"])
+grabmart_webhook_router = router
+admin_router = APIRouter(prefix="/grabmart", tags=["Channel - GrabMart VN"])
+grabmart_admin_router = admin_router
 adapter = GrabMartChannelAdapter()
 settings = get_settings()
-
-
-def _reject_read_only(current_user: User) -> None:
-    reject_non_channel_mutator(current_user)
 
 
 async def verify_grabmart_webhook_bearer(request: Request) -> None:
@@ -429,7 +423,7 @@ async def receive_store_integration_status(
 # 3. Staff & Management Operations (Merchant Portal -> GrabMart)
 # ==============================================================================
 
-@router.post(
+@admin_router.post(
     "/stores/{store_id}/sync-menu",
     response_model=APIResponse[Dict[str, Any]],
     summary="Trigger Menu Sync to GrabMart for Store",
@@ -438,10 +432,12 @@ async def receive_store_integration_status(
 async def trigger_menu_sync(
     store_id: str,
     db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(get_current_active_user),
+    ctx: EffectiveAuthContext = Depends(require_permission("catalog.manage", "inventory.update_stock")),
 ):
-    _reject_read_only(current_user)
-    check_store_access(current_user, store_id)
+    if not ctx.can("catalog.manage") and ctx.role_code not in {"STORE_MANAGER", "CLUSTER_MANAGER"}:
+        raise ForbiddenError("Không có quyền đồng bộ thực đơn GrabMart.")
+    store_obj = await ctx.assert_store_access_by_key(db, store_id)
+    effective_store_id = store_obj.id if store_obj else store_id
 
     # Resolve partner_store_id for this store on GrabMart (GRAB / GRABMART)
     stmt = (
@@ -449,15 +445,15 @@ async def trigger_menu_sync(
         .join(Channel)
         .where(
             Channel.code.in_(get_channel_family_codes("GRAB")),
-            StoreChannelMapping.store_id == store_id,
+            StoreChannelMapping.store_id == effective_store_id,
         )
     )
     res = await db.execute(stmt)
     mapping = res.scalars().first()
-    partner_store_id = mapping.partner_store_id if mapping else f"GM-{store_id[:8]}"
+    partner_store_id = mapping.partner_store_id if mapping else f"GM-{effective_store_id[:8]}"
 
     sync_result = await adapter.sync_menu(
-        store_id=store_id,
+        store_id=effective_store_id,
         partner_store_id=partner_store_id,
         db=db,
     )
@@ -474,7 +470,7 @@ async def trigger_menu_sync(
     )
 
 
-@router.post(
+@admin_router.post(
     "/stores/{store_id}/sync-stock",
     response_model=APIResponse[Dict[str, Any]],
     summary="Trigger Real-time Inventory Stock Sync to GrabMart",
@@ -482,15 +478,15 @@ async def trigger_menu_sync(
 async def trigger_stock_sync(
     store_id: str,
     db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(get_current_active_user),
+    ctx: EffectiveAuthContext = Depends(require_permission("inventory.update_stock")),
 ):
-    _reject_read_only(current_user)
-    check_store_access(current_user, store_id)
+    store_obj = await ctx.assert_store_access_by_key(db, store_id)
+    effective_store_id = store_obj.id if store_obj else store_id
 
     # Fetch active inventories for this store
     inv_stmt = (
         select(StoreInventory)
-        .where(StoreInventory.store_id == store_id)
+        .where(StoreInventory.store_id == effective_store_id)
         .options(selectinload(StoreInventory.product))
     )
     inv_res = await db.execute(inv_stmt)
@@ -511,15 +507,15 @@ async def trigger_stock_sync(
         .join(Channel)
         .where(
             Channel.code.in_(get_channel_family_codes("GRAB")),
-            StoreChannelMapping.store_id == store_id,
+            StoreChannelMapping.store_id == effective_store_id,
         )
     )
     res = await db.execute(stmt)
     mapping = res.scalars().first()
-    partner_store_id = mapping.partner_store_id if mapping else f"GM-{store_id[:8]}"
+    partner_store_id = mapping.partner_store_id if mapping else f"GM-{effective_store_id[:8]}"
 
     sync_result = await adapter.sync_inventory(
-        store_id=store_id,
+        store_id=effective_store_id,
         partner_store_id=partner_store_id,
         stock_items=stock_items,
         db=db,
@@ -531,7 +527,7 @@ async def trigger_stock_sync(
     )
 
 
-@router.post(
+@admin_router.post(
     "/orders/reconcile",
     response_model=APIResponse[Dict[str, Any]],
     summary="Reconcile Stale GrabMart Orders Against GrabMart Partner API",
@@ -541,14 +537,22 @@ async def reconcile_grabmart_orders(
     limit: int = Query(100, ge=1, le=500),
     store_id: Optional[str] = Query(None),
     db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(require_order_dispatcher),
+    ctx: EffectiveAuthContext = Depends(require_permission("orders.dispatch", "orders.process")),
 ):
+    if ctx.scope_filter.is_empty:
+        raise ForbiddenError("Tài khoản chưa được gán cửa hàng, không thể đối soát đơn GrabMart.")
+
     effective_store_id: Optional[str] = None
     if store_id:
-        check_store_access(current_user, store_id)
-        effective_store_id = store_id
-    elif not is_head_office_manager_or_admin(current_user) and current_user.role != UserRole.CS.value:
-        effective_store_id = current_user.store_id
+        store_obj = await ctx.assert_store_access_by_key(db, store_id)
+        effective_store_id = store_obj.id if store_obj else store_id
+    elif ctx.store_scope == "SELECTED_STORES":
+        if len(ctx.allowed_store_ids) == 1:
+            effective_store_id = ctx.primary_store_id
+        else:
+            raise ForbiddenError("Vui lòng chỉ định store_id thuộc phạm vi cửa hàng được gán.")
+    elif not ctx.scope_filter.is_all_stores:
+        raise ForbiddenError("Không có quyền đối soát đơn hàng toàn hệ thống.")
 
     result = await adapter.reconcile_stale_orders(
         db=db,
@@ -562,7 +566,7 @@ async def reconcile_grabmart_orders(
     )
 
 
-@router.post(
+@admin_router.post(
     "/orders/{order_id}/prepare",
     response_model=APIResponse[Dict[str, Any]],
     summary="Accept or Reject GrabMart Order",
@@ -572,9 +576,11 @@ async def prepare_order(
     order_id: str,
     payload: GrabOrderPrepareRequest,
     db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(get_current_active_user),
+    ctx: EffectiveAuthContext = Depends(require_permission("orders.process")),
 ):
-    _reject_read_only(current_user)
+    target_status = UnifiedOrderStatus.ACCEPTED if payload.toState == "Accepted" else UnifiedOrderStatus.CANCELLED
+    if target_status == UnifiedOrderStatus.CANCELLED and not ctx.can("orders.cancel"):
+        raise ForbiddenError("Không có quyền từ chối/hủy đơn GrabMart.")
 
     order_stmt = select(UnifiedOrder).where(UnifiedOrder.id == order_id)
     order_res = await db.execute(order_stmt)
@@ -584,15 +590,16 @@ async def prepare_order(
         raise HTTPException(status_code=404, detail="Order not found")
 
     if getattr(order, "store_id", None):
-        check_store_access(current_user, order.store_id)
+        await ctx.assert_store_access_by_key(db, order.store_id)
+    elif not ctx.scope_filter.is_all_stores:
+        raise ForbiddenError("Đơn hàng chưa gán cửa hàng, chỉ tài khoản toàn hệ thống mới được thao tác.")
 
-    target_status = UnifiedOrderStatus.ACCEPTED if payload.toState == "Accepted" else UnifiedOrderStatus.CANCELLED
     updated_order = await OrderService.update_order_status(
         order_id=order.id,
         payload=OrderStatusUpdateSchema(
             new_status=target_status,
             note=f"GrabMart manual action: {payload.toState}",
-            changed_by=current_user.username,
+            changed_by=ctx.username,
             cancellation_reason=f"GrabMart action: {payload.toState}" if target_status == UnifiedOrderStatus.CANCELLED else None,
         ),
         db=db,
@@ -605,7 +612,7 @@ async def prepare_order(
     )
 
 
-@router.post(
+@admin_router.post(
     "/orders/{order_id}/ready",
     response_model=APIResponse[Dict[str, Any]],
     summary="Mark GrabMart Order as Ready for Pickup",
@@ -613,10 +620,8 @@ async def prepare_order(
 async def mark_order_ready(
     order_id: str,
     db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(get_current_active_user),
+    ctx: EffectiveAuthContext = Depends(require_permission("orders.process")),
 ):
-    _reject_read_only(current_user)
-
     order_stmt = select(UnifiedOrder).where(UnifiedOrder.id == order_id)
     order_res = await db.execute(order_stmt)
     order = order_res.scalar_one_or_none()
@@ -625,14 +630,16 @@ async def mark_order_ready(
         raise HTTPException(status_code=404, detail="Order not found")
 
     if getattr(order, "store_id", None):
-        check_store_access(current_user, order.store_id)
+        await ctx.assert_store_access_by_key(db, order.store_id)
+    elif not ctx.scope_filter.is_all_stores:
+        raise ForbiddenError("Đơn hàng chưa gán cửa hàng, chỉ tài khoản toàn hệ thống mới được thao tác.")
 
     updated_order = await OrderService.update_order_status(
         order_id=order.id,
         payload=OrderStatusUpdateSchema(
             new_status=UnifiedOrderStatus.READY,
             note="Đơn hàng đã đóng gói sẵn sàng cho tài xế Grab lấy",
-            changed_by=current_user.username,
+            changed_by=ctx.username,
         ),
         db=db,
         sync_to_channel=True,
@@ -644,7 +651,7 @@ async def mark_order_ready(
     )
 
 
-@router.post(
+@admin_router.post(
     "/orders/{order_id}/cancel",
     response_model=APIResponse[Dict[str, Any]],
     summary="Cancel GrabMart Order with Reason Code",
@@ -653,10 +660,8 @@ async def cancel_order(
     order_id: str,
     payload: GrabCancelOrderRequest,
     db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(get_current_active_user),
+    ctx: EffectiveAuthContext = Depends(require_permission("orders.cancel")),
 ):
-    _reject_read_only(current_user)
-
     order_stmt = select(UnifiedOrder).where(UnifiedOrder.id == order_id)
     order_res = await db.execute(order_stmt)
     order = order_res.scalar_one_or_none()
@@ -665,7 +670,9 @@ async def cancel_order(
         raise HTTPException(status_code=404, detail="Order not found")
 
     if getattr(order, "store_id", None):
-        check_store_access(current_user, order.store_id)
+        await ctx.assert_store_access_by_key(db, order.store_id)
+    elif not ctx.scope_filter.is_all_stores:
+        raise ForbiddenError("Đơn hàng chưa gán cửa hàng, chỉ tài khoản toàn hệ thống mới được thao tác.")
 
     updated_order = await OrderService.update_order_status(
         order_id=order.id,
@@ -673,7 +680,7 @@ async def cancel_order(
             new_status=UnifiedOrderStatus.CANCELLED,
             note=f"Hủy đơn GrabMart (Mã lý do {payload.cancelCode})",
             cancellation_reason=f"Mã lý do {payload.cancelCode}",
-            changed_by=current_user.username,
+            changed_by=ctx.username,
         ),
         db=db,
         sync_to_channel=True,

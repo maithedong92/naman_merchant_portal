@@ -1,7 +1,7 @@
 from datetime import datetime
 from enum import Enum
 from typing import Optional, List
-from sqlalchemy import Boolean, DateTime, ForeignKey, Index, Integer, String, Text
+from sqlalchemy import Boolean, CheckConstraint, DateTime, ForeignKey, Index, Integer, String, Text, text
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.core.database import Base
@@ -21,6 +21,16 @@ class UserRole(str, Enum):
 class User(Base, TimestampMixin):
     """User entity representing an internal merchant portal operator or admin."""
     __tablename__ = "users"
+    __table_args__ = (
+        CheckConstraint(
+            "store_scope IN ('ALL_STORES', 'SELECTED_STORES', 'UNASSIGNED')",
+            name="ck_users_store_scope",
+        ),
+        CheckConstraint(
+            "auth_source IN ('POPPIES_SYNCED', 'LOCAL')",
+            name="ck_users_auth_source",
+        ),
+    )
 
     id: Mapped[str] = mapped_column(
         String(36), primary_key=True, default=generate_uuid
@@ -81,11 +91,43 @@ class User(Base, TimestampMixin):
         Integer, default=0, nullable=False,
         comment="Phiên bản token dùng để thu hồi toàn bộ Access Token cũ khi đổi mật khẩu/logout"
     )
+    role_id: Mapped[Optional[str]] = mapped_column(
+        String(36), ForeignKey("roles.id", ondelete="SET NULL"), nullable=True, index=True,
+        comment="FK tới bảng roles (RBAC v2)"
+    )
+    store_scope: Mapped[str] = mapped_column(
+        String(20), default="UNASSIGNED", server_default="UNASSIGNED", nullable=False,
+        comment="Phạm vi dữ liệu chi nhánh (ALL_STORES | SELECTED_STORES | UNASSIGNED)"
+    )
+    auth_source: Mapped[str] = mapped_column(
+        String(20), default="LOCAL", server_default="LOCAL", nullable=False,
+        comment="Nguồn quản lý tài khoản (POPPIES_SYNCED | LOCAL)"
+    )
+    authz_version: Mapped[int] = mapped_column(
+        Integer, default=1, server_default="1", nullable=False,
+        comment="Phiên bản phân quyền dùng cho X-Authz-Version live refresh"
+    )
+    needs_scope_review: Mapped[bool] = mapped_column(
+        Boolean, default=False, server_default=text("false"), nullable=False,
+        comment="Cờ rà soát lại phạm vi chi nhánh thủ công"
+    )
+    assignment_note: Mapped[Optional[str]] = mapped_column(
+        String(255), nullable=True,
+        comment="Ghi chú vận hành khi phân công chi nhánh/kiêm nhiệm"
+    )
 
     # Relationships
     store = relationship("Store", lazy="selectin")
+    rbac_role = relationship("Role", foreign_keys=[role_id], lazy="selectin")
+    assigned_stores = relationship(
+        "UserStore",
+        foreign_keys="UserStore.user_id",
+        back_populates="user",
+        cascade="all, delete-orphan",
+        lazy="selectin",
+    )
     refresh_tokens = relationship(
-        "RefreshToken", back_populates="user", cascade="all, delete-orphan", lazy="selectin"
+        "RefreshToken", back_populates="user", cascade="all, delete-orphan", lazy="noload"
     )
 
     @property

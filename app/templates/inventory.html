@@ -24,6 +24,7 @@
             </a>
 
             <!-- Admin / Manager Sync Actions Dropdown -->
+            {% if can is defined and (can('inventory.update_stock') or can('inventory.poppies_sync') or can('catalog.manage')) %}
             <div id="inventory-sync-actions" class="relative flex items-center gap-2">
                 <button type="button" id="btn-toggle-sync-menu" onclick="toggleInventorySyncMenu(event)" class="px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold inline-flex items-center space-x-1.5 transition-all shadow-sm">
                     <svg id="sync-poppies-spinner" class="w-4 h-4 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15"/></svg>
@@ -32,6 +33,7 @@
                 </button>
 
                 <div id="inventory-sync-dropdown" style="right: 0; top: 100%; width: 17rem;" class="hidden absolute mt-1.5 bg-white rounded-2xl border border-slate-200 shadow-xl z-40 p-1.5 space-y-0.5">
+                    {% if can('inventory.poppies_sync') or ((auth_ctx | default({})).get('role_code') in ['STORE_MANAGER', 'CLUSTER_MANAGER'] and can('inventory.update_stock')) %}
                     <button id="btn-sync-cttk" onclick="closeInventorySyncMenu(); triggerPoppiesStockSync()" class="w-full text-left px-3 py-2 rounded-xl hover:bg-slate-50 text-slate-800 font-semibold flex items-center space-x-2.5 transition-colors">
                         <svg id="sync-cttk-spinner" class="w-4 h-4 text-emerald-600 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M7 16V4m0 0L3 8m4-4l4 4m6 0v12m0 0l4-4m-4 4l-4-4"/></svg>
                         <div>
@@ -39,13 +41,17 @@
                             <div class="text-[10px] text-slate-500">Kéo tồn mới nhất từ Arito SQL</div>
                         </div>
                     </button>
-                    <button onclick="closeInventorySyncMenu(); triggerSyncAll()" class="w-full text-left px-3 py-2 rounded-xl hover:bg-slate-50 text-slate-800 font-semibold flex items-center space-x-2.5 transition-colors">
+                    {% endif %}
+                    {% if can('inventory.update_stock') %}
+                    <button id="btn-sync-all-stores" onclick="closeInventorySyncMenu(); triggerSyncAll()" class="w-full text-left px-3 py-2 rounded-xl hover:bg-slate-50 text-slate-800 font-semibold flex items-center space-x-2.5 transition-colors">
                         <svg id="sync-all-spinner" class="w-4 h-4 text-slate-700 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M13 10V3L4 14h7v7l9-11h-7z"/></svg>
                         <div>
                             <div class="text-xs font-bold text-slate-900">Đẩy Tồn Chi Nhánh Lên Sàn</div>
                             <div class="text-[10px] text-slate-500">Đẩy tồn chi nhánh đang chọn</div>
                         </div>
                     </button>
+                    {% endif %}
+                    {% if can('catalog.manage') %}
                     <div class="border-t border-slate-100 mt-1 pt-1"></div>
                     <button id="btn-sync-channels-pricing" onclick="closeInventorySyncMenu(); triggerPoppiesChannelsAndPricingOnly()" class="w-full text-left px-3 py-2 rounded-xl hover:bg-slate-50 text-slate-800 font-semibold flex items-center space-x-2.5 transition-colors">
                         <svg id="sync-pricing-spinner" class="w-4 h-4 text-emerald-600 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 12l2 2 4-4m6 2a9 9 0 11-18 0 9 9 0 0118 0z"/></svg>
@@ -54,6 +60,8 @@
                             <div class="text-[10px] text-slate-500">Đồng bộ bảng giá & cấm bán</div>
                         </div>
                     </button>
+                    {% endif %}
+                    {% if can('catalog.manage') and can('inventory.poppies_sync') %}
                     <button id="btn-sync-poppies" onclick="closeInventorySyncMenu(); triggerPoppiesMasterSync()" class="w-full text-left px-3 py-2 rounded-xl hover:bg-emerald-50 text-emerald-800 font-semibold flex items-center space-x-2.5 transition-colors">
                         <svg class="w-4 h-4 text-emerald-600 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15"/></svg>
                         <div>
@@ -61,14 +69,18 @@
                             <div class="text-[10px] text-emerald-700">Kéo toàn bộ SKU, giá, kênh & tồn</div>
                         </div>
                     </button>
+                    {% endif %}
                 </div>
             </div>
+            {% endif %}
 
+            {% if can is defined and (can('inventory.poppies_sync') or can('system.admin') or can('channels.view')) %}
             <button type="button" id="btn-toggle-sync-drawer" onclick="toggleSyncConnectionsDrawer()" class="px-3 py-2 rounded-xl bg-white border border-slate-200 hover:bg-slate-50 text-slate-700 font-bold inline-flex items-center space-x-1.5 transition-all shadow-xs" title="Mở bảng chi tiết kết nối Poppies ERP & Đồng bộ Haravan Website">
                 <span class="w-2 h-2 rounded-full bg-emerald-500" id="sync-drawer-dot"></span>
                 <span>Cấu hình Poppies & Haravan</span>
                 <svg id="sync-drawer-chevron" class="w-3.5 h-3.5 text-slate-400 transition-transform" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 9l-7 7-7-7"/></svg>
             </button>
+            {% endif %}
         </div>
     </div>
 
@@ -142,22 +154,24 @@
 
     <!-- Store Branch Selector Tabs -->
     <div class="bg-white rounded-2xl p-2 border border-slate-200/80 shadow-xs flex flex-col lg:flex-row lg:items-center justify-between gap-2.5 text-xs">
-        <div class="bg-slate-100/80 p-1 rounded-xl flex flex-wrap items-center gap-1">
-            <button type="button" onclick="switchStoreBranch('10001')" class="store-tab-pill px-3 py-1.5 rounded-lg font-bold transition-all bg-white text-slate-900 shadow-xs" data-store="10001">
-                Thảo Điền <span class="text-[10px] font-mono opacity-75">10001</span>
-            </button>
-            <button type="button" onclick="switchStoreBranch('10004')" class="store-tab-pill px-3 py-1.5 rounded-lg font-semibold transition-all text-slate-600 hover:text-slate-900 hover:bg-white/60" data-store="10004">
-                Hưng Phúc <span class="text-[10px] font-mono opacity-75">10004</span>
-            </button>
-            <button type="button" onclick="switchStoreBranch('10005')" class="store-tab-pill px-3 py-1.5 rounded-lg font-semibold transition-all text-slate-600 hover:text-slate-900 hover:bg-white/60" data-store="10005">
-                Mai Chí Thọ <span class="text-[10px] font-mono opacity-75">10005</span>
-            </button>
-            <button type="button" onclick="switchStoreBranch('10006')" class="store-tab-pill px-3 py-1.5 rounded-lg font-semibold transition-all text-slate-600 hover:text-slate-900 hover:bg-white/60" data-store="10006">
-                NV Trỗi <span class="text-[10px] font-mono opacity-75">10006</span>
-            </button>
-            <button type="button" onclick="switchStoreBranch('10008')" class="store-tab-pill px-3 py-1.5 rounded-lg font-semibold transition-all text-slate-600 hover:text-slate-900 hover:bg-white/60" data-store="10008">
-                Online Ecom <span class="text-[10px] font-mono opacity-75">10008</span>
-            </button>
+        <div id="store-branch-tabs-container" class="bg-slate-100/80 p-1 rounded-xl flex flex-wrap items-center gap-1">
+            {% set _inv_auth = auth_ctx | default({}) %}
+            {% set _inv_stores = _inv_auth.get('allowed_stores', []) %}
+            {% set _inv_primary = _inv_auth.get('primary_store_code') %}
+            {% if _inv_auth.get('store_scope') == 'SELECTED_STORES' and _inv_stores %}
+                {% for st in _inv_stores %}
+                <button type="button" onclick="switchStoreBranch('{{ st.code }}')" class="store-tab-pill px-3 py-1.5 rounded-lg transition-all {% if st.code == _inv_primary or loop.first %}font-bold bg-white text-slate-900 shadow-xs{% else %}font-semibold text-slate-600 hover:text-slate-900 hover:bg-white/60{% endif %}" data-store="{{ st.code }}">
+                    {{ st.name }} <span class="text-[10px] font-mono opacity-75">{{ st.code }}</span>
+                </button>
+                {% endfor %}
+            {% else %}
+                {% set _default_tabs = [('10001', 'Thảo Điền'), ('10004', 'Hưng Phúc'), ('10005', 'Mai Chí Thọ'), ('10006', 'NV Trỗi'), ('10008', 'Online Ecom')] %}
+                {% for scode, sname in _default_tabs %}
+                <button type="button" onclick="switchStoreBranch('{{ scode }}')" class="store-tab-pill px-3 py-1.5 rounded-lg transition-all {% if scode == (_inv_primary or '10001') %}font-bold bg-white text-slate-900 shadow-xs{% else %}font-semibold text-slate-600 hover:text-slate-900 hover:bg-white/60{% endif %}" data-store="{{ scode }}">
+                    {{ sname }} <span class="text-[10px] font-mono opacity-75">{{ scode }}</span>
+                </button>
+                {% endfor %}
+            {% endif %}
         </div>
 
         <!-- Inline Compact Clickable KPI Filter Chips -->
@@ -461,7 +475,13 @@
 
 {% block extra_scripts %}
 <script>
-    let currentStoreCode = "10001";
+    let currentStoreCode = (function resolveInitialInventoryStoreCode() {
+        const sc = typeof window.currentStoreScope === 'function' ? window.currentStoreScope() : {};
+        if (sc.primary_store_code) return String(sc.primary_store_code);
+        if (Array.isArray(sc.allowed_store_codes) && sc.allowed_store_codes.length > 0) return String(sc.allowed_store_codes[0]);
+        if (sc.store_scope === 'ALL_STORES') return '10001';
+        return '';
+    })();
     let currentCategoryId = "";
     let currentStatus = "";
     let currentSearch = "";
@@ -509,61 +529,57 @@
     }
 
     function canMutateInventory() {
-        const user = (typeof TokenManager !== 'undefined' ? TokenManager.getUser() : {});
-        if (!user || !user.role) return false;
-        return Boolean(user.is_superuser) || ['SUPER_ADMIN', 'STORE_MANAGER', 'STAFF'].includes(user.role);
+        return window.can('inventory.update_stock');
     }
 
     function canRunInventorySync() {
-        const user = (typeof TokenManager !== 'undefined' ? TokenManager.getUser() : {});
-        if (!user || !user.role) return false;
-        return Boolean(user.is_superuser) || ['SUPER_ADMIN', 'STORE_MANAGER'].includes(user.role);
+        return window.hasAnyCap('inventory.poppies_sync', 'catalog.manage', 'inventory.update_stock');
     }
 
-    function hasGlobalInventoryAccess(user) {
-        if (!user || !user.role) return false;
-        return (
-            user.role === 'SUPER_ADMIN'
-            || Boolean(user.is_superuser)
-            || user.role === 'CS'
-            || (!user.store_code && user.role !== 'STAFF')
-        );
-    }
-
-    // Store Scoping for non-SUPER_ADMIN branch users
-    function setupInventoryStoreScoping(userArg) {
-        const user = userArg || (typeof TokenManager !== 'undefined' ? TokenManager.getUser() : {});
-        if (!user || !user.role) return false;
-        const hasGlobal = hasGlobalInventoryAccess(user);
+    function setupInventoryStoreScoping() {
+        const sc = typeof window.currentStoreScope === 'function' ? window.currentStoreScope() : {};
         const prevStore = currentStoreCode;
 
         const syncActionsEl = document.getElementById('inventory-sync-actions');
         if (syncActionsEl) {
-            if (canRunInventorySync()) {
-                syncActionsEl.classList.remove('hidden');
-            } else {
-                syncActionsEl.classList.add('hidden');
-            }
+            syncActionsEl.classList.toggle('hidden', !canRunInventorySync());
         }
 
         const pills = document.querySelectorAll('.store-tab-pill');
-        if (!hasGlobal && user.store_code) {
-            currentStoreCode = user.store_code;
+        const allowedCodes = Array.isArray(sc.allowed_store_codes) ? sc.allowed_store_codes.map(String) : [];
+
+        if (sc.store_scope === 'SELECTED_STORES' && allowedCodes.length > 0) {
+            if (!allowedCodes.includes(String(currentStoreCode))) {
+                currentStoreCode = sc.primary_store_code ? String(sc.primary_store_code) : allowedCodes[0];
+            }
             pills.forEach(btn => {
                 const storeVal = btn.getAttribute('data-store');
-                if (storeVal === user.store_code) {
-                    btn.disabled = false;
-                    btn.classList.remove('hidden', 'opacity-50', 'cursor-not-allowed');
+                const isAllowed = allowedCodes.includes(String(storeVal));
+                btn.disabled = !isAllowed;
+                btn.classList.toggle('hidden', !isAllowed);
+                if (isAllowed && storeVal === currentStoreCode) {
                     btn.className = "store-tab-pill px-3 py-1.5 rounded-lg font-bold transition-all bg-white text-slate-900 shadow-xs";
-                } else {
-                    btn.disabled = true;
-                    btn.classList.add('hidden', 'opacity-50', 'cursor-not-allowed');
+                } else if (isAllowed) {
+                    btn.className = "store-tab-pill px-3 py-1.5 rounded-lg font-semibold transition-all text-slate-600 hover:text-slate-900 hover:bg-white/60";
                 }
             });
-        } else {
+        } else if (sc.store_scope === 'ALL_STORES') {
+            if (!currentStoreCode && pills.length > 0) {
+                currentStoreCode = pills[0].getAttribute('data-store') || '';
+            }
             pills.forEach(btn => {
                 btn.disabled = false;
                 btn.classList.remove('hidden', 'opacity-50', 'cursor-not-allowed');
+                const isActive = btn.getAttribute('data-store') === currentStoreCode;
+                btn.className = isActive
+                    ? "store-tab-pill px-3 py-1.5 rounded-lg font-bold transition-all bg-white text-slate-900 shadow-xs"
+                    : "store-tab-pill px-3 py-1.5 rounded-lg font-semibold transition-all text-slate-600 hover:text-slate-900 hover:bg-white/60";
+            });
+        } else {
+            currentStoreCode = '';
+            pills.forEach(btn => {
+                btn.disabled = true;
+                btn.classList.add('hidden');
             });
         }
         return prevStore !== currentStoreCode;
@@ -571,10 +587,10 @@
 
     // Switch Branch Tab
     function switchStoreBranch(storeCode) {
-        const user = (typeof TokenManager !== 'undefined' ? TokenManager.getUser() : {});
-        const hasGlobal = hasGlobalInventoryAccess(user);
-        if (user && user.role && !hasGlobal && user.store_code && storeCode !== user.store_code) {
-            storeCode = user.store_code;
+        const sc = typeof window.currentStoreScope === 'function' ? window.currentStoreScope() : {};
+        const allowedCodes = Array.isArray(sc.allowed_store_codes) ? sc.allowed_store_codes.map(String) : [];
+        if (sc.store_scope === 'SELECTED_STORES' && allowedCodes.length > 0 && !allowedCodes.includes(String(storeCode))) {
+            storeCode = sc.primary_store_code || allowedCodes[0];
         }
         currentStoreCode = storeCode;
         currentPage = 1;
@@ -777,12 +793,16 @@
                             <span>${escapeHtml(syncTime)}</span>
                         </div>
                         <div class="flex items-center gap-2.5 flex-wrap">
+                            ${window.can('catalog.manage') ? `
                             <button data-sku="${safeSku}" data-name="${safeName}" onclick="openSkuChannelsModal(this.dataset.sku, this.dataset.name)" class="inline-flex items-center space-x-1 text-[11px] font-bold text-emerald-700 hover:text-emerald-800 hover:underline w-fit">
                                 <span>Kênh & Giá &rarr;</span>
                             </button>
+                            ` : ''}
+                            ${window.can('inventory.cross_channel_inspect') ? `
                             <a href="/admin/stock-check?sku=${encodeURIComponent(item.sku || '')}" class="inline-flex items-center space-x-1 text-[11px] font-bold text-sky-700 hover:underline w-fit">
                                 <span>Đối soát sàn &rarr;</span>
                             </a>
+                            ` : ''}
                         </div>
                     </div>
                 </td>
@@ -1223,16 +1243,41 @@
         }
     }
 
-    // Trigger Poppies CTTK Realtime Stock Sync
+    // Trigger Poppies CTTK Realtime Stock Sync (passes ?store_code= for branch-scoped managers & branch syncs)
     async function triggerPoppiesStockSync() {
+        const scope = typeof window.currentStoreScope === 'function' ? window.currentStoreScope() : {};
+        const hasGlobalSync = window.can('inventory.poppies_sync') && scope.store_scope === 'ALL_STORES';
+        const allowedCodes = Array.isArray(scope.allowed_store_codes) ? scope.allowed_store_codes.map(String) : [];
+
+        if (!hasGlobalSync) {
+            if (!currentStoreCode || !allowedCodes.includes(String(currentStoreCode))) {
+                showToast('Tài khoản chưa được phân công chi nhánh hợp lệ để cập nhật tồn kho CTTK.', 'error');
+                return;
+            }
+        }
+
+        const isBranchScopedSync = !hasGlobalSync || (Boolean(currentStoreCode) && String(currentStoreCode).toUpperCase() !== 'ALL');
+        const confirmMsg = isBranchScopedSync
+            ? `Xác nhận kéo tồn kho CTTK mới nhất từ Arito SQL cho chi nhánh ${currentStoreCode}?`
+            : 'Xác nhận kéo tồn kho CTTK mới nhất từ Arito SQL cho toàn chuỗi Nam An?';
+        if (!confirm(confirmMsg)) return;
+
         const btn = document.getElementById('btn-sync-cttk');
         const spinner = document.getElementById('sync-cttk-spinner');
-        btn.disabled = true;
-        spinner.classList.add('animate-spin');
+        if (btn) btn.disabled = true;
+        if (spinner) spinner.classList.add('animate-spin');
 
         try {
-            showToast("Đang đồng bộ số lượng tồn kho CTTK...", "info");
-            const res = await authFetch('/api/v1/inventory/poppies/sync-stock', { method: 'POST' });
+            showToast(
+                isBranchScopedSync
+                    ? `Đang đồng bộ tồn kho CTTK cho chi nhánh ${currentStoreCode}...`
+                    : "Đang đồng bộ số lượng tồn kho CTTK toàn chuỗi...",
+                "info"
+            );
+            const url = isBranchScopedSync
+                ? `/api/v1/inventory/poppies/sync-stock?store_code=${encodeURIComponent(currentStoreCode)}`
+                : '/api/v1/inventory/poppies/sync-stock';
+            const res = await authFetch(url, { method: 'POST' });
             const data = await res.json();
             if (res.ok && data.success) {
                 const info = data.data || {};
@@ -1244,8 +1289,8 @@
         } catch(e) {
             showToast("Lỗi kết nối khi cập nhật tồn kho", "error");
         } finally {
-            btn.disabled = false;
-            spinner.classList.remove('animate-spin');
+            if (btn) btn.disabled = false;
+            if (spinner) spinner.classList.remove('animate-spin');
         }
     }
 
@@ -1259,51 +1304,40 @@
         return userArg || (typeof TokenManager !== 'undefined' ? TokenManager.getUser() : {}) || {};
     }
 
-    function isHaravanSuperAdmin(userArg) {
-        const user = getPortalCurrentUser(userArg);
-        if (!user || !user.role) return false;
-        return Boolean(user.is_superuser) || user.role === 'SUPER_ADMIN';
+    function isHaravanSuperAdmin() {
+        return window.hasAnyCap('catalog.manage', 'inventory.poppies_sync');
     }
 
-    function canAccessHaravanInventoryPanel(userArg) {
-        const user = getPortalCurrentUser(userArg);
-        if (!user || !user.role) return false;
-        return Boolean(user.is_superuser) || ['SUPER_ADMIN', 'STORE_MANAGER', 'CS'].includes(user.role);
+    function canAccessHaravanInventoryPanel() {
+        return window.hasAnyCap('channels.view', 'catalog.manage', 'inventory.poppies_sync');
     }
 
-    function setupHaravanInventoryPermissions(userArg) {
-        const user = getPortalCurrentUser(userArg);
+    function setupHaravanInventoryPermissions() {
         const banner = document.getElementById('haravan-inventory-banner');
         const autoWrap = document.getElementById('hv-auto-sync-wrap');
         const autoToggle = document.getElementById('toggle-hv-auto-sync');
         const catalogBtn = document.getElementById('btn-hv-catalog-sync');
         const canaryBtn = document.getElementById('btn-hv-canary');
 
-        if (!user || !user.role) {
-            if (autoWrap) autoWrap.classList.add('hidden');
-            if (autoToggle) autoToggle.disabled = true;
-            return;
-        }
-
-        const canView = canAccessHaravanInventoryPanel(user);
-        const isSuper = isHaravanSuperAdmin(user);
+        const canView = canAccessHaravanInventoryPanel();
+        const canMutateHaravan = isHaravanSuperAdmin();
 
         if (banner) {
             banner.classList.toggle('hidden', !canView);
         }
         if (autoWrap) {
-            autoWrap.classList.toggle('hidden', !isSuper);
+            autoWrap.classList.toggle('hidden', !canMutateHaravan);
         }
         if (autoToggle) {
-            autoToggle.disabled = !isSuper;
+            autoToggle.disabled = !canMutateHaravan;
         }
         if (catalogBtn) {
-            catalogBtn.classList.toggle('hidden', !isSuper);
-            catalogBtn.disabled = !isSuper;
+            catalogBtn.classList.toggle('hidden', !canMutateHaravan);
+            catalogBtn.disabled = !canMutateHaravan;
         }
         if (canaryBtn) {
-            canaryBtn.classList.toggle('hidden', !isSuper);
-            canaryBtn.disabled = !isSuper;
+            canaryBtn.classList.toggle('hidden', !canMutateHaravan);
+            canaryBtn.disabled = !canMutateHaravan;
         }
     }
 
@@ -1853,14 +1887,14 @@
     }
 
     // React to live user profile changes
-    window.addEventListener('currentUserLoaded', (e) => {
-        const scopeChanged = setupInventoryStoreScoping(e.detail);
-        if (scopeChanged) {
+    window.addEventListener('currentUserLoaded', () => {
+        const scopeChanged = setupInventoryStoreScoping();
+        if (scopeChanged && currentStoreCode) {
             currentPage = 1;
             loadInventoryOverview();
         }
-        setupHaravanInventoryPermissions(e.detail);
-        if (!haravanStatusLoaded) {
+        setupHaravanInventoryPermissions();
+        if (!haravanStatusLoaded && window.hasAnyCap('channels.view', 'catalog.manage', 'inventory.poppies_sync')) {
             loadHaravanInventoryStatus(true);
         }
     });
@@ -1871,9 +1905,13 @@
         setupHaravanInventoryPermissions();
         bindHaravanInventoryEvents();
         loadCategories();
-        loadInventoryOverview();
-        checkPoppiesHealth();
-        loadHaravanInventoryStatus(true);
+        if (currentStoreCode) {
+            loadInventoryOverview();
+        }
+        if (window.hasAnyCap('inventory.poppies_sync', 'system.admin', 'channels.view')) {
+            checkPoppiesHealth();
+            loadHaravanInventoryStatus(true);
+        }
     });
 </script>
 {% endblock %}

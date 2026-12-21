@@ -1,1204 +1,1594 @@
 {% extends "base.html" %}
-
-{% block title %}Quản Lý Người Dùng & Phân Quyền - Nam An Merchant Portal{% endblock %}
+{% block title %}Quản Lý Người Dùng & Phân Quyền | {{ app_name }}{% endblock %}
 
 {% block content %}
-<div class="space-y-4">
-
-    <!-- Header Section -->
-    <div class="flex flex-col md:flex-row md:items-center justify-between gap-3 pb-2 border-b border-[rgba(55,53,47,0.09)]">
-        <div class="flex items-center space-x-2.5">
-            <span class="text-2xl">👥</span>
-            <div>
-                <h1 class="text-xl font-bold tracking-tight text-[#37352F]">
-                    Quản Lý Người Dùng & Phân Quyền Chi Nhánh
-                </h1>
-                <p class="text-[12px] text-[#787774]">
-                    Phân quyền truy cập theo chi nhánh (Store Isolation). Nhân viên mỗi siêu thị chỉ xem và xử lý đơn hàng của đúng chi nhánh mình phụ trách.
-                </p>
+<div class="space-y-5">
+    <!-- Top Header -->
+    <div class="flex flex-col lg:flex-row lg:items-center justify-between gap-4 pb-4 border-b border-slate-200/80">
+        <div>
+            <div class="flex items-center space-x-2 text-xs text-slate-500 mb-1">
+                <span>Nam An Market</span>
+                <span>/</span>
+                <span class="font-semibold text-emerald-700">RBAC v2 Governance</span>
             </div>
+            <h1 class="text-xl sm:text-2xl font-extrabold tracking-tight text-slate-900">
+                Quản Lý Người Dùng & Phân Quyền Chi Nhánh
+            </h1>
+            <p class="text-xs text-slate-500 mt-1 max-w-3xl">
+                Điều phối tài khoản đồng bộ từ Poppies ERP, phân công phạm vi chi nhánh 3 chế độ, quản trị ma trận 22 quyền và theo dõi nhật ký kiểm toán bảo mật.
+            </p>
         </div>
 
-        <!-- Action Buttons -->
-        <div class="flex flex-wrap items-center gap-2 text-[12px]">
-            <button id="btn-sync-poppies-users" onclick="openPoppiesUserSyncModal()" class="px-2.5 py-1.5 rounded-md bg-[#EBF7F4] border border-[#0F7B6C]/30 text-[#0F7B6C] hover:bg-[#D9F0EA] transition-colors flex items-center space-x-1 font-medium" title="Đồng bộ 1 chiều tài khoản & mật khẩu từ Poppies ERP (giữ nguyên phân quyền UMP)">
-                <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15"/>
-                </svg>
-                <span>Đồng Bộ Poppies</span>
+        <div class="flex flex-wrap items-center gap-2 shrink-0">
+            {% if can is defined and can('users.manage') %}
+            <button type="button" id="btn-open-poppies-sync" onclick="openPoppiesSyncModal()" class="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold shadow-sm transition-colors inline-flex items-center space-x-1.5">
+                <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15"/></svg>
+                <span>Đồng bộ nhanh từ Poppies</span>
             </button>
-            <button onclick="openSecurityLogsModal()" class="px-2.5 py-1.5 rounded-md bg-white border border-[rgba(55,53,47,0.12)] text-[#37352F] hover:bg-[rgba(55,53,47,0.06)] transition-colors flex items-center space-x-1 font-medium">
-                <svg class="w-3.5 h-3.5 text-[#787774]" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z"/>
-                </svg>
-                <span>Nhật Ký Bảo Mật</span>
+            {% endif %}
+            {% if can is defined and can('system.admin') %}
+            <button type="button" id="btn-open-create-local" onclick="openCreateLocalUserModal()" class="px-3.5 py-2 rounded-xl bg-white hover:bg-slate-50 border border-slate-200 text-slate-800 text-xs font-bold shadow-2xs transition-colors inline-flex items-center space-x-1.5">
+                <span>+ Tạo tài khoản nội bộ</span>
             </button>
-            <button onclick="openCreateUserModal()" class="px-3 py-1.5 rounded-md bg-[#2F3437] hover:bg-[#191919] text-white text-[12px] font-medium transition-colors flex items-center space-x-1.5">
-                <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 4v16m8-8H4"/>
-                </svg>
-                <span>Thêm Người Dùng Mới</span>
-            </button>
+            {% endif %}
         </div>
     </div>
 
-    <!-- Quick Stat KPI Tiles -->
-    <div class="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-2.5">
-        <!-- Total Users -->
-        <div class="bg-white rounded-md p-3 border border-[rgba(55,53,47,0.09)] hover:bg-[#F7F6F3] transition-colors">
-            <span class="text-[11px] font-medium text-[#787774]">Tổng Nhân Sự</span>
-            <div id="stat-total-users" class="mt-1 text-2xl font-bold font-mono text-[#37352F]">0</div>
-            <p class="text-[10px] text-[#9B9A97] mt-0.5">Tài khoản trong hệ thống</p>
-        </div>
-        <!-- Super Admins -->
-        <div class="bg-white rounded-md p-3 border border-[rgba(55,53,47,0.09)] hover:bg-[#F7F6F3] transition-colors">
-            <span class="text-[11px] font-medium text-[#D44C47]">Super Admin</span>
-            <div id="stat-super-admins" class="mt-1 text-2xl font-bold font-mono text-[#D44C47]">0</div>
-            <p class="text-[10px] text-[#9B9A97] mt-0.5">Toàn quyền hệ thống</p>
-        </div>
-        <!-- Store Managers -->
-        <div class="bg-white rounded-md p-3 border border-[rgba(55,53,47,0.09)] hover:bg-[#F7F6F3] transition-colors">
-            <span class="text-[11px] font-medium text-[#9065B0]">Cửa Hàng Trưởng</span>
-            <div id="stat-store-managers" class="mt-1 text-2xl font-bold font-mono text-[#9065B0]">0</div>
-            <p class="text-[10px] text-[#9B9A97] mt-0.5">Quản lý kho & đơn chi nhánh</p>
-        </div>
-        <!-- Staff -->
-        <div class="bg-white rounded-md p-3 border border-[rgba(55,53,47,0.09)] hover:bg-[#F7F6F3] transition-colors">
-            <span class="text-[11px] font-medium text-[#448361]">Nhân Viên Bán Hàng</span>
-            <div id="stat-staff" class="mt-1 text-2xl font-bold font-mono text-[#448361]">0</div>
-            <p class="text-[10px] text-[#9B9A97] mt-0.5">Xử lý & đóng gói đơn</p>
-        </div>
-        <!-- Active -->
-        <div class="bg-white rounded-md p-3 border border-[rgba(55,53,47,0.09)] hover:bg-[#F7F6F3] transition-colors">
-            <span class="text-[11px] font-medium text-[#2F7EA6]">Đang Hoạt Động</span>
-            <div id="stat-active-users" class="mt-1 text-2xl font-bold font-mono text-[#2F7EA6]">0</div>
-            <p class="text-[10px] text-[#9B9A97] mt-0.5">Đủ điều kiện truy cập</p>
-        </div>
+    <!-- 3-Tab Navigation -->
+    <div class="bg-white rounded-2xl p-1.5 border border-slate-200/80 shadow-apple-card flex flex-wrap items-center gap-1.5 w-full sm:w-fit">
+        <button type="button" id="tab-btn-accounts" onclick="switchUsersTab('accounts')" class="px-4 py-2 rounded-xl text-xs font-bold bg-slate-900 text-white transition-all">
+            Tài khoản & Phạm vi Chi nhánh
+        </button>
+        <button type="button" id="tab-btn-roles" onclick="switchUsersTab('roles')" class="px-4 py-2 rounded-xl text-xs font-semibold text-slate-600 hover:text-slate-900 hover:bg-slate-100 transition-all">
+            Ma trận Vai trò & Quyền hạn
+        </button>
+        <button type="button" id="tab-btn-audits" onclick="switchUsersTab('audits')" class="px-4 py-2 rounded-xl text-xs font-semibold text-slate-600 hover:text-slate-900 hover:bg-slate-100 transition-all">
+            Nhật ký Bảo mật & Phân quyền
+        </button>
     </div>
 
-    <!-- Quick Order Role Permissions & Haravan Customer Directory Sync Panel -->
-    <div id="quick-order-rbac-panel" class="bg-white rounded-md p-3 border border-slate-200 space-y-2.5">
-        <div class="flex flex-col lg:flex-row lg:items-center justify-between gap-2">
-            <div>
-                <h2 class="text-xs font-bold text-slate-900 flex items-center gap-1.5">
-                    <span>⚡ Phân quyền Tạo Đơn Nhanh (Float Button tại /admin/orders)</span>
-                </h2>
-                <p id="qo-cust-sync-summary" class="text-[11px] text-slate-500 mt-0.5">
-                    Đang tải cấu hình phân quyền &amp; trạng thái danh bạ khách hàng Haravan...
-                </p>
-            </div>
-            <div class="flex flex-wrap items-center gap-1.5 text-[11px]">
-                <button type="button" id="btn-qo-sync-seed" onclick="triggerCustomerDirectorySync('seed')" class="px-2.5 py-1 rounded bg-slate-50 border border-slate-200 text-slate-700 hover:bg-slate-100 font-medium">
-                    Seed từ đơn thật
-                </button>
-                <button type="button" id="btn-qo-sync-inc" onclick="triggerCustomerDirectorySync('incremental')" class="px-2.5 py-1 rounded bg-emerald-50 border border-emerald-200 text-emerald-700 hover:bg-emerald-100 font-medium">
-                    Đồng bộ KH Haravan ngay
-                </button>
-                <button type="button" id="btn-save-qo-roles" disabled onclick="saveQuickOrderRolePermissions()" class="px-3 py-1 rounded bg-emerald-600 hover:bg-emerald-700 text-white font-semibold opacity-50 cursor-not-allowed">
-                    Lưu phân quyền Role
-                </button>
-            </div>
+    <!-- ================================================================== -->
+    <!-- TAB 1: TAI KHOAN & PHAM VI CHI NHANH                               -->
+    <!-- ================================================================== -->
+    <section id="users-tab-accounts" class="space-y-4">
+        <!-- Server KPI Summary Bar (1-click filters) -->
+        <div class="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-6 gap-3 tabular-nums">
+            <button type="button" onclick="applyKpiQuickFilter('all')" id="kpi-pill-all" class="text-left bg-white rounded-2xl p-3.5 border border-slate-200/80 shadow-apple-card hover:border-emerald-300 transition-all">
+                <div class="text-[11px] font-semibold text-slate-500">Tổng tài khoản</div>
+                <div id="kpi-total-users" class="text-2xl font-extrabold text-slate-900 mt-1">0</div>
+                <div class="text-[10px] text-slate-400 mt-0.5">Click xem tất cả</div>
+            </button>
+            <button type="button" onclick="applyKpiQuickFilter('unassigned')" id="kpi-pill-unassigned" class="text-left bg-white rounded-2xl p-3.5 border border-rose-200/80 shadow-apple-card hover:border-rose-400 transition-all">
+                <div class="text-[11px] font-semibold text-rose-700">Chưa gán chi nhánh</div>
+                <div id="kpi-unassigned-users" class="text-2xl font-extrabold text-rose-600 mt-1">0</div>
+                <div class="text-[10px] text-rose-500 mt-0.5">UNASSIGNED</div>
+            </button>
+            <button type="button" onclick="applyKpiQuickFilter('scope_review')" id="kpi-pill-scope_review" class="text-left bg-white rounded-2xl p-3.5 border border-amber-200/80 shadow-apple-card hover:border-amber-400 transition-all">
+                <div class="text-[11px] font-semibold text-amber-800">Cần rà soát scope</div>
+                <div id="kpi-scope-review-users" class="text-2xl font-extrabold text-amber-600 mt-1">0</div>
+                <div class="text-[10px] text-amber-600 mt-0.5">Mới đồng bộ / đổi CN</div>
+            </button>
+            <button type="button" onclick="applyKpiQuickFilter('all_stores')" id="kpi-pill-all_stores" class="text-left bg-white rounded-2xl p-3.5 border border-slate-200/80 shadow-apple-card hover:border-emerald-300 transition-all">
+                <div class="text-[11px] font-semibold text-slate-600">Đang hoạt động</div>
+                <div id="kpi-active-users" class="text-2xl font-extrabold text-emerald-600 mt-1">0</div>
+                <div class="text-[10px] text-slate-400 mt-0.5">Active trên hệ thống</div>
+            </button>
+            <button type="button" onclick="applyKpiQuickFilter('poppies')" id="kpi-pill-poppies" class="text-left bg-white rounded-2xl p-3.5 border border-slate-200/80 shadow-apple-card hover:border-sky-300 transition-all">
+                <div class="text-[11px] font-semibold text-sky-700">Poppies ERP</div>
+                <div id="kpi-poppies-users" class="text-2xl font-extrabold text-sky-700 mt-1">0</div>
+                <div class="text-[10px] text-slate-400 mt-0.5">POPPIES_SYNCED</div>
+            </button>
+            <button type="button" onclick="applyKpiQuickFilter('portal_disabled')" id="kpi-pill-portal_disabled" class="text-left bg-white rounded-2xl p-3.5 border border-slate-200/80 shadow-apple-card hover:border-slate-400 transition-all">
+                <div class="text-[11px] font-semibold text-slate-600">Đã chặn Portal</div>
+                <div id="kpi-portal-disabled-users" class="text-2xl font-extrabold text-slate-700 mt-1">0</div>
+                <div class="text-[10px] text-slate-400 mt-0.5">portal_disabled=true</div>
+            </button>
         </div>
-        <div id="qo-role-checkboxes" class="flex flex-wrap items-center gap-3 text-xs text-slate-800">
-            <!-- Populated dynamically from /api/v1/users/quick-order-permissions -->
-        </div>
-    </div>
 
-    <!-- Filter & Search Toolbar (Notion Database View style) -->
-    <div class="bg-white rounded-md p-2.5 border border-[rgba(55,53,47,0.09)] space-y-2">
-        <div class="flex flex-col lg:flex-row lg:items-center justify-between gap-2.5">
-            <div class="flex flex-wrap items-center gap-2">
-                <!-- Role Filter -->
-                <select id="filter-user-role" onchange="onUserFilterChange()" class="px-2.5 py-1 rounded bg-[#F7F6F3] border border-[rgba(55,53,47,0.09)] text-[12px] font-medium text-[#37352F] focus:outline-none focus:bg-white focus:border-[#2383E2]">
+        <!-- Filters & Bulk Action Toolbar -->
+        <div class="bg-white rounded-2xl p-4 border border-slate-200/80 shadow-apple-card space-y-3">
+            <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-2.5 text-xs">
+                <div class="lg:col-span-2 relative">
+                    <input id="filter-users-search" type="text" oninput="debounceUsersSearch()" placeholder="Tìm theo tên, @username, email, SĐT..." class="w-full px-3.5 py-2 rounded-xl bg-slate-50 border border-slate-200 text-slate-900 focus:bg-white focus:outline-none focus:ring-2 focus:ring-emerald-500/30" />
+                </div>
+                <select id="filter-users-role" onchange="loadUsersList(1)" class="px-3 py-2 rounded-xl bg-slate-50 border border-slate-200 text-slate-800 font-semibold focus:outline-none">
                     <option value="">Tất cả vai trò</option>
-                    <option value="SUPER_ADMIN">Super Admin (Toàn quyền)</option>
-                    <option value="STORE_MANAGER">Cửa hàng trưởng (STORE_MANAGER)</option>
-                    <option value="CS">CS Điều phối đơn (CS)</option>
-                    <option value="HQ_AUDITOR">Kiểm soát / Auditor (HQ_AUDITOR)</option>
-                    <option value="STAFF">Nhân viên chi nhánh (STAFF)</option>
-                    <option value="READ_ONLY">Chỉ xem (READ_ONLY)</option>
                 </select>
-
-                <!-- Store Filter (Dynamically populated from API) -->
-                <select id="filter-user-store" onchange="onUserFilterChange()" class="px-2.5 py-1 rounded bg-[#F7F6F3] border border-[rgba(55,53,47,0.09)] text-[12px] font-medium text-[#37352F] focus:outline-none focus:bg-white focus:border-[#2383E2]">
+                <select id="filter-users-scope" onchange="loadUsersList(1)" class="px-3 py-2 rounded-xl bg-slate-50 border border-slate-200 text-slate-800 font-semibold focus:outline-none">
+                    <option value="">Tất cả phạm vi</option>
+                    <option value="ALL_STORES">🌐 Toàn chuỗi (ALL_STORES)</option>
+                    <option value="SELECTED_STORES">🏪 Theo chi nhánh (SELECTED_STORES)</option>
+                    <option value="UNASSIGNED">⚠️ Chưa gán chi nhánh (UNASSIGNED)</option>
+                </select>
+                <select id="filter-users-source" onchange="loadUsersList(1)" class="px-3 py-2 rounded-xl bg-slate-50 border border-slate-200 text-slate-800 font-semibold focus:outline-none">
+                    <option value="">Tất cả nguồn</option>
+                    <option value="POPPIES_SYNCED">Poppies ERP</option>
+                    <option value="LOCAL">Tài khoản nội bộ (LOCAL)</option>
+                </select>
+                <select id="filter-users-store" onchange="loadUsersList(1)" class="px-3 py-2 rounded-xl bg-slate-50 border border-slate-200 text-slate-800 font-semibold focus:outline-none">
                     <option value="">Tất cả chi nhánh</option>
                 </select>
-
-                <!-- Status Filter -->
-                <select id="filter-user-status" onchange="onUserFilterChange()" class="px-2.5 py-1 rounded bg-[#F7F6F3] border border-[rgba(55,53,47,0.09)] text-[12px] font-medium text-[#37352F] focus:outline-none focus:bg-white focus:border-[#2383E2]">
-                    <option value="">Tất cả trạng thái</option>
-                    <option value="true">Đang hoạt động</option>
-                    <option value="false">Đã vô hiệu hóa</option>
-                </select>
             </div>
 
-            <!-- Search box -->
-            <div class="relative w-full lg:w-72">
-                <input type="text" id="filter-user-search" onkeyup="if(event.key==='Enter') onUserFilterChange()" placeholder="Tìm theo tên, email, SĐT..." class="w-full pl-7 pr-3 py-1 rounded bg-[#F7F6F3] border border-[rgba(55,53,47,0.09)] text-[12px] text-[#37352F] placeholder-[#9B9A97] focus:outline-none focus:bg-white focus:border-[#2383E2]">
-                <svg class="w-3.5 h-3.5 text-[#9B9A97] absolute left-2 top-2" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z"/>
-                </svg>
+            <div class="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-100 text-xs">
+                <div class="flex flex-wrap items-center gap-2">
+                    <label class="inline-flex items-center space-x-1.5 px-2.5 py-1 rounded-lg bg-slate-50 border border-slate-200 cursor-pointer">
+                        <input id="filter-needs-scope-review" type="checkbox" onchange="loadUsersList(1)" class="rounded border-slate-300 text-emerald-600 focus:ring-emerald-500" />
+                        <span class="font-semibold text-slate-700">Chỉ hiện Cần rà soát scope</span>
+                    </label>
+                    <label class="inline-flex items-center space-x-1.5 px-2.5 py-1 rounded-lg bg-slate-50 border border-slate-200 cursor-pointer">
+                        <input id="filter-portal-disabled" type="checkbox" onchange="loadUsersList(1)" class="rounded border-slate-300 text-emerald-600 focus:ring-emerald-500" />
+                        <span class="font-semibold text-slate-700">Chỉ hiện bị chặn Portal</span>
+                    </label>
+                    <button type="button" onclick="resetUserFilters()" class="px-2.5 py-1 rounded-lg text-slate-500 hover:text-slate-900 hover:bg-slate-100 font-semibold">Xóa lọc</button>
+                </div>
+
+                <div class="flex items-center space-x-2">
+                    {% if can is defined and can('users.manage') %}
+                    <button type="button" id="btn-bulk-assign-open" onclick="openBulkAssignModal()" disabled class="px-3.5 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:bg-slate-200 disabled:text-slate-400 text-white font-bold transition-colors">
+                        Gán chi nhánh hàng loạt (<span id="bulk-selected-count">0</span>)
+                    </button>
+                    {% endif %}
+                </div>
             </div>
         </div>
-    </div>
 
-    <!-- Users Table Container -->
-    <div class="bg-white rounded-md overflow-hidden border border-[rgba(55,53,47,0.09)]">
-        <div class="overflow-x-auto">
-            <table class="w-full text-left border-collapse">
-                <thead>
-                    <tr class="bg-[#F7F6F3] text-[11px] font-semibold text-[#787774] border-b border-[rgba(55,53,47,0.09)]">
-                        <th class="py-2.5 px-3">Người Dùng</th>
-                        <th class="py-2.5 px-3">Email & SĐT</th>
-                        <th class="py-2.5 px-3">Vai Trò</th>
-                        <th class="py-2.5 px-3">Chi Nhánh Phụ Trách</th>
-                        <th class="py-2.5 px-3">Trạng Thái</th>
-                        <th class="py-2.5 px-3">Đăng Nhập Gần Nhất</th>
-                        <th class="py-2.5 px-3 text-right">Thao Tác</th>
-                    </tr>
-                </thead>
-                <tbody id="users-table-body" class="divide-y divide-[rgba(55,53,47,0.06)] text-[12px]">
-                    <tr>
-                        <td colspan="7" class="py-8 text-center text-[#787774]">
-                            <svg class="w-5 h-5 mx-auto mb-1.5 animate-spin text-[#787774]" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15"/>
-                            </svg>
-                            <span>Đang tải danh sách người dùng...</span>
-                        </td>
-                    </tr>
-                </tbody>
-            </table>
-        </div>
-
-        <!-- Pagination Controls -->
-        <div id="users-pagination-bar" class="hidden flex items-center justify-between p-2.5 bg-[#F7F6F3] text-[12px] text-[#787774] border-t border-[rgba(55,53,47,0.09)]">
-            <div>Hiển thị <span id="users-item-range" class="font-mono font-semibold text-[#37352F]">0</span> trên tổng số <span id="users-total-items" class="font-mono font-semibold text-[#37352F]">0</span> người dùng</div>
-            <div class="flex items-center space-x-1.5">
-                <button id="btn-users-prev" onclick="changeUserPage(-1)" class="px-2.5 py-1 rounded bg-white hover:bg-[rgba(55,53,47,0.08)] text-[#37352F] font-medium disabled:opacity-40 border border-[rgba(55,53,47,0.09)]">&larr; Trước</button>
-                <span id="users-page-current" class="font-mono px-2 text-[#37352F]">Trang 1</span>
-                <button id="btn-users-next" onclick="changeUserPage(1)" class="px-2.5 py-1 rounded bg-white hover:bg-[rgba(55,53,47,0.08)] text-[#37352F] font-medium disabled:opacity-40 border border-[rgba(55,53,47,0.09)]">Sau &rarr;</button>
+        <!-- Users Table -->
+        <div class="bg-white rounded-2xl border border-slate-200/80 shadow-apple-card overflow-hidden">
+            <div class="overflow-x-auto">
+                <table class="w-full text-left text-xs">
+                    <thead class="bg-slate-50/90 border-b border-slate-200 text-[11px] font-bold text-slate-500 uppercase tracking-wider">
+                        <tr>
+                            <th class="py-3 px-3 w-9">
+                                <input id="chk-select-all-store-users" type="checkbox" onchange="toggleSelectAllStoreUsers(this.checked)" class="rounded border-slate-300 text-emerald-600 focus:ring-emerald-500" title="Chọn tất cả nhân sự cấp chi nhánh" />
+                            </th>
+                            <th class="py-3 px-3">Nhân sự & Nguồn</th>
+                            <th class="py-3 px-3">Vai trò</th>
+                            <th class="py-3 px-3">Phạm vi Chi nhánh</th>
+                            <th class="py-3 px-3">Trạng thái Poppies / Portal</th>
+                            <th class="py-3 px-3 text-right">Thao tác</th>
+                        </tr>
+                    </thead>
+                    <tbody id="users-table-body" class="divide-y divide-slate-100">
+                        <tr>
+                            <td colspan="6" class="py-10 text-center text-slate-400">Đang tải danh sách tài khoản...</td>
+                        </tr>
+                    </tbody>
+                </table>
+            </div>
+            <div id="users-pagination-bar" class="px-4 py-3 border-t border-slate-100 flex flex-wrap items-center justify-between gap-3 text-xs text-slate-500">
+                <span id="users-pagination-summary">Hiển thị 0 tài khoản</span>
+                <div class="flex items-center space-x-2">
+                    <button id="btn-users-prev" type="button" onclick="changeUsersPage(-1)" class="px-3 py-1.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 font-semibold disabled:opacity-40">← Trước</button>
+                    <span id="users-page-indicator" class="font-mono font-bold text-slate-800">1 / 1</span>
+                    <button id="btn-users-next" type="button" onclick="changeUsersPage(1)" class="px-3 py-1.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 font-semibold disabled:opacity-40">Sau →</button>
+                </div>
             </div>
         </div>
-    </div>
 
+        <!-- Relocated Quick Order Role Permissions & Customer Sync Panel (Functional, Cleanly Nested) -->
+        <div id="quick-order-rbac-panel" class="bg-white rounded-2xl border border-slate-200/80 shadow-apple-card p-4 space-y-3">
+            <div class="flex flex-wrap items-center justify-between gap-3">
+                <div>
+                    <h3 class="text-xs font-extrabold text-slate-900 uppercase tracking-wide">Phân Quyền Tạo Đơn Nhanh (Quick Order) & Danh Bạ Khách Haravan</h3>
+                    <p class="text-[11px] text-slate-500 mt-0.5">Đồng bộ cấu hình role được phép tạo đơn nội bộ và danh bạ khách hàng từ Haravan.</p>
+                </div>
+                <div class="flex flex-wrap items-center gap-2 text-xs">
+                    <span id="qo-customer-sync-summary" class="px-2.5 py-1 rounded-lg bg-slate-50 border border-slate-200 font-mono text-[11px] text-slate-600">Danh bạ Haravan: --</span>
+                    {% if can is defined and can('catalog.manage') %}
+                    <button type="button" id="btn-sync-haravan-customers" onclick="triggerHaravanCustomersSync()" class="px-3 py-1.5 rounded-xl bg-white hover:bg-slate-50 border border-slate-200 text-slate-800 font-bold">
+                        Đồng bộ khách Haravan
+                    </button>
+                    {% endif %}
+                </div>
+            </div>
+            <div id="qo-roles-checkboxes" class="flex flex-wrap items-center gap-2.5 text-xs">
+                <span class="text-slate-400">Đang tải cấu hình Quick Order...</span>
+            </div>
+            {% if can is defined and can('users.manage') %}
+            <div class="flex justify-end">
+                <button type="button" id="btn-save-qo-perms" onclick="saveQuickOrderPermissions()" class="px-3.5 py-1.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold">
+                    Lưu cấu hình Tạo đơn nhanh
+                </button>
+            </div>
+            {% endif %}
+        </div>
+    </section>
+
+    <!-- ================================================================== -->
+    <!-- TAB 2: MA TRAN VAI TRO & QUYEN HAN (Q2 Option A)                   -->
+    <!-- ================================================================== -->
+    <section id="users-tab-roles" class="hidden grid grid-cols-1 lg:grid-cols-12 gap-4">
+        <!-- Left: 8 Roles Master List -->
+        <div class="lg:col-span-4 bg-white rounded-2xl border border-slate-200/80 shadow-apple-card p-4 space-y-2.5">
+            <div class="flex items-center justify-between pb-2 border-b border-slate-100">
+                <h2 class="text-xs font-extrabold uppercase tracking-wider text-slate-700">Danh sách Vai trò (8 Roles)</h2>
+                <span class="text-[11px] font-mono text-slate-400">Rank 10–100</span>
+            </div>
+            <div id="roles-master-list" class="space-y-2">
+                <div class="text-xs text-slate-400 py-6 text-center">Đang tải ma trận vai trò...</div>
+            </div>
+        </div>
+
+        <!-- Right: 22 Capabilities Grouped by 6 Domains -->
+        <div class="lg:col-span-8 bg-white rounded-2xl border border-slate-200/80 shadow-apple-card p-5 space-y-4">
+            <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3 border-b border-slate-100">
+                <div>
+                    <div class="flex items-center gap-2">
+                        <h2 id="role-detail-title" class="text-base font-extrabold text-slate-900">Chọn một vai trò</h2>
+                        <span id="role-detail-badge" class="hidden px-2 py-0.5 rounded-md text-[10px] font-mono font-bold bg-slate-100 text-slate-700"></span>
+                    </div>
+                    <p id="role-detail-meta" class="text-xs text-slate-500 mt-0.5">Phạm vi hợp lệ & số nhân sự đang giữ vai trò này.</p>
+                </div>
+                <div class="flex items-center gap-2">
+                    <span id="role-readonly-pill" class="hidden px-2.5 py-1 rounded-lg bg-slate-100 text-slate-600 text-[11px] font-bold">Chế độ chỉ xem</span>
+                    <button type="button" id="btn-save-role-matrix" onclick="openBlastRadiusModal()" class="hidden px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold shadow-sm transition-colors">
+                        Lưu thay đổi ma trận
+                    </button>
+                </div>
+            </div>
+
+            <div id="role-capabilities-container" class="space-y-4">
+                <div class="text-xs text-slate-400 py-8 text-center">Chọn một vai trò bên trái để xem chi tiết 22 quyền hạn.</div>
+            </div>
+        </div>
+    </section>
+
+    <!-- ================================================================== -->
+    <!-- TAB 3: NHAT KY BAO MAT & PHAN QUYEN                                -->
+    <!-- ================================================================== -->
+    <section id="users-tab-audits" class="hidden space-y-4">
+        <div class="bg-white rounded-2xl border border-slate-200/80 shadow-apple-card p-4 space-y-4">
+            <div class="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-slate-100">
+                <div class="flex items-center space-x-2">
+                    <button type="button" id="subtab-btn-rbac" onclick="switchAuditSubtab('rbac')" class="px-3.5 py-1.5 rounded-xl text-xs font-bold bg-slate-900 text-white">
+                        Nhật ký Phân quyền (RBAC Audit)
+                    </button>
+                    <button type="button" id="subtab-btn-sec" onclick="switchAuditSubtab('security')" class="px-3.5 py-1.5 rounded-xl text-xs font-semibold text-slate-600 hover:bg-slate-100">
+                        Nhật ký Bảo mật Đăng nhập
+                    </button>
+                </div>
+                <button type="button" id="btn-export-rbac-audit" onclick="exportRbacAuditCsv()" class="px-3.5 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold transition-colors">
+                    ⬇ Xuất CSV Nhật ký RBAC
+                </button>
+            </div>
+
+            <!-- Subtab 3A: RBAC Audit Logs -->
+            <div id="audit-subtab-rbac" class="space-y-3">
+                <div class="grid grid-cols-1 sm:grid-cols-4 gap-2.5 text-xs">
+                    <input id="rbac-audit-search" type="text" oninput="loadRbacAuditLogs(1)" placeholder="Tìm actor, target, lý do..." class="sm:col-span-2 px-3 py-2 rounded-xl bg-slate-50 border border-slate-200 text-slate-900 focus:bg-white focus:outline-none" />
+                    <select id="rbac-audit-target-type" onchange="loadRbacAuditLogs(1)" class="px-3 py-2 rounded-xl bg-slate-50 border border-slate-200 text-slate-800 font-semibold">
+                        <option value="">Tất cả đối tượng</option>
+                        <option value="USER">USER</option>
+                        <option value="ROLE">ROLE</option>
+                        <option value="BULK">BULK</option>
+                    </select>
+                    <input id="rbac-audit-action" type="text" oninput="loadRbacAuditLogs(1)" placeholder="Lọc action (vd: USER_STORES_ASSIGNED)" class="px-3 py-2 rounded-xl bg-slate-50 border border-slate-200 text-slate-900 focus:bg-white focus:outline-none" />
+                </div>
+                <div class="overflow-x-auto">
+                    <table class="w-full text-left text-xs">
+                        <thead class="bg-slate-50 border-b border-slate-200 text-[11px] font-bold text-slate-500 uppercase">
+                            <tr>
+                                <th class="py-2.5 px-3">Thời gian</th>
+                                <th class="py-2.5 px-3">Người thực hiện</th>
+                                <th class="py-2.5 px-3">Hành động</th>
+                                <th class="py-2.5 px-3">Đối tượng</th>
+                                <th class="py-2.5 px-3">Thay đổi (Before → After)</th>
+                                <th class="py-2.5 px-3">Lý do & IP</th>
+                            </tr>
+                        </thead>
+                        <tbody id="rbac-audit-tbody" class="divide-y divide-slate-100"></tbody>
+                    </table>
+                </div>
+            </div>
+
+            <!-- Subtab 3B: Security Logs -->
+            <div id="audit-subtab-security" class="hidden space-y-3">
+                <div class="overflow-x-auto">
+                    <table class="w-full text-left text-xs">
+                        <thead class="bg-slate-50 border-b border-slate-200 text-[11px] font-bold text-slate-500 uppercase">
+                            <tr>
+                                <th class="py-2.5 px-3">Thời gian</th>
+                                <th class="py-2.5 px-3">Sự kiện</th>
+                                <th class="py-2.5 px-3">Tài khoản</th>
+                                <th class="py-2.5 px-3">IP Address</th>
+                                <th class="py-2.5 px-3">Chi tiết</th>
+                            </tr>
+                        </thead>
+                        <tbody id="security-logs-tbody" class="divide-y divide-slate-100"></tbody>
+                    </table>
+                </div>
+            </div>
+        </div>
+    </section>
 </div>
 
-<!-- ======================================================================= -->
-<!-- Modal 1: Create New User -->
-<!-- ======================================================================= -->
-<div id="create-user-modal" class="hidden fixed inset-0 z-50 overflow-y-auto bg-[#37352F]/40 backdrop-blur-[2px] flex items-center justify-center p-4">
-    <div class="bg-white rounded-lg max-w-xl w-full p-5 sm:p-6 border border-[rgba(55,53,47,0.12)] shadow-xl space-y-4 relative">
-        <div class="flex items-center justify-between border-b border-[rgba(55,53,47,0.09)] pb-3">
+<!-- ====================================================================== -->
+<!-- MODAL: EDIT USER & ASSIGN STORE SCOPE                                  -->
+<!-- ====================================================================== -->
+<div id="modal-edit-user" class="hidden fixed inset-0 z-[10600] bg-slate-900/50 backdrop-blur-xs flex items-center justify-center p-4">
+    <div class="bg-white rounded-3xl border border-slate-200/80 shadow-apple-dropdown max-w-4xl w-full max-h-[92vh] overflow-y-auto p-6 space-y-5">
+        <div class="flex items-start justify-between gap-3 pb-3 border-b border-slate-100">
             <div>
-                <h3 class="font-semibold text-base text-[#37352F]">Thêm Người Dùng Mới</h3>
-                <p class="text-[12px] text-[#787774] mt-0.5">Tạo tài khoản và phân quyền chi nhánh cho nhân sự siêu thị.</p>
+                <div class="flex items-center gap-2">
+                    <h3 id="edit-user-title" class="text-base font-extrabold text-slate-900">Chỉnh sửa tài khoản</h3>
+                    <span id="edit-user-source-badge" class="px-2 py-0.5 rounded-full text-[10px] font-bold"></span>
+                </div>
+                <p id="edit-user-subtitle" class="text-xs text-slate-500 mt-0.5">@username</p>
             </div>
-            <button onclick="closeCreateUserModal()" class="w-6 h-6 rounded flex items-center justify-center text-[#9B9A97] hover:text-[#37352F] hover:bg-[rgba(55,53,47,0.08)] text-sm transition-colors">✕</button>
+            <button type="button" onclick="closeEditUserModal()" class="p-1.5 rounded-xl text-slate-400 hover:text-slate-800 hover:bg-slate-100">✕</button>
         </div>
 
-        <form id="create-user-form" onsubmit="submitCreateUser(event)" class="space-y-3 text-[12px]">
+        <div class="grid grid-cols-1 lg:grid-cols-12 gap-5">
+            <!-- Left 7 cols: Form Fields -->
+            <div class="lg:col-span-7 space-y-4">
+                <div id="edit-poppies-readonly-banner" class="hidden p-3 rounded-2xl bg-sky-50 border border-sky-200 text-xs text-sky-900">
+                    <strong>Đồng bộ 1 chiều từ Poppies ERP:</strong> Họ tên, email, số điện thoại, mật khẩu và trạng thái nghỉ việc (<code>is_active</code>) được quản lý trên Poppies ERP. Trên Portal chỉ gán Vai trò, Chi nhánh và Chặn Portal.
+                </div>
+
+                <div class="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+                    <div>
+                        <label class="block font-bold text-slate-700 mb-1">Họ và tên</label>
+                        <input id="edit-full-name" type="text" class="w-full px-3 py-2 rounded-xl border border-slate-200 bg-slate-50 text-slate-900 read-only:opacity-75" />
+                    </div>
+                    <div>
+                        <label class="block font-bold text-slate-700 mb-1">Email</label>
+                        <input id="edit-email" type="email" class="w-full px-3 py-2 rounded-xl border border-slate-200 bg-slate-50 text-slate-900 read-only:opacity-75" />
+                    </div>
+                    <div>
+                        <label class="block font-bold text-slate-700 mb-1">Số điện thoại</label>
+                        <input id="edit-phone" type="text" class="w-full px-3 py-2 rounded-xl border border-slate-200 bg-slate-50 text-slate-900 read-only:opacity-75" />
+                    </div>
+                    <div>
+                        <label class="block font-bold text-slate-700 mb-1">Vai trò (RBAC v2)</label>
+                        <select id="edit-role-code" onchange="onEditRoleOrScopeChanged()" class="w-full px-3 py-2 rounded-xl border border-slate-200 bg-white font-semibold text-slate-900"></select>
+                    </div>
+                </div>
+
+                <!-- Store Scope & Stores Picker -->
+                <div class="p-4 rounded-2xl bg-slate-50 border border-slate-200/80 space-y-3 text-xs">
+                    <div class="flex items-center justify-between">
+                        <span class="font-extrabold text-slate-800 uppercase tracking-wide text-[11px]">Phạm vi Chi nhánh (Store Scope)</span>
+                        <span class="text-[11px] font-semibold text-emerald-700">Phase 3A: tối đa 1 chi nhánh / nhân sự</span>
+                    </div>
+                    <div class="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                        <label class="flex items-center space-x-2 p-2.5 rounded-xl bg-white border border-slate-200 cursor-pointer">
+                            <input type="radio" name="edit-store-scope" value="ALL_STORES" onchange="onEditRoleOrScopeChanged()" class="text-emerald-600 focus:ring-emerald-500" />
+                            <span class="font-bold text-slate-800">🌐 Toàn chuỗi</span>
+                        </label>
+                        <label class="flex items-center space-x-2 p-2.5 rounded-xl bg-white border border-slate-200 cursor-pointer">
+                            <input type="radio" name="edit-store-scope" value="SELECTED_STORES" onchange="onEditRoleOrScopeChanged()" class="text-emerald-600 focus:ring-emerald-500" />
+                            <span class="font-bold text-slate-800">🏪 Chọn chi nhánh</span>
+                        </label>
+                        <label class="flex items-center space-x-2 p-2.5 rounded-xl bg-white border border-slate-200 cursor-pointer">
+                            <input type="radio" name="edit-store-scope" value="UNASSIGNED" onchange="onEditRoleOrScopeChanged()" class="text-emerald-600 focus:ring-emerald-500" />
+                            <span class="font-bold text-rose-700">⚠️ Chưa gán</span>
+                        </label>
+                    </div>
+
+                    <div id="edit-stores-picker" class="space-y-2 pt-1">
+                        <div class="text-[11px] text-slate-500 font-semibold">Chọn chi nhánh & đánh dấu chi nhánh chính (Primary):</div>
+                        <div id="edit-stores-checkbox-list" class="grid grid-cols-1 sm:grid-cols-2 gap-2"></div>
+                    </div>
+
+                    <!-- Mandatory Confirmation for ALL_STORES with Write Capabilities -->
+                    <label id="edit-all-stores-confirm-wrap" class="hidden flex items-start space-x-2 p-3 rounded-xl bg-amber-50 border border-amber-300 text-amber-950 cursor-pointer">
+                        <input id="edit-all-stores-confirm-chk" type="checkbox" class="mt-0.5 rounded border-amber-400 text-emerald-600 focus:ring-emerald-500" />
+                        <span class="text-[11px] font-bold leading-snug">
+                            Tôi xác nhận tài khoản này có phạm vi <strong>Toàn chuỗi (ALL_STORES)</strong> với quyền thao tác dữ liệu trên tất cả chi nhánh và Kho 10008.
+                        </span>
+                    </label>
+
+                    <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5 pt-1">
+                        <div>
+                            <label class="block text-[11px] font-bold text-slate-600 mb-1">Ghi chú phân công (assignment_note)</label>
+                            <input id="edit-assignment-note" type="text" maxlength="255" placeholder="VD: Kiêm nhiệm CN Thảo Điền T12..." class="w-full px-3 py-1.5 rounded-xl bg-white border border-slate-200 text-xs" />
+                        </div>
+                        <div class="flex items-end pb-1.5">
+                            <label class="inline-flex items-center space-x-2 cursor-pointer">
+                                <input id="edit-needs-scope-review" type="checkbox" class="rounded border-slate-300 text-amber-600 focus:ring-amber-500" />
+                                <span class="text-xs font-semibold text-slate-700">Đánh dấu cần rà soát scope</span>
+                            </label>
+                        </div>
+                    </div>
+                </div>
+
+                <!-- Portal Lock & Local Password Reset -->
+                <div class="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+                    <div class="p-3 rounded-2xl bg-slate-50 border border-slate-200/80 space-y-2">
+                        <div class="font-bold text-slate-800">Kiểm soát truy cập Portal</div>
+                        <label class="inline-flex items-center space-x-2 cursor-pointer">
+                            <input id="edit-portal-disabled" type="checkbox" class="rounded border-slate-300 text-rose-600 focus:ring-rose-500" />
+                            <span class="font-semibold text-slate-700">Chặn đăng nhập Portal (portal_disabled)</span>
+                        </label>
+                        <div id="edit-lockout-info" class="text-[11px] text-slate-500">Trạng thái khóa brute-force: Không bị khóa</div>
+                    </div>
+
+                    <div id="edit-local-password-box" class="p-3 rounded-2xl bg-slate-50 border border-slate-200/80 space-y-2">
+                        <label class="block font-bold text-slate-800">Đặt lại mật khẩu (Tài khoản LOCAL)</label>
+                        <input id="edit-new-password" type="password" minlength="8" placeholder="Để trống nếu không đổi..." class="w-full px-3 py-1.5 rounded-xl bg-white border border-slate-200 text-xs" />
+                        <p class="text-[10px] text-slate-400">Đổi mật khẩu tự động đăng xuất các phiên cũ.</p>
+                    </div>
+                </div>
+
+                <div>
+                    <label class="block text-xs font-bold text-slate-700 mb-1">Lý do điều chỉnh (lưu vào RBAC Audit Log)</label>
+                    <input id="edit-audit-reason" type="text" maxlength="500" placeholder="VD: Điều chuyển nhân sự về chi nhánh 10004..." class="w-full px-3 py-2 rounded-xl border border-slate-200 text-xs" />
+                </div>
+            </div>
+
+            <!-- Right 5 cols: Live 1-Screen Effective Permissions Preview -->
+            <div class="lg:col-span-5 bg-slate-50 rounded-2xl border border-slate-200/80 p-4 flex flex-col justify-between space-y-3">
+                <div class="space-y-3">
+                    <div class="flex items-center justify-between pb-2 border-b border-slate-200">
+                        <h4 class="text-xs font-extrabold uppercase tracking-wider text-slate-800">Tổng hợp Quyền Hiệu lực (Live)</h4>
+                        <span id="edit-eff-scope-pill" class="px-2 py-0.5 rounded-full text-[10px] font-bold bg-white border border-slate-200 text-slate-700"></span>
+                    </div>
+                    <div id="edit-eff-perms-list" class="space-y-2 max-h-[380px] overflow-y-auto pr-1 text-xs"></div>
+                </div>
+                <div class="pt-3 border-t border-slate-200 flex items-center justify-end space-x-2">
+                    <button type="button" onclick="closeEditUserModal()" class="px-4 py-2 rounded-xl bg-white border border-slate-200 text-slate-700 text-xs font-bold hover:bg-slate-100">Hủy</button>
+                    <button type="button" id="btn-save-edit-user" onclick="saveEditUserChanges()" class="px-5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold shadow-sm">
+                        Lưu thay đổi
+                    </button>
+                </div>
+            </div>
+        </div>
+    </div>
+</div>
+
+<!-- ====================================================================== -->
+<!-- MODAL: CREATE LOCAL USER (system.admin ONLY)                           -->
+<!-- ====================================================================== -->
+<div id="modal-create-local-user" class="hidden fixed inset-0 z-[10600] bg-slate-900/50 backdrop-blur-xs flex items-center justify-center p-4">
+    <div class="bg-white rounded-3xl border border-slate-200/80 shadow-apple-dropdown max-w-lg w-full p-6 space-y-4">
+        <div class="flex items-center justify-between pb-3 border-b border-slate-100">
+            <h3 class="text-base font-extrabold text-slate-900">Tạo tài khoản nội bộ (LOCAL)</h3>
+            <button type="button" onclick="closeCreateLocalUserModal()" class="p-1.5 rounded-xl text-slate-400 hover:text-slate-700">✕</button>
+        </div>
+        <form onsubmit="submitCreateLocalUser(event)" class="space-y-3 text-xs">
             <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
-                    <label class="block font-semibold text-[#787774] mb-1">Họ và Tên <span class="text-[#D44C47]">*</span></label>
-                    <input type="text" id="create-fullname" required placeholder="Nguyễn Văn A" class="w-full px-2.5 py-1.5 rounded-md bg-[#F7F6F3] border border-[rgba(55,53,47,0.09)] focus:bg-white focus:border-[#2383E2] text-[12px] text-[#37352F]">
+                    <label class="block font-bold text-slate-700 mb-1">Username *</label>
+                    <input id="create-username" type="text" required class="w-full px-3 py-2 rounded-xl border border-slate-200" />
                 </div>
                 <div>
-                    <label class="block font-semibold text-[#787774] mb-1">Tên Đăng Nhập <span class="text-[#D44C47]">*</span></label>
-                    <input type="text" id="create-username" required placeholder="staff_thaodien01" class="w-full px-2.5 py-1.5 rounded-md bg-[#F7F6F3] border border-[rgba(55,53,47,0.09)] focus:bg-white focus:border-[#2383E2] text-[12px] text-[#37352F] font-mono">
-                </div>
-            </div>
-
-            <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <div>
-                    <label class="block font-semibold text-[#787774] mb-1">Email <span class="text-[#D44C47]">*</span></label>
-                    <input type="email" id="create-email" required placeholder="nhanvien@namanmarket.com" class="w-full px-2.5 py-1.5 rounded-md bg-[#F7F6F3] border border-[rgba(55,53,47,0.09)] focus:bg-white focus:border-[#2383E2] text-[12px] text-[#37352F]">
+                    <label class="block font-bold text-slate-700 mb-1">Họ tên *</label>
+                    <input id="create-full-name" type="text" required class="w-full px-3 py-2 rounded-xl border border-slate-200" />
                 </div>
                 <div>
-                    <label class="block font-semibold text-[#787774] mb-1">Số Điện Thoại</label>
-                    <input type="tel" id="create-phone" placeholder="0901234567" class="w-full px-2.5 py-1.5 rounded-md bg-[#F7F6F3] border border-[rgba(55,53,47,0.09)] focus:bg-white focus:border-[#2383E2] text-[12px] text-[#37352F]">
-                </div>
-            </div>
-
-            <div>
-                <label class="block font-semibold text-[#787774] mb-1">Mật Khẩu Khởi Tạo <span class="text-[#D44C47]">*</span></label>
-                <input type="password" id="create-password" required minlength="8" placeholder="Tối thiểu 8 ký tự" class="w-full px-2.5 py-1.5 rounded-md bg-[#F7F6F3] border border-[rgba(55,53,47,0.09)] focus:bg-white focus:border-[#2383E2] text-[12px] text-[#37352F]">
-            </div>
-
-            <div class="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
-                <div>
-                    <label class="block font-semibold text-[#787774] mb-1">Vai Trò Hệ Thống <span class="text-[#D44C47]">*</span></label>
-                    <select id="create-role" onchange="onCreateRoleChange()" required class="w-full px-2.5 py-1.5 rounded-md bg-[#F7F6F3] border border-[rgba(55,53,47,0.09)] focus:bg-white focus:border-[#2383E2] text-[12px] font-medium text-[#37352F]">
-                        <option value="STAFF">STAFF (Nhân viên cửa hàng)</option>
-                        <option value="STORE_MANAGER">STORE_MANAGER (Cửa hàng trưởng)</option>
-                        <option value="CS">CS (Điều phối phân đơn toàn chuỗi)</option>
-                        <option value="HQ_AUDITOR">HQ_AUDITOR (Kiểm soát & đối soát tài chính)</option>
-                        <option value="READ_ONLY">READ_ONLY (Chỉ xem báo cáo)</option>
-                        <option value="SUPER_ADMIN">SUPER_ADMIN (Toàn quyền hệ thống)</option>
-                    </select>
+                    <label class="block font-bold text-slate-700 mb-1">Email *</label>
+                    <input id="create-email" type="email" required class="w-full px-3 py-2 rounded-xl border border-slate-200" />
                 </div>
                 <div>
-                    <label class="block font-semibold text-[#787774] mb-1">Chi Nhánh Phụ Trách</label>
-                    <select id="create-store-id" class="w-full px-2.5 py-1.5 rounded-md bg-[#F7F6F3] border border-[rgba(55,53,47,0.09)] focus:bg-white focus:border-[#2383E2] text-[12px] font-medium text-[#37352F]">
-                        <option value="">-- Toàn chuỗi / Không gán --</option>
-                    </select>
+                    <label class="block font-bold text-slate-700 mb-1">Mật khẩu *</label>
+                    <input id="create-password" type="password" minlength="8" required class="w-full px-3 py-2 rounded-xl border border-slate-200" />
+                </div>
+                <div>
+                    <label class="block font-bold text-slate-700 mb-1">Vai trò RBAC v2</label>
+                    <select id="create-role-code" class="w-full px-3 py-2 rounded-xl border border-slate-200 bg-white font-semibold"></select>
+                </div>
+                <div>
+                    <label class="block font-bold text-slate-700 mb-1">Chi nhánh (nếu cấp CN)</label>
+                    <select id="create-store-id" class="w-full px-3 py-2 rounded-xl border border-slate-200 bg-white"></select>
                 </div>
             </div>
-
-            <div class="p-2.5 rounded-md bg-[#FBEDD6]/60 border border-[#F8E5C4] text-[11px] text-[#CB912F] leading-relaxed" id="create-role-hint">
-                💡 <strong>Phân quyền cách ly dữ liệu:</strong> Nhân viên với vai trò <strong>STAFF</strong> hoặc <strong>STORE_MANAGER</strong> cần được gán chi nhánh cụ thể để hệ thống tự động khóa dữ liệu đơn hàng và thực đơn theo đúng siêu thị làm việc.
-            </div>
-
-            <div class="flex items-center justify-end space-x-2 pt-3 border-t border-[rgba(55,53,47,0.09)]">
-                <button type="button" onclick="closeCreateUserModal()" class="px-3 py-1.5 rounded-md border border-[rgba(55,53,47,0.12)] text-[#37352F] font-medium hover:bg-[rgba(55,53,47,0.06)] transition-colors">Hủy bỏ</button>
-                <button type="submit" id="btn-submit-create-user" class="px-3.5 py-1.5 rounded-md bg-[#2F3437] hover:bg-[#191919] text-white font-medium transition-colors flex items-center space-x-1.5">
-                    <span>Tạo Tài Khoản</span>
-                </button>
+            <div class="flex justify-end space-x-2 pt-3 border-t border-slate-100">
+                <button type="button" onclick="closeCreateLocalUserModal()" class="px-4 py-2 rounded-xl border border-slate-200 font-bold text-slate-600">Đóng</button>
+                <button type="submit" class="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold">Tạo tài khoản</button>
             </div>
         </form>
     </div>
 </div>
 
-<!-- ======================================================================= -->
-<!-- Modal 2: Edit User Profile & Permissions -->
-<!-- ======================================================================= -->
-<div id="edit-user-modal" class="hidden fixed inset-0 z-50 overflow-y-auto bg-[#37352F]/40 backdrop-blur-[2px] flex items-center justify-center p-4">
-    <div class="bg-white rounded-lg max-w-xl w-full p-5 sm:p-6 border border-[rgba(55,53,47,0.12)] shadow-xl space-y-4 relative">
-        <div class="flex items-center justify-between border-b border-[rgba(55,53,47,0.09)] pb-3">
-            <div>
-                <h3 class="font-semibold text-base text-[#37352F]">Chỉnh Sửa Người Dùng</h3>
-                <p class="text-[12px] text-[#787774] mt-0.5">Cập nhật vai trò, phân bổ chi nhánh hoặc kích hoạt tài khoản.</p>
-            </div>
-            <button onclick="closeEditUserModal()" class="w-6 h-6 rounded flex items-center justify-center text-[#9B9A97] hover:text-[#37352F] hover:bg-[rgba(55,53,47,0.08)] text-sm transition-colors">✕</button>
+<!-- ====================================================================== -->
+<!-- MODAL: BULK ASSIGN STORES                                              -->
+<!-- ====================================================================== -->
+<div id="modal-bulk-assign" class="hidden fixed inset-0 z-[10600] bg-slate-900/50 backdrop-blur-xs flex items-center justify-center p-4">
+    <div class="bg-white rounded-3xl border border-slate-200/80 shadow-apple-dropdown max-w-md w-full p-6 space-y-4 text-xs">
+        <div class="flex items-center justify-between pb-3 border-b border-slate-100">
+            <h3 class="text-base font-extrabold text-slate-900">Gán chi nhánh hàng loạt</h3>
+            <button type="button" onclick="closeBulkAssignModal()" class="p-1.5 rounded-xl text-slate-400 hover:text-slate-700">✕</button>
         </div>
-
-        <form id="edit-user-form" onsubmit="submitEditUser(event)" class="space-y-3 text-[12px]">
-            <input type="hidden" id="edit-user-id">
-
-            <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <div>
-                    <label class="block font-semibold text-[#787774] mb-1">Tên Đăng Nhập</label>
-                    <input type="text" id="edit-username" disabled class="w-full px-2.5 py-1.5 rounded-md bg-[#F1F1EF] border border-[rgba(55,53,47,0.09)] text-[#787774] font-mono text-[12px] cursor-not-allowed">
-                </div>
-                <div>
-                    <label class="block font-semibold text-[#787774] mb-1">Họ và Tên <span class="text-[#D44C47]">*</span></label>
-                    <input type="text" id="edit-fullname" required class="w-full px-2.5 py-1.5 rounded-md bg-[#F7F6F3] border border-[rgba(55,53,47,0.09)] focus:bg-white focus:border-[#2383E2] text-[12px] text-[#37352F]">
-                </div>
-            </div>
-
-            <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <div>
-                    <label class="block font-semibold text-[#787774] mb-1">Email <span class="text-[#D44C47]">*</span></label>
-                    <input type="email" id="edit-email" required class="w-full px-2.5 py-1.5 rounded-md bg-[#F7F6F3] border border-[rgba(55,53,47,0.09)] focus:bg-white focus:border-[#2383E2] text-[12px] text-[#37352F]">
-                </div>
-                <div>
-                    <label class="block font-semibold text-[#787774] mb-1">Số Điện Thoại</label>
-                    <input type="tel" id="edit-phone" class="w-full px-2.5 py-1.5 rounded-md bg-[#F7F6F3] border border-[rgba(55,53,47,0.09)] focus:bg-white focus:border-[#2383E2] text-[12px] text-[#37352F]">
-                </div>
-            </div>
-
-            <div class="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
-                <div>
-                    <label class="block font-semibold text-[#787774] mb-1">Vai Trò Hệ Thống <span class="text-[#D44C47]">*</span></label>
-                    <select id="edit-role" required onchange="onEditRoleChange(this.value)" class="w-full px-2.5 py-1.5 rounded-md bg-[#F7F6F3] border border-[rgba(55,53,47,0.09)] focus:bg-white focus:border-[#2383E2] text-[12px] font-medium text-[#37352F]">
-                        <option value="STAFF">STAFF (Nhân viên cửa hàng)</option>
-                        <option value="STORE_MANAGER">STORE_MANAGER (Cửa hàng trưởng)</option>
-                        <option value="CS">CS (Điều phối phân đơn toàn chuỗi)</option>
-                        <option value="HQ_AUDITOR">HQ_AUDITOR (Kiểm soát & đối soát tài chính)</option>
-                        <option value="READ_ONLY">READ_ONLY (Chỉ xem báo cáo)</option>
-                        <option value="SUPER_ADMIN">SUPER_ADMIN (Toàn quyền hệ thống)</option>
-                    </select>
-                </div>
-                <div>
-                    <label class="block font-semibold text-[#787774] mb-1">Chi Nhánh Phụ Trách</label>
-                    <select id="edit-store-id" class="w-full px-2.5 py-1.5 rounded-md bg-[#F7F6F3] border border-[rgba(55,53,47,0.09)] focus:bg-white focus:border-[#2383E2] text-[12px] font-medium text-[#37352F]">
-                        <option value="">-- Toàn chuỗi / Không gán --</option>
-                    </select>
-                </div>
-            </div>
-
-            <div class="pt-1">
-                <label class="flex items-center space-x-2 cursor-pointer text-[12px]">
-                    <input type="checkbox" id="edit-is-active" class="rounded border-[rgba(55,53,47,0.2)] text-[#2F3437] focus:ring-0">
-                    <span class="font-medium text-[#37352F]">Tài khoản đang hoạt động (Được phép đăng nhập)</span>
-                </label>
-            </div>
-
-            <div class="flex items-center justify-end space-x-2 pt-3 border-t border-[rgba(55,53,47,0.09)]">
-                <button type="button" onclick="closeEditUserModal()" class="px-3 py-1.5 rounded-md border border-[rgba(55,53,47,0.12)] text-[#37352F] font-medium hover:bg-[rgba(55,53,47,0.06)] transition-colors">Hủy bỏ</button>
-                <button type="submit" id="btn-submit-edit-user" class="px-3.5 py-1.5 rounded-md bg-[#2F3437] hover:bg-[#191919] text-white font-medium transition-colors flex items-center space-x-1.5">
-                    <span>Lưu Thay Đổi</span>
-                </button>
-            </div>
-        </form>
-    </div>
-</div>
-
-<!-- ======================================================================= -->
-<!-- Modal 3: Reset Password Modal -->
-<!-- ======================================================================= -->
-<div id="reset-password-modal" class="hidden fixed inset-0 z-50 overflow-y-auto bg-[#37352F]/40 backdrop-blur-[2px] flex items-center justify-center p-4">
-    <div class="bg-white rounded-lg max-w-md w-full p-5 sm:p-6 border border-[rgba(55,53,47,0.12)] shadow-xl space-y-4 relative">
-        <div class="flex items-center justify-between border-b border-[rgba(55,53,47,0.09)] pb-3">
-            <div>
-                <h3 class="font-semibold text-base text-[#37352F]">Đặt Lại Mật Khẩu</h3>
-                <p class="text-[12px] text-[#787774] mt-0.5">Tài khoản: <span id="reset-pwd-username" class="font-bold text-[#37352F] font-mono"></span></p>
-            </div>
-            <button onclick="closeResetPasswordModal()" class="w-6 h-6 rounded flex items-center justify-center text-[#9B9A97] hover:text-[#37352F] hover:bg-[rgba(55,53,47,0.08)] text-sm transition-colors">✕</button>
+        <div class="p-3 rounded-2xl bg-emerald-50 border border-emerald-200 text-emerald-950">
+            Đang chọn <strong id="bulk-modal-count">0</strong> nhân sự cấp chi nhánh (chỉ áp dụng cho <code>SELECTED_STORES</code> với các vai trò <code>STORE_STAFF</code>, <code>STORE_MANAGER</code>, <code>CLUSTER_MANAGER</code>).
         </div>
-
-        <form id="reset-password-form" onsubmit="submitResetPassword(event)" class="space-y-3 text-[12px]">
-            <input type="hidden" id="reset-pwd-user-id">
-
-            <div>
-                <label class="block font-semibold text-[#787774] mb-1">Mật Khẩu Mới <span class="text-[#D44C47]">*</span></label>
-                <input type="password" id="reset-new-password" required minlength="8" placeholder="Tối thiểu 8 ký tự" class="w-full px-2.5 py-1.5 rounded-md bg-[#F7F6F3] border border-[rgba(55,53,47,0.09)] focus:bg-white focus:border-[#2383E2] text-[12px] text-[#37352F]">
-            </div>
-
-            <div>
-                <label class="block font-semibold text-[#787774] mb-1">Xác Nhận Mật Khẩu Mới <span class="text-[#D44C47]">*</span></label>
-                <input type="password" id="reset-confirm-password" required minlength="8" placeholder="Nhập lại mật khẩu mới" class="w-full px-2.5 py-1.5 rounded-md bg-[#F7F6F3] border border-[rgba(55,53,47,0.09)] focus:bg-white focus:border-[#2383E2] text-[12px] text-[#37352F]">
-            </div>
-
-            <p class="text-[11px] text-[#787774]">
-                🔒 Khi đặt lại mật khẩu, tất cả các phiên đăng nhập đang hoạt động của người dùng này sẽ tự động bị thu hồi ngay lập tức.
-            </p>
-
-            <div class="flex items-center justify-end space-x-2 pt-3 border-t border-[rgba(55,53,47,0.09)]">
-                <button type="button" onclick="closeResetPasswordModal()" class="px-3 py-1.5 rounded-md border border-[rgba(55,53,47,0.12)] text-[#37352F] font-medium hover:bg-[rgba(55,53,47,0.06)] transition-colors">Hủy</button>
-                <button type="submit" id="btn-submit-reset-pwd" class="px-3.5 py-1.5 rounded-md bg-[#2F3437] hover:bg-[#191919] text-white font-medium transition-colors">
-                    <span>Xác Nhận Đổi Mật Khẩu</span>
-                </button>
-            </div>
-        </form>
-    </div>
-</div>
-
-<!-- ======================================================================= -->
-<!-- Modal 4: Security Audit Logs Modal -->
-<!-- ======================================================================= -->
-<div id="security-logs-modal" class="hidden fixed inset-0 z-50 overflow-y-auto bg-[#37352F]/40 backdrop-blur-[2px] flex items-center justify-center p-4">
-    <div class="bg-white rounded-lg max-w-4xl w-full p-5 sm:p-6 border border-[rgba(55,53,47,0.12)] shadow-xl space-y-4 relative max-h-[90vh] flex flex-col">
-        <div class="flex items-center justify-between border-b border-[rgba(55,53,47,0.09)] pb-3 shrink-0">
-            <div>
-                <h3 class="font-semibold text-base text-[#37352F]">Nhật Ký Kiểm Toán Bảo Mật</h3>
-                <p class="text-[12px] text-[#787774] mt-0.5">Lịch sử đăng nhập, đăng xuất, khóa tài khoản và thay đổi mật khẩu.</p>
-            </div>
-            <button onclick="closeSecurityLogsModal()" class="w-6 h-6 rounded flex items-center justify-center text-[#9B9A97] hover:text-[#37352F] hover:bg-[rgba(55,53,47,0.08)] text-sm transition-colors">✕</button>
+        <div>
+            <label class="block font-bold text-slate-700 mb-1">Chi nhánh cần gán *</label>
+            <select id="bulk-store-select" class="w-full px-3 py-2 rounded-xl border border-slate-200 bg-white font-semibold"></select>
         </div>
-
-        <div class="overflow-y-auto flex-1 border border-[rgba(55,53,47,0.09)] rounded-md">
-            <table class="w-full text-left border-collapse text-[12px]">
-                <thead class="sticky top-0 bg-[#F7F6F3] text-[11px] font-semibold text-[#787774] border-b border-[rgba(55,53,47,0.09)]">
-                    <tr>
-                        <th class="py-2.5 px-3">Thời Gian</th>
-                        <th class="py-2.5 px-3">Tài Khoản</th>
-                        <th class="py-2.5 px-3">Sự Kiện</th>
-                        <th class="py-2.5 px-3">Địa Chỉ IP</th>
-                        <th class="py-2.5 px-3">Chi Tiết</th>
-                    </tr>
-                </thead>
-                <tbody id="security-logs-table-body" class="divide-y divide-[rgba(55,53,47,0.06)]">
-                    <tr>
-                        <td colspan="5" class="py-8 text-center text-[#787774]">Đang tải nhật ký...</td>
-                    </tr>
-                </tbody>
-            </table>
+        <label class="inline-flex items-center space-x-2 cursor-pointer">
+            <input id="bulk-clear-scope-review" type="checkbox" checked class="rounded border-slate-300 text-emerald-600" />
+            <span class="font-semibold text-slate-700">Tự động gỡ cờ "Cần rà soát scope" sau khi gán</span>
+        </label>
+        <div>
+            <label class="block font-bold text-slate-700 mb-1">Lý do phân công</label>
+            <input id="bulk-assign-reason" type="text" placeholder="VD: Phân công lại nhân sự ca sáng..." class="w-full px-3 py-2 rounded-xl border border-slate-200" />
         </div>
-
-        <div class="flex justify-end pt-3 border-t border-[rgba(55,53,47,0.09)] shrink-0">
-            <button onclick="closeSecurityLogsModal()" class="px-3 py-1.5 rounded-md border border-[rgba(55,53,47,0.12)] text-[#37352F] font-medium hover:bg-[rgba(55,53,47,0.06)] text-[12px] transition-colors">Đóng</button>
+        <div class="flex justify-end space-x-2 pt-2 border-t border-slate-100">
+            <button type="button" onclick="closeBulkAssignModal()" class="px-4 py-2 rounded-xl border border-slate-200 font-bold text-slate-600">Hủy</button>
+            <button type="button" onclick="submitBulkAssignStores()" class="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold">Xác nhận gán</button>
         </div>
     </div>
 </div>
 
+<!-- ====================================================================== -->
+<!-- MODAL: POPPIES HR SYNC                                                 -->
+<!-- ====================================================================== -->
+<div id="modal-poppies-sync" class="hidden fixed inset-0 z-[10600] bg-slate-900/50 backdrop-blur-xs flex items-center justify-center p-4">
+    <div class="bg-white rounded-3xl border border-slate-200/80 shadow-apple-dropdown max-w-md w-full p-6 space-y-4 text-xs">
+        <div class="flex items-center justify-between pb-3 border-b border-slate-100">
+            <h3 class="text-base font-extrabold text-slate-900">Đồng bộ nhân sự từ Poppies ERP</h3>
+            <button type="button" onclick="closePoppiesSyncModal()" class="p-1.5 rounded-xl text-slate-400 hover:text-slate-700">✕</button>
+        </div>
+        <p class="text-slate-600 leading-relaxed">
+            Kéo danh sách nhân sự cập nhật từ Poppies ERP. Tài khoản mới đồng bộ tự động vào trạng thái <strong>Chưa gán chi nhánh</strong> để Quản lý phân công an toàn.
+        </p>
+        {% if can is defined and can('system.admin') %}
+        <div class="p-3 rounded-2xl bg-slate-50 border border-slate-200 space-y-2">
+            <div class="font-bold text-slate-700">Tùy chọn nâng cao (Chỉ IT / SUPER_ADMIN)</div>
+            <label class="flex items-center space-x-2 cursor-pointer">
+                <input id="poppies-sync-full" type="checkbox" class="rounded border-slate-300 text-emerald-600" />
+                <span>Full Sync (quét lại toàn bộ nhân sự)</span>
+            </label>
+            <label class="flex items-center space-x-2 cursor-pointer">
+                <input id="poppies-sync-include-inactive" type="checkbox" class="rounded border-slate-300 text-emerald-600" />
+                <span>Bao gồm nhân sự đã nghỉ việc mới</span>
+            </label>
+        </div>
+        {% endif %}
+        <div class="flex justify-end space-x-2 pt-2 border-t border-slate-100">
+            <button type="button" onclick="closePoppiesSyncModal()" class="px-4 py-2 rounded-xl border border-slate-200 font-bold text-slate-600">Đóng</button>
+            <button type="button" id="btn-run-poppies-sync" onclick="runPoppiesUserSync()" class="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold">Chạy đồng bộ</button>
+        </div>
+    </div>
+</div>
+
+<!-- ====================================================================== -->
+<!-- MODAL: BLAST-RADIUS CONFIRMATION FOR ROLE MATRIX SAVE                  -->
+<!-- ====================================================================== -->
+<div id="modal-blast-radius" class="hidden fixed inset-0 z-[10600] bg-slate-900/50 backdrop-blur-xs flex items-center justify-center p-4">
+    <div class="bg-white rounded-3xl border border-slate-200/80 shadow-apple-dropdown max-w-lg w-full p-6 space-y-4 text-xs">
+        <div class="flex items-center justify-between pb-3 border-b border-slate-100">
+            <h3 class="text-base font-extrabold text-slate-900">Xác nhận tác động (Blast-Radius)</h3>
+            <button type="button" onclick="closeBlastRadiusModal()" class="p-1.5 rounded-xl text-slate-400 hover:text-slate-700">✕</button>
+        </div>
+        <div id="blast-radius-summary" class="p-4 rounded-2xl bg-amber-50 border border-amber-200 text-amber-950 space-y-2 leading-relaxed"></div>
+        <div>
+            <label class="block font-bold text-slate-700 mb-1">Lý do thay đổi ma trận quyền *</label>
+            <input id="blast-radius-reason" type="text" maxlength="500" placeholder="VD: Bật quyền đối soát tồn chéo cho Cửa hàng trưởng..." class="w-full px-3 py-2 rounded-xl border border-slate-200" />
+        </div>
+        <div class="flex justify-end space-x-2 pt-2 border-t border-slate-100">
+            <button type="button" onclick="closeBlastRadiusModal()" class="px-4 py-2 rounded-xl border border-slate-200 font-bold text-slate-600">Hủy</button>
+            <button type="button" id="btn-confirm-blast-radius" onclick="confirmSaveRoleMatrix()" class="px-5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold">Xác nhận & Áp dụng ngay</button>
+        </div>
+    </div>
+</div>
 {% endblock %}
 
 {% block extra_scripts %}
 <script>
-    // State
-    let storesList = [];
-    let usersList = [];
-    let currentUserFilter = {
-        role: '',
-        store_id: '',
-        store_code: '',
-        is_active: '',
-        search: '',
-        page: 1,
-        page_size: 20
+    const DOMAIN_LABELS_VI = {
+        orders: 'Điều phối & Xử lý Đơn hàng',
+        inventory: 'Kho & Tồn ERP / Đa sàn',
+        catalog: 'Danh mục & Giá kênh',
+        promotions: 'Khuyến mãi (CTKM)',
+        reports: 'Báo cáo & Đối soát',
+        channels: 'Kênh, Nhân sự & Hệ thống',
+        users: 'Quản lý Nhân sự',
+        system: 'Hệ thống & Hạ tầng',
     };
 
-    // Role badge mapping
-    function getRoleBadge(role) {
-        const map = {
-            'SUPER_ADMIN': { label: 'SUPER ADMIN', class: 'bg-[#FDEBEC] text-[#D44C47]' },
-            'STORE_MANAGER': { label: 'CỬA HÀNG TRƯỞNG', class: 'bg-[#F4EFF7] text-[#9065B0]' },
-            'CS': { label: 'CS ĐIỀU PHỐI ĐƠN', class: 'bg-[#E7F3F8] text-[#2F6F9F]' },
-            'HQ_AUDITOR': { label: 'KIỂM SOÁT / AUDITOR', class: 'bg-amber-50 text-amber-700' },
-            'STAFF': { label: 'NHÂN VIÊN', class: 'bg-[#EDF3EC] text-[#448361]' },
-            'READ_ONLY': { label: 'CHỈ XEM', class: 'bg-[#F1F1EF] text-[#787774]' },
+    const STORE_ROLE_CODES = new Set(['STORE_STAFF', 'STORE_MANAGER', 'CLUSTER_MANAGER']);
+
+    let usersState = {
+        items: [],
+        page: 1,
+        pageSize: 20,
+        totalPages: 1,
+        roles: [],
+        capabilities: [],
+        stores: [],
+        selectedBulkUserIds: new Set(),
+        selectedRoleCode: null,
+        roleDraftPermissions: new Set(),
+        editingUser: null,
+        searchTimer: null,
+        qoAllRoles: [],
+        qoAllowedRoles: [],
+    };
+
+    function userApiEndpoint(id, suffix = '') {
+        return '/api/v1/users/' + encodeURIComponent(id) + suffix;
+    }
+
+    function getActorMeta() {
+        const ctx = window.__AUTH_CTX__ || {};
+        return {
+            userId: ctx.user_id || (window.currentUser && window.currentUser.id) || '',
+            rank: Number(ctx.role_rank || 0),
+            isSysAdmin: window.can('system.admin'),
+            canManageUsers: window.can('users.manage'),
         };
-        const r = map[role] || { label: role, class: 'bg-[#F1F1EF] text-[#787774]' };
-        return `<span class="px-2 py-0.5 rounded text-[11px] font-medium ${r.class}">${escapeHtml(r.label)}</span>`;
     }
 
-    // Format Datetime
-    function formatDateTime(dateStr) {
-        if (!dateStr) return 'Chưa đăng nhập';
-        const d = new Date(dateStr);
-        return d.toLocaleTimeString('vi-VN', { hour: '2-digit', minute: '2-digit' }) + ' ' + d.toLocaleDateString('vi-VN');
+    function switchUsersTab(tabName) {
+        ['accounts', 'roles', 'audits'].forEach((t) => {
+            const pane = document.getElementById(`users-tab-${t}`);
+            const btn = document.getElementById(`tab-btn-${t}`);
+            const active = t === tabName;
+            if (pane) pane.classList.toggle('hidden', !active);
+            if (btn) {
+                btn.className = active
+                    ? 'px-4 py-2 rounded-xl text-xs font-bold bg-slate-900 text-white transition-all'
+                    : 'px-4 py-2 rounded-xl text-xs font-semibold text-slate-600 hover:text-slate-900 hover:bg-slate-100 transition-all';
+            }
+        });
+        if (tabName === 'roles') renderRolesMasterDetail();
+        if (tabName === 'audits') loadRbacAuditLogs(1);
     }
 
-    // Load Stores from API dynamically
-    async function loadStores() {
+    function switchAuditSubtab(subName) {
+        const isRbac = subName === 'rbac';
+        document.getElementById('audit-subtab-rbac')?.classList.toggle('hidden', !isRbac);
+        document.getElementById('audit-subtab-security')?.classList.toggle('hidden', isRbac);
+        const btnRbac = document.getElementById('subtab-btn-rbac');
+        const btnSec = document.getElementById('subtab-btn-sec');
+        if (btnRbac) btnRbac.className = isRbac ? 'px-3.5 py-1.5 rounded-xl text-xs font-bold bg-slate-900 text-white' : 'px-3.5 py-1.5 rounded-xl text-xs font-semibold text-slate-600 hover:bg-slate-100';
+        if (btnSec) btnSec.className = !isRbac ? 'px-3.5 py-1.5 rounded-xl text-xs font-bold bg-slate-900 text-white' : 'px-3.5 py-1.5 rounded-xl text-xs font-semibold text-slate-600 hover:bg-slate-100';
+        if (isRbac) loadRbacAuditLogs(1);
+        else loadSecurityLogs();
+    }
+
+    async function loadSummaryKpis() {
+        try {
+            const res = await authFetch('/api/v1/users/summary');
+            if (!res.ok) return;
+            const json = await res.json();
+            const d = (json && json.data) || {};
+            const set = (id, v) => { const el = document.getElementById(id); if (el) el.textContent = Number(v || 0); };
+            set('kpi-total-users', d.total_users);
+            set('kpi-unassigned-users', d.unassigned_users);
+            set('kpi-scope-review-users', d.needs_scope_review_users);
+            set('kpi-active-users', d.active_users);
+            set('kpi-poppies-users', d.poppies_synced_users);
+            set('kpi-portal-disabled-users', d.portal_disabled_users);
+        } catch (_) {}
+    }
+
+    function applyKpiQuickFilter(kind) {
+        resetUserFilters(false);
+        if (kind === 'unassigned') {
+            document.getElementById('filter-users-scope').value = 'UNASSIGNED';
+        } else if (kind === 'scope_review') {
+            document.getElementById('filter-needs-scope-review').checked = true;
+        } else if (kind === 'poppies') {
+            document.getElementById('filter-users-source').value = 'POPPIES_SYNCED';
+        } else if (kind === 'portal_disabled') {
+            document.getElementById('filter-portal-disabled').checked = true;
+        }
+        loadUsersList(1);
+    }
+
+    function resetUserFilters(reload = true) {
+        document.getElementById('filter-users-search').value = '';
+        document.getElementById('filter-users-role').value = '';
+        document.getElementById('filter-users-scope').value = '';
+        document.getElementById('filter-users-source').value = '';
+        document.getElementById('filter-users-store').value = '';
+        document.getElementById('filter-needs-scope-review').checked = false;
+        document.getElementById('filter-portal-disabled').checked = false;
+        if (reload) loadUsersList(1);
+    }
+
+    function debounceUsersSearch() {
+        clearTimeout(usersState.searchTimer);
+        usersState.searchTimer = setTimeout(() => loadUsersList(1), 300);
+    }
+
+    async function loadStoresMetadata() {
         try {
             const res = await authFetch('/api/v1/stores');
-            if (res.ok) {
-                const json = await res.json();
-                if (json.success && json.data) {
-                    storesList = json.data;
-                    populateStoreDropdowns();
-                }
+            if (!res.ok) return;
+            const json = await res.json();
+            usersState.stores = Array.isArray(json.data) ? json.data : [];
+            const filterSel = document.getElementById('filter-users-store');
+            const createSel = document.getElementById('create-store-id');
+            const bulkSel = document.getElementById('bulk-store-select');
+            if (filterSel) {
+                filterSel.innerHTML = '<option value="">Tất cả chi nhánh</option>' +
+                    usersState.stores.map(s => `<option value="${escapeHtml(s.code)}">${escapeHtml(s.code)} - ${escapeHtml(s.name)}</option>`).join('');
             }
-        } catch(e) {
-            console.error("Lỗi khi tải danh sách chi nhánh:", e);
-        }
+            if (createSel) {
+                createSel.innerHTML = '<option value="">-- Không gán (UNASSIGNED / HQ) --</option>' +
+                    usersState.stores.map(s => `<option value="${escapeHtml(s.id)}">${escapeHtml(s.code)} - ${escapeHtml(s.name)}</option>`).join('');
+            }
+            if (bulkSel) {
+                bulkSel.innerHTML = usersState.stores.map(s => `<option value="${escapeHtml(s.id)}">${escapeHtml(s.code)} - ${escapeHtml(s.name)}</option>`).join('');
+            }
+        } catch (_) {}
     }
 
-    function populateStoreDropdowns() {
-        // Filter dropdown
-        const filterEl = document.getElementById('filter-user-store');
-        if (filterEl) {
-            filterEl.innerHTML = '<option value="">Tất cả chi nhánh</option>';
-            storesList.forEach(s => {
-                filterEl.innerHTML += `<option value="${escapeHtml(s.id)}">${escapeHtml(s.name)} (${escapeHtml(s.code)})</option>`;
-            });
-        }
-
-        // Create modal store dropdown
-        const createStoreEl = document.getElementById('create-store-id');
-        if (createStoreEl) {
-            createStoreEl.innerHTML = '<option value="">-- Toàn chuỗi / Không gán --</option>';
-            storesList.forEach(s => {
-                createStoreEl.innerHTML += `<option value="${escapeHtml(s.id)}">${escapeHtml(s.name)} (${escapeHtml(s.code)})</option>`;
-            });
-        }
-
-        // Edit modal store dropdown
-        const editStoreEl = document.getElementById('edit-store-id');
-        if (editStoreEl) {
-            editStoreEl.innerHTML = '<option value="">-- Toàn chuỗi / Không gán --</option>';
-            storesList.forEach(s => {
-                editStoreEl.innerHTML += `<option value="${escapeHtml(s.id)}">${escapeHtml(s.name)} (${escapeHtml(s.code)})</option>`;
-            });
-        }
-    }
-
-    // Load Users List from API
-    async function loadUsers() {
-        const tbody = document.getElementById('users-table-body');
-        if (tbody) {
-            tbody.innerHTML = '<tr><td colspan="7" class="py-10 text-center text-[#787774] text-[12px]">Đang tải danh sách người dùng...</td></tr>';
-        }
+    async function loadRolesMetadata() {
         try {
-            const params = new URLSearchParams();
-            params.append('page', currentUserFilter.page);
-            params.append('page_size', currentUserFilter.page_size);
-            if (currentUserFilter.role) params.append('role', currentUserFilter.role);
-            if (currentUserFilter.store_id) params.append('store_id', currentUserFilter.store_id);
-            if (currentUserFilter.is_active !== '') params.append('is_active', currentUserFilter.is_active);
-            if (currentUserFilter.search) params.append('search', currentUserFilter.search);
-
-            const res = await authFetch(`/api/v1/users?${params.toString()}`);
-            if (res.ok) {
-                const json = await res.json();
-                if (json.success && json.data) {
-                    usersList = json.data.items || [];
-                    renderUsersTable(usersList);
-                    renderUsersPagination(json.data.meta);
-                    updateStatsCounters(usersList, json.data.meta.total_items);
-                }
-            } else if (res.status === 403) {
-                const msg = 'Bạn không có quyền SuperAdmin để xem danh sách người dùng.';
-                showToast(msg, 'error');
-                tbody.innerHTML = `<tr><td colspan="7" class="py-12 text-center text-rose-600 font-bold">${msg}</td></tr>`;
-            } else {
-                const errJson = await res.json().catch(() => ({}));
-                const errMsg = errJson.detail || errJson.message || `Không thể tải danh sách người dùng (HTTP ${res.status}).`;
-                showToast(errMsg, 'error');
-                tbody.innerHTML = `<tr><td colspan="7" class="py-10 text-center text-rose-600 font-bold space-y-2"><div>${escapeHtml(errMsg)}</div><button type="button" onclick="loadUsers()" class="px-3 py-1 rounded bg-white border border-rose-200 text-rose-700 text-xs font-medium hover:bg-rose-50">Thử lại</button></td></tr>`;
+            const res = await authFetch('/api/v1/users/roles');
+            if (!res.ok) return;
+            const json = await res.json();
+            const d = (json && json.data) || {};
+            usersState.roles = Array.isArray(d.roles) ? d.roles : [];
+            usersState.capabilities = Array.isArray(d.capabilities) ? d.capabilities : [];
+            if (!usersState.selectedRoleCode && usersState.roles.length > 0) {
+                usersState.selectedRoleCode = usersState.roles[0].code;
             }
-        } catch(e) {
-            console.error("Lỗi khi tải danh sách người dùng:", e);
-            showToast('Lỗi khi tải dữ liệu người dùng.', 'error');
-            tbody.innerHTML = `<tr><td colspan="7" class="py-10 text-center text-rose-500 font-bold space-y-2"><div>Lỗi khi tải dữ liệu người dùng.</div><button type="button" onclick="loadUsers()" class="px-3 py-1 rounded bg-white border border-rose-200 text-rose-700 text-xs font-medium hover:bg-rose-50">Thử lại</button></td></tr>`;
+            const filterRole = document.getElementById('filter-users-role');
+            if (filterRole) {
+                filterRole.innerHTML = '<option value="">Tất cả vai trò</option>' +
+                    usersState.roles.map(r => `<option value="${escapeHtml(r.code)}">${escapeHtml(r.name_vi)} (${escapeHtml(r.code)})</option>`).join('');
+            }
+            const createRole = document.getElementById('create-role-code');
+            if (createRole) {
+                createRole.innerHTML = usersState.roles.map(r => {
+                    const inactive = r.is_active === false;
+                    const suffix = inactive ? ' (Sắp ra mắt)' : ` (Rank ${Number(r.role_rank)})`;
+                    return `<option value="${escapeHtml(r.code)}" ${inactive ? 'disabled' : ''}>${escapeHtml(r.name_vi)}${suffix}</option>`;
+                }).join('');
+            }
+        } catch (_) {}
+    }
+
+    function renderScopeBadgeHtml(u) {
+        if (u.store_scope === 'ALL_STORES') {
+            return '<span class="inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-bold bg-amber-50 text-amber-800 border border-amber-200">🌐 Toàn chuỗi (HQ)</span>';
+        }
+        const stores = Array.isArray(u.allowed_stores) ? u.allowed_stores : [];
+        if (u.store_scope === 'SELECTED_STORES' && stores.length > 0) {
+            const label = stores.length === 1
+                ? `🏪 CN ${escapeHtml(stores[0].code)} — ${escapeHtml(stores[0].name || '')}`
+                : `🏪 ${stores.length} chi nhánh (${stores.map(s => escapeHtml(s.code)).join(', ')})`;
+            return `<span class="inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-bold bg-blue-50 text-blue-700 border border-blue-200">${label}</span>`;
+        }
+        if (u.store_scope === 'SELECTED_STORES' && u.store_code) {
+            return `<span class="inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-bold bg-blue-50 text-blue-700 border border-blue-200">🏪 CN ${escapeHtml(u.store_code)}</span>`;
+        }
+        return '<span class="inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-bold bg-rose-50 text-rose-700 border border-rose-200">⚠️ Chưa gán chi nhánh</span>';
+    }
+
+    async function loadUsersList(page = usersState.page) {
+        usersState.page = page;
+        const params = new URLSearchParams({
+            page: String(page),
+            page_size: String(usersState.pageSize),
+        });
+        const search = document.getElementById('filter-users-search')?.value.trim();
+        const roleCode = document.getElementById('filter-users-role')?.value;
+        const scope = document.getElementById('filter-users-scope')?.value;
+        const source = document.getElementById('filter-users-source')?.value;
+        const storeCode = document.getElementById('filter-users-store')?.value;
+        const needsReview = document.getElementById('filter-needs-scope-review')?.checked;
+        const portalDisabled = document.getElementById('filter-portal-disabled')?.checked;
+
+        if (search) params.set('search', search);
+        if (roleCode) params.set('role_code', roleCode);
+        if (scope) params.set('store_scope', scope);
+        if (source) params.set('auth_source', source);
+        if (storeCode) params.set('store_code', storeCode);
+        if (needsReview) params.set('needs_scope_review', 'true');
+        if (portalDisabled) params.set('portal_disabled', 'true');
+
+        try {
+            const res = await authFetch('/api/v1/users?' + params.toString());
+            const json = await res.json();
+            if (!res.ok || !json.success) {
+                showToast(json.message || 'Không thể tải danh sách người dùng', 'error');
+                return;
+            }
+            const paged = json.data || {};
+            usersState.items = Array.isArray(paged.items) ? paged.items : [];
+            const meta = paged.meta || {};
+            usersState.totalPages = Number(meta.total_pages || 1);
+            renderUsersTable();
+            document.getElementById('users-pagination-summary').textContent = `Tổng ${Number(meta.total_items || usersState.items.length)} tài khoản`;
+            document.getElementById('users-page-indicator').textContent = `${usersState.page} / ${usersState.totalPages}`;
+            document.getElementById('btn-users-prev').disabled = usersState.page <= 1;
+            document.getElementById('btn-users-next').disabled = usersState.page >= usersState.totalPages;
+        } catch (e) {
+            showToast('Lỗi kết nối khi tải danh sách tài khoản.', 'error');
         }
     }
 
-    // Render Table Body
-    function renderUsersTable(items) {
+    function changeUsersPage(delta) {
+        const next = usersState.page + delta;
+        if (next < 1 || next > usersState.totalPages) return;
+        loadUsersList(next);
+    }
+
+    function updateBulkSelectionUi() {
+        const count = usersState.selectedBulkUserIds.size;
+        const countEl = document.getElementById('bulk-selected-count');
+        const btn = document.getElementById('btn-bulk-assign-open');
+        if (countEl) countEl.textContent = String(count);
+        if (btn) btn.disabled = count === 0;
+    }
+
+    function toggleBulkUserSelection(userId, checked) {
+        if (checked) usersState.selectedBulkUserIds.add(userId);
+        else usersState.selectedBulkUserIds.delete(userId);
+        updateBulkSelectionUi();
+    }
+
+    function toggleSelectAllStoreUsers(checked) {
+        const actor = getActorMeta();
+        usersState.items.forEach(u => {
+            const rank = Number(u.role_rank || 0);
+            const eligible = STORE_ROLE_CODES.has(u.role_code) && (actor.isSysAdmin || actor.rank > rank);
+            if (eligible) {
+                if (checked) usersState.selectedBulkUserIds.add(u.id);
+                else usersState.selectedBulkUserIds.delete(u.id);
+            }
+        });
+        renderUsersTable();
+        updateBulkSelectionUi();
+    }
+
+    function renderUsersTable() {
         const tbody = document.getElementById('users-table-body');
-        if (!items || items.length === 0) {
-            tbody.innerHTML = `<tr><td colspan="7" class="py-12 text-center text-gray-400">Không tìm thấy người dùng nào phù hợp với bộ lọc.</td></tr>`;
+        if (!tbody) return;
+        if (!usersState.items.length) {
+            tbody.innerHTML = '<tr><td colspan="6" class="py-10 text-center text-slate-400">Không tìm thấy tài khoản phù hợp bộ lọc.</td></tr>';
             return;
         }
+        const actor = getActorMeta();
+        tbody.innerHTML = usersState.items.map(u => {
+            const safeId = escapeHtml(u.id);
+            const isPoppies = u.auth_source === 'POPPIES_SYNCED';
+            const uRank = Number(u.role_rank || 0);
+            const rankBlocked = !actor.isSysAdmin && actor.rank <= uRank;
+            const isSelf = u.id === actor.userId;
+            const canEditRow = actor.canManageUsers && !rankBlocked;
+            const isStoreEligible = canEditRow && STORE_ROLE_CODES.has(u.role_code);
+            const isSelected = usersState.selectedBulkUserIds.has(u.id);
 
-        let html = '';
-        items.forEach(u => {
-            const initials = (u.full_name || 'U').split(' ').map(n => n[0]).join('').slice(-2).toUpperCase();
-            
-            // Store badge
-            let storeBadge = `<span class="px-2 py-0.5 rounded bg-[#F1F1EF] text-[#787774] text-[11px] font-medium">Toàn chuỗi</span>`;
-            if (u.store_code) {
-                const safeStoreName = escapeHtml(u.store_name || ('Chi nhánh ' + (u.store_code || '')));
-                const safeStoreCode = escapeHtml(u.store_code);
-                storeBadge = `<span class="px-2 py-0.5 rounded bg-[#E7F3F8] text-[#2F7EA6] text-[11px] font-medium inline-flex items-center space-x-1"><span>📍</span><span>${safeStoreName} (${safeStoreCode})</span></span>`;
+            const srcBadge = isPoppies
+                ? '<span class="px-1.5 py-0.5 rounded bg-sky-50 text-sky-700 border border-sky-200 font-mono text-[10px] font-bold">Poppies</span>'
+                : '<span class="px-1.5 py-0.5 rounded bg-slate-100 text-slate-600 border border-slate-200 font-mono text-[10px] font-bold">LOCAL</span>';
+
+            let statusHtml = '';
+            if (isPoppies && !u.is_active) {
+                statusHtml = '<span class="inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-bold bg-slate-100 text-slate-500 border border-slate-200">Đã nghỉ trên Poppies</span>';
+            } else if (u.portal_disabled) {
+                statusHtml = '<span class="inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-bold bg-rose-50 text-rose-700 border border-rose-200">Đang chặn Portal</span>';
+            } else if (!u.is_active) {
+                statusHtml = '<span class="inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-bold bg-slate-100 text-slate-500 border border-slate-200">Đã vô hiệu hóa</span>';
+            } else {
+                statusHtml = '<span class="inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-bold bg-emerald-50 text-emerald-700 border border-emerald-200">Đang hoạt động</span>';
             }
 
-            // Status badge
-            const statusBadge = u.is_active
-                ? `<span class="inline-flex items-center space-x-1 text-[#448361] font-medium text-[11px]"><span class="w-1.5 h-1.5 rounded-full bg-[#448361]"></span><span>Hoạt động</span></span>`
-                : `<span class="inline-flex items-center space-x-1 text-[#D44C47] font-medium text-[11px]"><span class="w-1.5 h-1.5 rounded-full bg-[#D44C47]"></span><span>Đã khóa</span></span>`;
+            let quickToggleBtn = '';
+            if (canEditRow && !isSelf) {
+                if (isPoppies && !u.is_active) {
+                    quickToggleBtn = '<button type="button" disabled class="px-2.5 py-1 rounded-lg bg-slate-100 text-slate-400 text-[11px] font-semibold cursor-not-allowed" title="Trạng thái nghỉ việc do Poppies ERP quản lý">Đã nghỉ trên Poppies</button>';
+                } else {
+                    const nextPortalDisabled = !Boolean(u.portal_disabled);
+                    quickToggleBtn = `<button type="button" data-id="${safeId}" data-next="${nextPortalDisabled}" onclick="togglePortalDisabled(this.dataset.id, this.dataset.next === 'true')" class="px-2.5 py-1 rounded-lg border text-[11px] font-bold transition-colors ${u.portal_disabled ? 'border-emerald-200 text-emerald-700 hover:bg-emerald-50' : 'border-rose-200 text-rose-700 hover:bg-rose-50'}">${u.portal_disabled ? 'Mở chặn Portal' : 'Chặn Portal'}</button>`;
+                }
+            }
 
-            const safeId = escapeHtml(u.id);
-            const safeUsername = escapeHtml(u.username);
-            const safeFullName = escapeHtml(u.full_name);
-            const safeEmail = escapeHtml(u.email);
-            const safePhone = escapeHtml(u.phone_number || '--');
-
-            html += `
-                <tr class="hover:bg-[#F7F6F3]/50 transition-colors">
-                    <!-- User Info -->
-                    <td class="py-2.5 px-3">
-                        <div class="flex items-center space-x-2.5">
-                            <div class="w-7 h-7 rounded-md bg-[#F1F1EF] text-[#37352F] font-semibold flex items-center justify-center shrink-0 text-[11px] border border-[rgba(55,53,47,0.06)]">
-                                ${escapeHtml(initials)}
-                            </div>
-                            <div>
-                                <div class="font-medium text-[#37352F] text-[12px]">${safeFullName}</div>
-                                <div class="text-[11px] text-[#787774] font-mono">@${safeUsername}</div>
-                            </div>
+            return `
+                <tr class="hover:bg-slate-50/80 transition-colors">
+                    <td class="py-3 px-3">
+                        <input type="checkbox" ${isSelected ? 'checked' : ''} ${isStoreEligible ? '' : 'disabled'} data-id="${safeId}" onchange="toggleBulkUserSelection(this.dataset.id, this.checked)" class="rounded border-slate-300 text-emerald-600 focus:ring-emerald-500 disabled:opacity-30" />
+                    </td>
+                    <td class="py-3 px-3">
+                        <div class="flex items-center gap-1.5 flex-wrap">
+                            <span class="font-bold text-slate-900">${escapeHtml(u.full_name)}</span>
+                            ${srcBadge}
                         </div>
+                        <div class="text-[11px] font-mono text-slate-500 mt-0.5">@${escapeHtml(u.username)} • ${escapeHtml(u.email)}</div>
                     </td>
-
-                    <!-- Contact -->
-                    <td class="py-2.5 px-3">
-                        <div class="text-[#37352F] font-medium">${safeEmail}</div>
-                        <div class="text-[11px] text-[#787774]">${safePhone}</div>
+                    <td class="py-3 px-3">
+                        <div class="font-bold text-slate-800">${escapeHtml(u.role_name_vi || u.role_code || u.role)}</div>
+                        <div class="text-[10px] font-mono text-slate-400">${escapeHtml(u.role_code || u.role)} • Rank ${uRank}</div>
                     </td>
-
-                    <!-- Role -->
-                    <td class="py-2.5 px-3">
-                        ${getRoleBadge(u.role)}
+                    <td class="py-3 px-3 space-y-1">
+                        <div>${renderScopeBadgeHtml(u)}</div>
+                        ${u.needs_scope_review ? '<div class="inline-flex items-center px-1.5 py-0.5 rounded bg-amber-50 text-amber-800 border border-amber-200 text-[10px] font-bold">Cần rà soát scope</div>' : ''}
+                        ${u.assignment_note ? `<div class="text-[11px] text-slate-500 truncate max-w-[220px]" title="${escapeHtml(u.assignment_note)}">${escapeHtml(u.assignment_note)}</div>` : ''}
                     </td>
-
-                    <!-- Store Assignment -->
-                    <td class="py-2.5 px-3">
-                        ${storeBadge}
-                    </td>
-
-                    <!-- Status -->
-                    <td class="py-2.5 px-3">
-                        ${statusBadge}
-                    </td>
-
-                    <!-- Last Login -->
-                    <td class="py-2.5 px-3 text-[#787774] text-[11px]">
-                        ${escapeHtml(formatDateTime(u.last_login_at))}
-                    </td>
-
-                    <!-- Actions -->
-                    <td class="py-2.5 px-3 text-right">
-                        <div class="inline-flex items-center space-x-1">
-                            <button data-id="${safeId}" onclick="openEditUserModal(this.dataset.id)" title="Chỉnh sửa thông tin & phân quyền" class="p-1 rounded hover:bg-[rgba(55,53,47,0.08)] text-[#787774] hover:text-[#37352F] transition-colors">
-                                <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15.232 5.232l3.536 3.536m-2.036-5.036a2.5 2.5 0 113.536 3.536L6.5 21.036H3v-3.572L16.732 3.732z"/></svg>
-                            </button>
-                            <button data-id="${safeId}" data-username="${safeUsername}" onclick="openResetPasswordModal(this.dataset.id, this.dataset.username)" title="Đặt lại mật khẩu" class="p-1 rounded hover:bg-[rgba(55,53,47,0.08)] text-[#787774] hover:text-[#37352F] transition-colors">
-                                <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15 7a2 2 0 012 2m4 0a6 6 0 01-7.743 5.743L11 17H9v2H7v2H4a1 1 0 01-1-1v-2.586a1 1 0 01.293-.707l5.964-5.964A6 6 0 1121 9z"/></svg>
-                            </button>
-                            <button data-id="${safeId}" data-active="${Boolean(u.is_active)}" onclick="toggleUserStatus(this.dataset.id, this.dataset.active === 'true')" title="${u.is_active ? 'Khóa tài khoản' : 'Mở khóa tài khoản'}" class="p-1 rounded hover:bg-[rgba(55,53,47,0.08)] ${u.is_active ? 'text-[#D44C47]' : 'text-[#448361]'} transition-colors">
-                                ${u.is_active 
-                                    ? `<svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M18.364 18.364A9 9 0 005.636 5.636m12.728 12.728A9 9 0 015.636 5.636m12.728 12.728L5.636 5.636"/></svg>`
-                                    : `<svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 12l2 2 4-4m6 2a9 9 0 11-18 0 9 9 0 0118 0z"/></svg>`
-                                }
-                            </button>
-                        </div>
+                    <td class="py-3 px-3">${statusHtml}</td>
+                    <td class="py-3 px-3 text-right whitespace-nowrap space-x-1">
+                        ${canEditRow ? `
+                            <button type="button" data-id="${safeId}" onclick="openEditUserModal(this.dataset.id)" class="px-2.5 py-1 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-[11px] font-bold">Sửa & Gán CN</button>
+                            ${quickToggleBtn}
+                            ${(!isPoppies && !isSelf && u.is_active) ? `<button type="button" data-id="${safeId}" onclick="deactivateLocalUser(this.dataset.id)" class="px-2 py-1 rounded-lg border border-slate-200 hover:bg-rose-50 text-slate-600 hover:text-rose-700 text-[11px] font-semibold">Khóa</button>` : ''}
+                        ` : '<span class="text-[11px] text-slate-400 font-medium">Chỉ xem</span>'}
                     </td>
                 </tr>
             `;
-        });
-        tbody.innerHTML = html;
+        }).join('');
     }
 
-    // Render Pagination
-    function renderUsersPagination(meta) {
-        const bar = document.getElementById('users-pagination-bar');
-        if (!meta || meta.total_pages <= 1) {
-            bar.classList.add('hidden');
-            return;
-        }
-        bar.classList.remove('hidden');
-
-        const start = (meta.page - 1) * meta.page_size + 1;
-        const end = Math.min(meta.page * meta.page_size, meta.total_items);
-        document.getElementById('users-item-range').textContent = `${start} - ${end}`;
-        document.getElementById('users-total-items').textContent = meta.total_items;
-        document.getElementById('users-page-current').textContent = `Trang ${meta.page} / ${meta.total_pages}`;
-
-        document.getElementById('btn-users-prev').disabled = (meta.page <= 1);
-        document.getElementById('btn-users-next').disabled = (meta.page >= meta.total_pages);
-    }
-
-    function changeUserPage(delta) {
-        currentUserFilter.page += delta;
-        loadUsers();
-    }
-
-    // Update Quick KPI Stats
-    function updateStatsCounters(items, totalCount) {
-        document.getElementById('stat-total-users').textContent = totalCount || items.length;
-        let superCount = 0, managerCount = 0, staffCount = 0, activeCount = 0;
-        items.forEach(u => {
-            if (u.role === 'SUPER_ADMIN') superCount++;
-            if (u.role === 'STORE_MANAGER') managerCount++;
-            if (u.role === 'STAFF') staffCount++;
-            if (u.is_active) activeCount++;
-        });
-        document.getElementById('stat-super-admins').textContent = superCount;
-        document.getElementById('stat-store-managers').textContent = managerCount;
-        document.getElementById('stat-staff').textContent = staffCount;
-        document.getElementById('stat-active-users').textContent = activeCount;
-    }
-
-    // On Filter Change
-    function onUserFilterChange() {
-        currentUserFilter.role = document.getElementById('filter-user-role').value;
-        currentUserFilter.store_id = document.getElementById('filter-user-store').value;
-        currentUserFilter.is_active = document.getElementById('filter-user-status').value;
-        currentUserFilter.search = document.getElementById('filter-user-search').value.trim();
-        currentUserFilter.page = 1;
-        loadUsers();
-    }
-
-    // Create Modal Handlers
-    function openCreateUserModal() {
-        document.getElementById('create-user-form').reset();
-        onCreateRoleChange();
-        document.getElementById('create-user-modal').classList.remove('hidden');
-    }
-
-    function closeCreateUserModal() {
-        document.getElementById('create-user-modal').classList.add('hidden');
-    }
-
-    function onCreateRoleChange() {
-        const role = document.getElementById('create-role').value;
-        const hint = document.getElementById('create-role-hint');
-        const storeSelect = document.getElementById('create-store-id');
-        if (role === 'SUPER_ADMIN') {
-            storeSelect.value = '';
-            storeSelect.disabled = true;
-            hint.innerHTML = '🛡️ Tài khoản <strong>SUPER_ADMIN</strong> có quyền truy cập toàn bộ 5 chi nhánh siêu thị và quản trị cài đặt nền tảng.';
-        } else if (role === 'CS') {
-            storeSelect.value = '';
-            storeSelect.disabled = true;
-            hint.innerHTML = '🚚 Tài khoản <strong>CS</strong> có quyền xem đơn hàng, tồn kho tham chiếu &amp; báo cáo toàn chuỗi để phân đơn xuống từng chi nhánh (bao gồm 10008), không chỉnh sửa giá/tồn kho.';
-        } else if (role === 'HQ_AUDITOR') {
-            storeSelect.value = '';
-            storeSelect.disabled = true;
-            hint.innerHTML = '🔍 Tài khoản <strong>HQ_AUDITOR</strong> chỉ đọc báo cáo &amp; đối soát tài chính toàn chuỗi, không thuộc một chi nhánh đơn lẻ và không thao tác tạo đơn.';
-        } else {
-            storeSelect.disabled = false;
-            hint.innerHTML = '💡 <strong>Phân quyền cách ly dữ liệu:</strong> Nhân viên với vai trò <strong>STAFF</strong> hoặc <strong>STORE_MANAGER</strong> cần được gán chi nhánh để hệ thống tự động khóa đơn hàng và thực đơn theo đúng siêu thị làm việc.';
-        }
-    }
-
-    async function submitCreateUser(e) {
-        e.preventDefault();
-        const btn = document.getElementById('btn-submit-create-user');
-        btn.disabled = true;
-        btn.innerHTML = '<span>Đang tạo...</span>';
-
+    async function togglePortalDisabled(userId, nextDisabled) {
         try {
-            const role = document.getElementById('create-role').value;
-            const storeId = document.getElementById('create-store-id').value || null;
-
-            const payload = {
-                full_name: document.getElementById('create-fullname').value.trim(),
-                username: document.getElementById('create-username').value.trim(),
-                email: document.getElementById('create-email').value.trim(),
-                phone_number: document.getElementById('create-phone').value.trim() || null,
-                password: document.getElementById('create-password').value,
-                role: role,
-                store_id: storeId
-            };
-
-            const res = await authFetch('/api/v1/users', {
-                method: 'POST',
-                body: JSON.stringify(payload)
+            const res = await authFetch(userApiEndpoint(userId), {
+                method: 'PUT',
+                body: JSON.stringify({ portal_disabled: nextDisabled }),
             });
-
             const json = await res.json();
-            if (res.ok && json.success) {
-                showToast(`Đã tạo người dùng "${payload.username}" thành công!`, 'success');
-                closeCreateUserModal();
-                loadUsers();
-            } else {
-                showToast(json.detail || json.message || 'Lỗi khi tạo người dùng', 'error');
+            if (!res.ok || !json.success) {
+                showToast(json.message || 'Không thể cập nhật trạng thái chặn Portal.', 'error');
+                return;
             }
-        } catch(err) {
-            showToast('Lỗi kết nối máy chủ', 'error');
-        } finally {
-            btn.disabled = false;
-            btn.innerHTML = '<span>Tạo Tài Khoản</span>';
+            showToast(nextDisabled ? 'Đã chặn truy cập Portal và thu hồi phiên đăng nhập.' : 'Đã mở chặn truy cập Portal.', 'success');
+            loadSummaryKpis();
+            loadUsersList();
+        } catch (_) {
+            showToast('Lỗi kết nối khi cập nhật trạng thái Portal.', 'error');
         }
     }
 
-    // Edit Modal Handlers
+    async function deactivateLocalUser(userId) {
+        if (!confirm('Xác nhận vô hiệu hóa tài khoản nội bộ này?')) return;
+        try {
+            const res = await authFetch(`/api/v1/users/${encodeURIComponent(userId)}`, {
+                method: 'DELETE',
+            });
+            const json = await res.json();
+            if (!res.ok || !json.success) {
+                showToast(json.message || 'Không thể vô hiệu hóa tài khoản.', 'error');
+                return;
+            }
+            showToast('Đã vô hiệu hóa tài khoản thành công.', 'success');
+            loadSummaryKpis();
+            loadUsersList();
+        } catch (_) {
+            showToast('Lỗi kết nối khi vô hiệu hóa tài khoản.', 'error');
+        }
+    }
+
     async function openEditUserModal(userId) {
         try {
             const res = await authFetch(`/api/v1/users/${encodeURIComponent(userId)}`);
-            if (res.ok) {
-                const json = await res.json();
-                if (json.success && json.data) {
-                    const u = json.data;
-                    document.getElementById('edit-user-id').value = u.id;
-                    document.getElementById('edit-username').value = u.username;
-                    document.getElementById('edit-fullname').value = u.full_name;
-                    document.getElementById('edit-email').value = u.email;
-                    document.getElementById('edit-phone').value = u.phone_number || '';
-                    document.getElementById('edit-role').value = u.role;
-                    document.getElementById('edit-store-id').value = u.store_id || '';
-                    onEditRoleChange(u.role);
-                    document.getElementById('edit-is-active').checked = u.is_active;
-
-                    document.getElementById('edit-user-modal').classList.remove('hidden');
-                }
-            } else {
-                showToast('Không thể lấy thông tin người dùng', 'error');
+            const json = await res.json();
+            if (!res.ok || !json.success || !json.data) {
+                showToast(json.message || 'Không thể tải chi tiết tài khoản.', 'error');
+                return;
             }
-        } catch(e) {
-            showToast('Lỗi khi tải thông tin người dùng', 'error');
+            const u = json.data;
+            usersState.editingUser = u;
+            const isPoppies = u.auth_source === 'POPPIES_SYNCED';
+            const actor = getActorMeta();
+
+            document.getElementById('edit-user-title').textContent = u.full_name || u.username;
+            document.getElementById('edit-user-subtitle').textContent = `@${u.username} • ID: ${u.id}`;
+            const srcBadge = document.getElementById('edit-user-source-badge');
+            if (srcBadge) {
+                srcBadge.textContent = isPoppies ? 'Poppies ERP (1 chiều)' : 'Local Portal';
+                srcBadge.className = isPoppies
+                    ? 'px-2 py-0.5 rounded-full text-[10px] font-bold bg-sky-50 text-sky-700 border border-sky-200'
+                    : 'px-2 py-0.5 rounded-full text-[10px] font-bold bg-slate-100 text-slate-700 border border-slate-200';
+            }
+
+            document.getElementById('edit-poppies-readonly-banner').classList.toggle('hidden', !isPoppies);
+            document.getElementById('edit-local-password-box').classList.toggle('hidden', isPoppies);
+
+            const nameInput = document.getElementById('edit-full-name');
+            const emailInput = document.getElementById('edit-email');
+            const phoneInput = document.getElementById('edit-phone');
+            nameInput.value = u.full_name || '';
+            emailInput.value = u.email || '';
+            phoneInput.value = u.phone_number || '';
+            [nameInput, emailInput, phoneInput].forEach(inp => { inp.readOnly = isPoppies; });
+
+            const roleSel = document.getElementById('edit-role-code');
+            roleSel.innerHTML = usersState.roles.map(r => {
+                const inactive = r.is_active === false;
+                const disabled = inactive || (!actor.isSysAdmin && actor.rank <= Number(r.role_rank));
+                const selected = (u.role_code === r.code) ? 'selected' : '';
+                const suffix = inactive ? ' (Sắp ra mắt)' : ` (Rank ${Number(r.role_rank)})`;
+                return `<option value="${escapeHtml(r.code)}" ${selected} ${disabled ? 'disabled' : ''}>${escapeHtml(r.name_vi)}${suffix}</option>`;
+            }).join('');
+
+            const scopeVal = u.store_scope || 'UNASSIGNED';
+            document.querySelectorAll('input[name="edit-store-scope"]').forEach(r => { r.checked = (r.value === scopeVal); });
+
+            const allowedIds = new Set((u.allowed_stores || []).map(s => String(s.id)));
+            if (!allowedIds.size && u.store_id) allowedIds.add(String(u.store_id));
+            const primaryStoreId = (u.allowed_stores || []).find(s => s.is_primary)?.id || u.store_id || '';
+
+            document.getElementById('edit-stores-checkbox-list').innerHTML = usersState.stores.map(s => {
+                const sid = escapeHtml(s.id);
+                const checked = allowedIds.has(String(s.id)) ? 'checked' : '';
+                const isPrim = String(primaryStoreId) === String(s.id) ? 'checked' : '';
+                return `
+                    <div class="flex items-center justify-between p-2 rounded-xl bg-white border border-slate-200">
+                        <label class="inline-flex items-center space-x-2 cursor-pointer">
+                            <input type="checkbox" class="edit-store-chk rounded border-slate-300 text-emerald-600" value="${sid}" ${checked} onchange="onEditStoreCheckboxToggle(this)" />
+                            <span class="font-semibold text-slate-800">${escapeHtml(s.code)} - ${escapeHtml(s.name)}</span>
+                        </label>
+                        <label class="inline-flex items-center space-x-1 text-[10px] text-slate-500 cursor-pointer" title="Chi nhánh chính">
+                            <input type="radio" name="edit-primary-store" value="${sid}" ${isPrim} />
+                            <span>Chính</span>
+                        </label>
+                    </div>
+                `;
+            }).join('');
+
+            document.getElementById('edit-assignment-note').value = u.assignment_note || '';
+            document.getElementById('edit-needs-scope-review').checked = Boolean(u.needs_scope_review);
+            document.getElementById('edit-portal-disabled').checked = Boolean(u.portal_disabled);
+            document.getElementById('edit-new-password').value = '';
+            document.getElementById('edit-audit-reason').value = '';
+            document.getElementById('edit-all-stores-confirm-chk').checked = false;
+
+            const lockEl = document.getElementById('edit-lockout-info');
+            if (lockEl) {
+                lockEl.textContent = u.locked_until
+                    ? `Đang tạm khóa đến ${new Date(u.locked_until).toLocaleString('vi-VN')} (${Number(u.failed_login_attempts || 0)} lần sai)`
+                    : 'Trạng thái khóa brute-force: Bình thường';
+            }
+
+            onEditRoleOrScopeChanged();
+            document.getElementById('modal-edit-user').classList.remove('hidden');
+        } catch (e) {
+            showToast('Lỗi tải dữ liệu chi tiết người dùng.', 'error');
         }
     }
 
-    function onEditRoleChange(role) {
-        const storeSelect = document.getElementById('edit-store-id');
-        if (!storeSelect) return;
-        if (role === 'SUPER_ADMIN' || role === 'CS' || role === 'HQ_AUDITOR') {
-            storeSelect.value = '';
-            storeSelect.disabled = true;
-            storeSelect.classList.add('opacity-50', 'cursor-not-allowed');
-        } else {
-            storeSelect.disabled = false;
-            storeSelect.classList.remove('opacity-50', 'cursor-not-allowed');
+    function onEditStoreCheckboxToggle(chk) {
+        if (chk && chk.checked) {
+            // Phase 3A enforces max 1 store per user
+            document.querySelectorAll('.edit-store-chk').forEach(el => {
+                if (el !== chk) el.checked = false;
+            });
+            const prim = document.querySelector(`input[name="edit-primary-store"][value="${CSS.escape(chk.value)}"]`);
+            if (prim) prim.checked = true;
         }
+        renderEditEffectivePermissions();
+    }
+
+    function onEditRoleOrScopeChanged() {
+        const roleCode = document.getElementById('edit-role-code')?.value;
+        const roleObj = usersState.roles.find(r => r.code === roleCode);
+        const allowedScopes = new Set((roleObj && roleObj.allowed_scopes) || ['ALL_STORES', 'SELECTED_STORES', 'UNASSIGNED']);
+
+        let checkedScope = document.querySelector('input[name="edit-store-scope"]:checked')?.value || 'UNASSIGNED';
+        document.querySelectorAll('input[name="edit-store-scope"]').forEach(r => {
+            const ok = allowedScopes.has(r.value) || r.value === 'UNASSIGNED';
+            r.disabled = !ok;
+        });
+        if (!allowedScopes.has(checkedScope) && checkedScope !== 'UNASSIGNED') {
+            checkedScope = roleObj && roleObj.allowed_scopes && roleObj.allowed_scopes[0] ? roleObj.allowed_scopes[0] : 'UNASSIGNED';
+            const targetRadio = document.querySelector(`input[name="edit-store-scope"][value="${checkedScope}"]`);
+            if (targetRadio) targetRadio.checked = true;
+        }
+
+        document.getElementById('edit-stores-picker')?.classList.toggle('hidden', checkedScope !== 'SELECTED_STORES');
+        const hasWriteCaps = Boolean(roleObj && (roleObj.permissions || []).some(p => !p.endsWith('.view') && p !== 'reports.view_operational' && p !== 'reports.view_financial' && p !== 'inventory.cross_channel_inspect'));
+        document.getElementById('edit-all-stores-confirm-wrap')?.classList.toggle('hidden', !(checkedScope === 'ALL_STORES' && hasWriteCaps));
+
+        renderEditEffectivePermissions();
+    }
+
+    function renderEditEffectivePermissions() {
+        const roleCode = document.getElementById('edit-role-code')?.value;
+        const scopeVal = document.querySelector('input[name="edit-store-scope"]:checked')?.value || 'UNASSIGNED';
+        const roleObj = usersState.roles.find(r => r.code === roleCode);
+        const pill = document.getElementById('edit-eff-scope-pill');
+        const container = document.getElementById('edit-eff-perms-list');
+        if (!container) return;
+
+        if (pill) {
+            pill.textContent = scopeVal === 'ALL_STORES' ? '🌐 Toàn chuỗi' : (scopeVal === 'SELECTED_STORES' ? '🏪 Theo chi nhánh' : '⚠️ Chưa gán CN');
+        }
+
+        if (scopeVal === 'UNASSIGNED') {
+            container.innerHTML = '<div class="p-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-800 font-semibold">Tài khoản ở trạng thái Chưa gán chi nhánh (UNASSIGNED) chỉ truy cập màn hình chờ Onboarding cho tới khi được phân công chi nhánh.</div>';
+            return;
+        }
+        const perms = new Set((roleObj && roleObj.permissions) || []);
+        const grouped = {};
+        usersState.capabilities.forEach(c => {
+            if (!perms.has(c.key)) return;
+            if (!grouped[c.domain]) grouped[c.domain] = [];
+            grouped[c.domain].push(c);
+        });
+
+        const html = Object.keys(grouped).map(dom => `
+            <div class="p-2.5 rounded-xl bg-white border border-slate-200/80 space-y-1">
+                <div class="font-extrabold text-[11px] text-slate-800">${escapeHtml(DOMAIN_LABELS_VI[dom] || dom)}</div>
+                ${grouped[dom].map(c => `<div class="flex items-center justify-between text-[11px] text-slate-600"><span>✓ ${escapeHtml(c.name_vi)}</span><span class="font-mono text-[10px] text-slate-400">${escapeHtml(c.scope_mode)}</span></div>`).join('')}
+            </div>
+        `).join('');
+        container.innerHTML = html || '<div class="text-slate-400 text-center py-4">Không có quyền hiệu lực.</div>';
     }
 
     function closeEditUserModal() {
-        document.getElementById('edit-user-modal').classList.add('hidden');
+        document.getElementById('modal-edit-user')?.classList.add('hidden');
+        usersState.editingUser = null;
     }
 
-    async function submitEditUser(e) {
-        e.preventDefault();
-        const userId = document.getElementById('edit-user-id').value;
-        const btn = document.getElementById('btn-submit-edit-user');
-        btn.disabled = true;
-        btn.innerHTML = '<span>Đang lưu...</span>';
+    async function saveEditUserChanges() {
+        const u = usersState.editingUser;
+        if (!u) return;
+        const userId = u.id;
+        const isPoppies = u.auth_source === 'POPPIES_SYNCED';
+        const roleCode = document.getElementById('edit-role-code').value;
+        const scopeVal = document.querySelector('input[name="edit-store-scope"]:checked')?.value || 'UNASSIGNED';
+        const selectedStoreIds = Array.from(document.querySelectorAll('.edit-store-chk:checked')).map(el => el.value);
+        const primaryStoreId = document.querySelector('input[name="edit-primary-store"]:checked')?.value || selectedStoreIds[0] || null;
 
-        try {
-            const payload = {
-                full_name: document.getElementById('edit-fullname').value.trim(),
-                email: document.getElementById('edit-email').value.trim(),
-                phone_number: document.getElementById('edit-phone').value.trim() || null,
-                role: document.getElementById('edit-role').value,
-                store_id: document.getElementById('edit-store-id').value || null,
-                is_active: document.getElementById('edit-is-active').checked
-            };
-
-            const res = await authFetch(`/api/v1/users/${encodeURIComponent(userId)}`, {
-                method: 'PUT',
-                body: JSON.stringify(payload)
-            });
-
-            const json = await res.json();
-            if (res.ok && json.success) {
-                showToast(`Đã cập nhật thông tin người dùng thành công!`, 'success');
-                closeEditUserModal();
-                loadUsers();
-            } else {
-                showToast(json.detail || json.message || 'Lỗi khi cập nhật người dùng', 'error');
-            }
-        } catch(err) {
-            showToast('Lỗi kết nối máy chủ', 'error');
-        } finally {
-            btn.disabled = false;
-            btn.innerHTML = '<span>Lưu Thay Đổi</span>';
+        if (scopeVal === 'SELECTED_STORES' && selectedStoreIds.length === 0) {
+            showToast('Vui lòng chọn ít nhất 1 chi nhánh cho chế độ SELECTED_STORES.', 'error');
+            return;
         }
-    }
-
-    // Reset Password Handlers
-    function openResetPasswordModal(userId, username) {
-        document.getElementById('reset-pwd-user-id').value = userId;
-        document.getElementById('reset-pwd-username').textContent = `@${username}`;
-        document.getElementById('reset-password-form').reset();
-        document.getElementById('reset-password-modal').classList.remove('hidden');
-    }
-
-    function closeResetPasswordModal() {
-        document.getElementById('reset-password-modal').classList.add('hidden');
-    }
-
-    async function submitResetPassword(e) {
-        e.preventDefault();
-        const p1 = document.getElementById('reset-new-password').value;
-        const p2 = document.getElementById('reset-confirm-password').value;
-
-        if (p1 !== p2) {
-            showToast('Mật khẩu xác nhận không trùng khớp!', 'error');
+        const confirmWrap = document.getElementById('edit-all-stores-confirm-wrap');
+        const confirmChk = document.getElementById('edit-all-stores-confirm-chk');
+        if (confirmWrap && !confirmWrap.classList.contains('hidden') && !confirmChk.checked) {
+            showToast('Vui lòng tích xác nhận cấp quyền Toàn chuỗi (ALL_STORES).', 'error');
             return;
         }
 
-        const userId = document.getElementById('reset-pwd-user-id').value;
-        const btn = document.getElementById('btn-submit-reset-pwd');
-        btn.disabled = true;
-        btn.innerHTML = '<span>Đang cập nhật...</span>';
+        const reason = document.getElementById('edit-audit-reason').value.trim() || null;
+        const assignmentNote = document.getElementById('edit-assignment-note').value.trim() || null;
+        const needsReview = document.getElementById('edit-needs-scope-review').checked;
+        const portalDisabled = document.getElementById('edit-portal-disabled').checked;
 
         try {
-            const res = await authFetch(`/api/v1/users/${encodeURIComponent(userId)}`, {
+            // 1. Assign role & store scope via PUT /api/v1/users/{userId}/stores
+            const storeRes = await authFetch(`/api/v1/users/${encodeURIComponent(userId)}/stores`, {
                 method: 'PUT',
-                body: JSON.stringify({ password: p1 })
+                body: JSON.stringify({
+                    store_scope: scopeVal,
+                    store_ids: scopeVal === 'SELECTED_STORES' ? selectedStoreIds : [],
+                    primary_store_id: scopeVal === 'SELECTED_STORES' ? primaryStoreId : null,
+                    role_code: roleCode,
+                    needs_scope_review: needsReview,
+                    assignment_note: assignmentNote,
+                    reason: reason,
+                }),
             });
-
-            const json = await res.json();
-            if (res.ok && json.success) {
-                showToast('Đặt lại mật khẩu thành công! Tất cả phiên làm việc cũ đã bị thu hồi.', 'success');
-                closeResetPasswordModal();
-            } else {
-                showToast(json.detail || json.message || 'Lỗi khi đặt lại mật khẩu', 'error');
+            const storeJson = await storeRes.json();
+            if (!storeRes.ok || !storeJson.success) {
+                showToast(storeJson.message || 'Không thể cập nhật vai trò & chi nhánh.', 'error');
+                return;
             }
-        } catch(err) {
-            showToast('Lỗi kết nối máy chủ', 'error');
-        } finally {
-            btn.disabled = false;
-            btn.innerHTML = '<span>Xác Nhận Đổi Mật Khẩu</span>';
-        }
-    }
 
-    // Toggle Active Status
-    async function toggleUserStatus(userId, currentStatus) {
-        const actionText = currentStatus ? 'khóa' : 'mở khóa';
-        if (!confirm(`Bạn có chắc chắn muốn ${actionText} tài khoản người dùng này?`)) return;
-
-        try {
-            const res = await authFetch(`/api/v1/users/${encodeURIComponent(userId)}`, {
-                method: 'PUT',
-                body: JSON.stringify({ is_active: !currentStatus })
-            });
-
-            const json = await res.json();
-            if (res.ok && json.success) {
-                showToast(`Đã ${actionText} tài khoản thành công!`, 'success');
-                loadUsers();
-            } else {
-                showToast(json.detail || json.message || 'Lỗi cập nhật trạng thái', 'error');
+            // 2. Update profile/portal_disabled/password via PUT /api/v1/users/{userId} when changed
+            const updatePayload = {};
+            if (Boolean(u.portal_disabled) !== portalDisabled) {
+                updatePayload.portal_disabled = portalDisabled;
             }
-        } catch(e) {
-            showToast('Lỗi kết nối máy chủ', 'error');
-        }
-    }
-
-    // Security Audit Logs Modal Handlers
-    async function openSecurityLogsModal() {
-        document.getElementById('security-logs-modal').classList.remove('hidden');
-        const tbody = document.getElementById('security-logs-table-body');
-        tbody.innerHTML = `<tr><td colspan="5" class="py-8 text-center text-gray-400">Đang tải nhật ký bảo mật...</td></tr>`;
-
-        try {
-            const res = await authFetch('/api/v1/users/security-logs?limit=50');
-            if (res.ok) {
-                const json = await res.json();
-                if (json.success && json.data) {
-                    renderSecurityLogs(json.data);
+            if (!isPoppies) {
+                const fullName = document.getElementById('edit-full-name').value.trim();
+                const email = document.getElementById('edit-email').value.trim();
+                const phone = document.getElementById('edit-phone').value.trim() || null;
+                const newPw = document.getElementById('edit-new-password').value;
+                if (fullName && fullName !== u.full_name) updatePayload.full_name = fullName;
+                if (email && email !== u.email) updatePayload.email = email;
+                if (phone !== (u.phone_number || null)) updatePayload.phone_number = phone;
+                if (newPw) updatePayload.password = newPw;
+            }
+            if (Object.keys(updatePayload).length > 0) {
+                if (reason) updatePayload.reason = reason;
+                const updRes = await authFetch(`/api/v1/users/${encodeURIComponent(userId)}`, {
+                    method: 'PUT',
+                    body: JSON.stringify(updatePayload),
+                });
+                const updJson = await updRes.json();
+                if (!updRes.ok || !updJson.success) {
+                    showToast(updJson.message || 'Đã lưu chi nhánh nhưng lỗi cập nhật hồ sơ.', 'error');
+                    return;
                 }
-            } else {
-                tbody.innerHTML = `<tr><td colspan="5" class="py-8 text-center text-rose-500 font-bold">Không thể tải nhật ký.</td></tr>`;
             }
-        } catch(e) {
-            tbody.innerHTML = `<tr><td colspan="5" class="py-8 text-center text-rose-500 font-bold">Lỗi kết nối máy chủ.</td></tr>`;
-        }
-    }
 
-    function closeSecurityLogsModal() {
-        document.getElementById('security-logs-modal').classList.add('hidden');
-    }
-
-    // Poppies -> UMP One-Way User & Password Hash Sync
-    async function openPoppiesUserSyncModal() {
-        let modal = document.getElementById('poppies-user-sync-modal');
-        if (!modal) {
-            const wrapper = document.createElement('div');
-            wrapper.innerHTML = `
-                <div id="poppies-user-sync-modal" class="hidden fixed inset-0 z-50 bg-black/40 flex items-center justify-center p-4" onclick="closePoppiesUserSyncModal()">
-                    <div class="bg-white rounded-xl border border-[#E9E9E7] max-w-lg w-full p-5 space-y-4 shadow-xl" onclick="event.stopPropagation()">
-                        <div class="flex items-center justify-between pb-2.5 border-b border-[#E9E9E7]">
-                            <div>
-                                <h3 class="text-sm font-bold text-[#37352F]">Đồng Bộ Tài Khoản Từ Poppies ERP</h3>
-                                <p class="text-[11px] text-[#787774] mt-0.5">Đồng bộ 1 chiều user &amp; mật khẩu (bcrypt). Giữ nguyên Role &amp; Chi nhánh đã gán trên UMP.</p>
-                            </div>
-                            <button type="button" onclick="closePoppiesUserSyncModal()" class="text-[#787774] hover:text-[#37352F] px-2 py-1 text-sm">✕</button>
-                        </div>
-                        <div id="poppies-user-sync-status-box" class="bg-[#F7F6F3] rounded-md p-3 text-xs text-[#37352F] space-y-1 border border-[#E9E9E7]">
-                            Đang kiểm tra trạng thái...
-                        </div>
-                        <div class="space-y-2">
-                            <label class="block text-[11px] font-medium text-[#787774]">Đồng bộ nhanh 1 username cụ thể (để trống để đồng bộ tất cả)</label>
-                            <input id="poppies-sync-single-username" type="text" placeholder="Ví dụ: maithedong hoặc buithithuytrang01866" class="w-full px-3 py-1.5 text-xs border border-[#E9E9E7] rounded bg-white">
-                        </div>
-                        <div id="poppies-user-sync-result-box" class="hidden bg-white rounded-md p-3 text-[11px] font-mono text-[#37352F] border border-[#E9E9E7] max-h-48 overflow-y-auto whitespace-pre-wrap"></div>
-                        <div class="flex flex-wrap items-center justify-end gap-2 pt-2 border-t border-[#E9E9E7]">
-                            <button type="button" onclick="closePoppiesUserSyncModal()" class="px-3 py-1.5 rounded text-xs font-medium bg-white border border-[#E9E9E7] text-[#37352F]">Đóng</button>
-                            <button type="button" onclick="runPoppiesUserSync(true, true)" class="px-3 py-1.5 rounded text-xs font-medium bg-[#F7F6F3] border border-[#E9E9E7] text-[#37352F] hover:bg-[#E9E9E7]">🧪 Chạy Thử (Dry-Run)</button>
-                            <button type="button" onclick="runPoppiesUserSync(false, false)" class="px-3 py-1.5 rounded text-xs font-medium bg-[#0F7B6C] hover:bg-[#0B6256] text-white">🔄 Đồng Bộ Delta</button>
-                            <button type="button" onclick="runPoppiesUserSync(true, false)" class="px-3 py-1.5 rounded text-xs font-medium bg-[#2F3437] hover:bg-[#191919] text-white">⚡ Full Sync</button>
-                        </div>
-                    </div>
-                </div>
-            `;
-            document.body.appendChild(wrapper.firstElementChild);
-            modal = document.getElementById('poppies-user-sync-modal');
-        }
-        modal.classList.remove('hidden');
-        const statusBox = document.getElementById('poppies-user-sync-status-box');
-        try {
-            const res = await authFetch('/api/v1/users/sync-poppies/status');
-            const json = await res.json();
-            const d = (json && json.data) || {};
-            statusBox.innerHTML = `
-                <div><strong>Trạng thái API Key:</strong> ${d.is_configured ? '<span class="text-[#0F7B6C] font-semibold">Đã cấu hình X-UMP-User-Sync-Key</span>' : '<span class="text-[#D44C47] font-semibold">Chưa cấu hình UMP_USER_SYNC_API_KEY</span>'}</div>
-                <div><strong>Chu kỳ tự động:</strong> Mỗi ${Math.round((d.interval_seconds || 900) / 60)} phút</div>
-                <div><strong>Lần đồng bộ gần nhất:</strong> ${escapeHtml(d.last_sync_at ? formatDateTime(d.last_sync_at) : 'Chưa chạy')}</div>
-                <div><strong>Watermark:</strong> <span class="font-mono text-[11px]">${escapeHtml(d.last_watermark || '--')}</span></div>
-            `;
+            showToast(`Đã cập nhật phân quyền cho @${u.username} thành công!`, 'success');
+            closeEditUserModal();
+            loadSummaryKpis();
+            loadUsersList();
+            loadRolesMetadata();
         } catch (e) {
-            statusBox.textContent = 'Không thể tải trạng thái đồng bộ Poppies.';
+            showToast('Lỗi kết nối khi lưu thay đổi tài khoản.', 'error');
         }
     }
 
-    function closePoppiesUserSyncModal() {
-        const modal = document.getElementById('poppies-user-sync-modal');
-        if (modal) modal.classList.add('hidden');
-    }
+    function openCreateLocalUserModal() { document.getElementById('modal-create-local-user')?.classList.remove('hidden'); }
+    function closeCreateLocalUserModal() { document.getElementById('modal-create-local-user')?.classList.add('hidden'); }
 
-    async function runPoppiesUserSync(fullSync, dryRun) {
-        const username = (document.getElementById('poppies-sync-single-username')?.value || '').trim() || null;
-        const resultBox = document.getElementById('poppies-user-sync-result-box');
-        if (resultBox) {
-            resultBox.classList.remove('hidden');
-            resultBox.textContent = 'Đang kết nối Poppies ERP để đồng bộ tài khoản...';
-        }
+    async function submitCreateLocalUser(ev) {
+        ev.preventDefault();
+        const roleCode = document.getElementById('create-role-code').value;
+        const storeId = document.getElementById('create-store-id').value || null;
+        const scope = ['SUPER_ADMIN', 'HEAD_OFFICE_MANAGER', 'CS_DISPATCHER', 'MARKETING_OPS', 'FINANCE_AUDITOR'].includes(roleCode)
+            ? 'ALL_STORES'
+            : (storeId ? 'SELECTED_STORES' : 'UNASSIGNED');
         try {
-            const res = await authFetch('/api/v1/users/sync-poppies', {
+            const res = await authFetch('/api/v1/users', {
                 method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ full_sync: fullSync, dry_run: dryRun, username })
+                body: JSON.stringify({
+                    username: document.getElementById('create-username').value.trim(),
+                    full_name: document.getElementById('create-full-name').value.trim(),
+                    email: document.getElementById('create-email').value.trim(),
+                    password: document.getElementById('create-password').value,
+                    role_code: roleCode,
+                    store_scope: scope,
+                    store_id: storeId,
+                    store_ids: storeId ? [storeId] : [],
+                    primary_store_id: storeId,
+                }),
             });
             const json = await res.json();
             if (!res.ok || !json.success) {
-                const msg = (json && (json.message || json.detail)) || 'Đồng bộ thất bại.';
-                if (resultBox) resultBox.textContent = '❌ ' + msg;
-                if (typeof showToast === 'function') showToast(msg, 'error');
+                showToast(json.message || 'Không thể tạo tài khoản LOCAL.', 'error');
+                return;
+            }
+            showToast('Đã tạo tài khoản nội bộ thành công!', 'success');
+            closeCreateLocalUserModal();
+            loadSummaryKpis();
+            loadUsersList(1);
+        } catch (_) {
+            showToast('Lỗi kết nối khi tạo tài khoản.', 'error');
+        }
+    }
+
+    function openBulkAssignModal() {
+        document.getElementById('bulk-modal-count').textContent = String(usersState.selectedBulkUserIds.size);
+        document.getElementById('modal-bulk-assign')?.classList.remove('hidden');
+    }
+    function closeBulkAssignModal() { document.getElementById('modal-bulk-assign')?.classList.add('hidden'); }
+
+    async function submitBulkAssignStores() {
+        const storeId = document.getElementById('bulk-store-select')?.value;
+        const clearReview = document.getElementById('bulk-clear-scope-review')?.checked;
+        const reason = document.getElementById('bulk-assign-reason')?.value.trim() || null;
+        const userIds = Array.from(usersState.selectedBulkUserIds);
+        if (!storeId || userIds.length === 0) return;
+
+        try {
+            const res = await authFetch('/api/v1/users/bulk-assign-stores', {
+                method: 'POST',
+                body: JSON.stringify({
+                    user_ids: userIds,
+                    store_scope: 'SELECTED_STORES',
+                    store_ids: [storeId],
+                    primary_store_id: storeId,
+                    clear_scope_review: Boolean(clearReview),
+                    reason: reason,
+                }),
+            });
+            const json = await res.json();
+            if (!res.ok || !json.success) {
+                showToast(json.message || 'Gán chi nhánh hàng loạt thất bại.', 'error');
                 return;
             }
             const d = json.data || {};
-            if (typeof showToast === 'function') showToast(json.message || 'Đồng bộ thành công!', 'success');
-            if (resultBox) {
-                resultBox.textContent = JSON.stringify({
-                    mode: d.mode,
-                    dry_run: d.dry_run,
-                    fetched: d.fetched,
-                    created: d.created,
-                    updated: d.updated,
-                    password_synced: d.password_synced,
-                    deactivated: d.deactivated,
-                    reactivated: d.reactivated,
-                    skipped_inactive_new: d.skipped_inactive_new,
-                    skipped_portal_disabled: d.skipped_portal_disabled,
-                    next_updated_since: d.next_updated_since,
-                    preview: (d.preview || []).slice(0, 15)
-                }, null, 2);
-            }
-            if (!dryRun) {
-                await loadUsers();
-            }
-        } catch (e) {
-            if (resultBox) resultBox.textContent = '❌ Lỗi kết nối: ' + e.message;
+            showToast(`Đã gán chi nhánh thành công cho ${Number(d.updated_count || 0)} tài khoản!`, 'success');
+            usersState.selectedBulkUserIds.clear();
+            updateBulkSelectionUi();
+            closeBulkAssignModal();
+            loadSummaryKpis();
+            loadUsersList();
+        } catch (_) {
+            showToast('Lỗi kết nối khi gán chi nhánh hàng loạt.', 'error');
         }
     }
 
-    function renderSecurityLogs(logs) {
-        const tbody = document.getElementById('security-logs-table-body');
-        if (!logs || logs.length === 0) {
-            tbody.innerHTML = `<tr><td colspan="5" class="py-8 text-center text-gray-400">Chưa có bản ghi nhật ký nào.</td></tr>`;
-            return;
-        }
+    function openPoppiesSyncModal() { document.getElementById('modal-poppies-sync')?.classList.remove('hidden'); }
+    function closePoppiesSyncModal() { document.getElementById('modal-poppies-sync')?.classList.add('hidden'); }
 
-        let html = '';
-        logs.forEach(l => {
-            let eventBadge = `<span class="px-2 py-0.5 rounded-full bg-gray-100 text-gray-700 text-[10px] font-bold">${escapeHtml(l.event_type)}</span>`;
-            if (l.event_type === 'LOGIN_SUCCESS') {
-                eventBadge = `<span class="px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 text-[10px] font-bold">ĐĂNG NHẬP THÀNH CÔNG</span>`;
-            } else if (l.event_type === 'LOGIN_FAILED') {
-                eventBadge = `<span class="px-2 py-0.5 rounded-full bg-rose-100 text-rose-800 text-[10px] font-bold">ĐĂNG NHẬP SAI MẬT KHẨU</span>`;
-            } else if (l.event_type === 'ACCOUNT_LOCKED') {
-                eventBadge = `<span class="px-2 py-0.5 rounded-full bg-amber-100 text-amber-800 text-[10px] font-bold">KHÓA TÀI KHOẢN TỰ ĐỘNG</span>`;
-            } else if (l.event_type === 'PASSWORD_CHANGED') {
-                eventBadge = `<span class="px-2 py-0.5 rounded-full bg-blue-100 text-blue-800 text-[10px] font-bold">ĐÃ ĐỔI MẬT KHẨU</span>`;
-            }
-
-            html += `
-                <tr class="hover:bg-surface-low/50">
-                    <td class="py-2.5 px-4 text-gray-500 font-mono text-[11px]">${escapeHtml(formatDateTime(l.created_at))}</td>
-                    <td class="py-2.5 px-4 font-bold text-charcoal">@${escapeHtml(l.username || 'unknown')}</td>
-                    <td class="py-2.5 px-4">${eventBadge}</td>
-                    <td class="py-2.5 px-4 font-mono text-gray-500">${escapeHtml(l.ip_address || '--')}</td>
-                    <td class="py-2.5 px-4 text-gray-600 truncate max-w-xs text-[11px]">${escapeHtml(l.details || '--')}</td>
-                </tr>
-            `;
-        });
-        tbody.innerHTML = html;
-    }
-
-    // Initialize Page
-    document.addEventListener('DOMContentLoaded', async () => {
-        await loadStores();
-        await loadUsers();
-        await loadQuickOrderRolePermissions();
-    });
-
-    const QO_ROLE_LABELS = {
-        SUPER_ADMIN: 'Super Admin (luôn bật)',
-        CS: 'CS Điều phối đơn',
-        STORE_MANAGER: 'Cửa hàng trưởng',
-        STAFF: 'Nhân viên chi nhánh',
-    };
-    let _qoCustSyncInFlight = false;
-    let _qoRolesLoaded = false;
-
-    function _setQoRolesSaveEnabled(enabled) {
-        const btn = document.getElementById('btn-save-qo-roles');
-        if (!btn) return;
-        btn.disabled = !enabled;
-        btn.classList.toggle('opacity-50', !enabled);
-        btn.classList.toggle('cursor-not-allowed', !enabled);
-    }
-
-    async function loadQuickOrderRolePermissions() {
-        const box = document.getElementById('qo-role-checkboxes');
-        const summaryEl = document.getElementById('qo-cust-sync-summary');
-        if (!box) return;
-        _qoRolesLoaded = false;
-        _setQoRolesSaveEnabled(false);
+    async function runPoppiesUserSync() {
+        const btn = document.getElementById('btn-run-poppies-sync');
+        if (btn) btn.disabled = true;
+        const fullSync = Boolean(document.getElementById('poppies-sync-full')?.checked);
+        const includeInactive = Boolean(document.getElementById('poppies-sync-include-inactive')?.checked);
         try {
-            const res = await authFetch('/api/v1/users/quick-order-permissions');
-            if (!res.ok) {
-                if (summaryEl) summaryEl.textContent = `Không thể tải cấu hình phân quyền Tạo đơn nhanh (HTTP ${res.status}).`;
+            const res = await authFetch('/api/v1/users/sync-poppies', {
+                method: 'POST',
+                body: JSON.stringify({ full_sync: fullSync, dry_run: false, include_inactive_new: includeInactive }),
+            });
+            const json = await res.json();
+            if (!res.ok || !json.success) {
+                showToast(json.message || 'Đồng bộ Poppies thất bại.', 'error');
                 return;
             }
-            const json = await res.json().catch(() => ({}));
-            const d = (json && json.data) || {};
-            const allRoles = d.all_roles || ['SUPER_ADMIN', 'CS', 'STORE_MANAGER', 'STAFF'];
-            const allowed = new Set(d.allowed_roles || ['SUPER_ADMIN', 'CS', 'STORE_MANAGER']);
-            box.innerHTML = allRoles.map(role => {
-                const isLocked = role === 'SUPER_ADMIN';
-                const checked = isLocked || allowed.has(role);
-                return `
-                    <label class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded border border-slate-200 bg-slate-50 cursor-pointer">
-                        <input type="checkbox" class="qo-role-cb" value="${escapeHtml(role)}" ${checked ? 'checked' : ''} ${isLocked ? 'disabled' : ''}>
-                        <span class="font-medium text-[11px]">${escapeHtml(QO_ROLE_LABELS[role] || role)}</span>
-                    </label>
-                `;
-            }).join('');
-            _qoRolesLoaded = box.querySelectorAll('.qo-role-cb').length > 0;
-            _setQoRolesSaveEnabled(_qoRolesLoaded);
-
-            const cs = d.customer_sync || {};
-            if (summaryEl) {
-                const estText = (cs.haravan_total_estimate != null && Number(cs.haravan_total_estimate) > 0)
-                    ? Number(cs.haravan_total_estimate).toLocaleString('vi-VN')
-                    : 'đang ước lượng';
-                const bfLabel = cs.backfill_completed
-                    ? 'Hoàn tất backfill (sync mỗi 10 phút)'
-                    : `Đang backfill nền (${Number(cs.backfill_synced_count || 0).toLocaleString('vi-VN')}/${estText})`;
-                const errSuffix = cs.last_error ? ` · Cảnh báo sync: ${cs.last_error}` : '';
-                summaryEl.textContent = `Danh bạ tìm nhanh: ${Number(cs.active_customers_count || 0).toLocaleString('vi-VN')} khách thật (đã lọc ${Number(cs.decoy_filtered_count || 0).toLocaleString('vi-VN')} decoy) · ${bfLabel}.${errSuffix}`;
-            }
-        } catch (e) {
-            _qoRolesLoaded = false;
-            _setQoRolesSaveEnabled(false);
-            if (summaryEl) summaryEl.textContent = 'Không thể tải cấu hình phân quyền Tạo đơn nhanh.';
+            showToast(json.message || 'Đồng bộ nhân sự từ Poppies ERP thành công!', 'success');
+            closePoppiesSyncModal();
+            loadSummaryKpis();
+            loadUsersList(1);
+        } catch (_) {
+            showToast('Lỗi kết nối Poppies ERP.', 'error');
+        } finally {
+            if (btn) btn.disabled = false;
         }
     }
 
-    async function saveQuickOrderRolePermissions() {
-        const cbs = Array.from(document.querySelectorAll('.qo-role-cb'));
-        if (!_qoRolesLoaded || !cbs.length) {
-            if (typeof showToast === 'function') {
-                showToast('Chưa tải xong cấu hình phân quyền Role, không thể lưu lúc này.', 'error');
+    // Quick Order RBAC Panel
+    async function loadQuickOrderPermissionsPanel() {
+        try {
+            const res = await authFetch('/api/v1/users/quick-order-permissions');
+            if (!res.ok) return;
+            const json = await res.json();
+            const d = (json && json.data) || {};
+            usersState.qoAllowedRoles = Array.isArray(d.allowed_roles) ? d.allowed_roles : [];
+            usersState.qoAllRoles = Array.isArray(d.all_roles) ? d.all_roles : [];
+
+            const syncSum = d.customer_sync || {};
+            const sumEl = document.getElementById('qo-customer-sync-summary');
+            if (sumEl) {
+                sumEl.textContent = `Danh bạ Haravan: ${Number(syncSum.total_customers || 0).toLocaleString('vi-VN')} khách`;
             }
-            return;
-        }
-        const selected = cbs.filter(cb => cb.checked).map(cb => cb.value);
-        if (!selected.includes('SUPER_ADMIN')) selected.unshift('SUPER_ADMIN');
-        _setQoRolesSaveEnabled(false);
+
+            const canEdit = window.can('users.manage');
+            const box = document.getElementById('qo-roles-checkboxes');
+            if (box) {
+                box.innerHTML = usersState.qoAllRoles.map(rc => {
+                    const checked = usersState.qoAllowedRoles.includes(rc) ? 'checked' : '';
+                    return `
+                        <label class="inline-flex items-center space-x-2 px-3 py-1.5 rounded-xl bg-slate-50 border border-slate-200 cursor-pointer">
+                            <input type="checkbox" class="qo-role-chk rounded border-slate-300 text-emerald-600" value="${escapeHtml(rc)}" ${checked} ${canEdit ? '' : 'disabled'} />
+                            <span class="font-bold text-slate-800">${escapeHtml(rc)}</span>
+                        </label>
+                    `;
+                }).join('');
+            }
+        } catch (_) {}
+    }
+
+    async function saveQuickOrderPermissions() {
+        const selected = Array.from(document.querySelectorAll('.qo-role-chk:checked')).map(el => el.value);
         try {
             const res = await authFetch('/api/v1/users/quick-order-permissions', {
                 method: 'PATCH',
-                headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({ allowed_roles: selected }),
             });
-            const json = await res.json().catch(() => ({}));
+            const json = await res.json();
             if (!res.ok || !json.success) {
-                if (typeof showToast === 'function') showToast((json && (json.message || json.detail)) || 'Lưu phân quyền thất bại.', 'error');
+                showToast(json.message || 'Không thể lưu cấu hình Tạo đơn nhanh.', 'error');
                 return;
             }
-            if (typeof showToast === 'function') showToast('Đã lưu phân quyền Tạo đơn nhanh theo Role!', 'success');
-            await loadQuickOrderRolePermissions();
-        } catch (e) {
-            if (typeof showToast === 'function') showToast('Lỗi kết nối: ' + e.message, 'error');
-        } finally {
-            _setQoRolesSaveEnabled(_qoRolesLoaded);
+            showToast('Đã lưu phân quyền Tạo đơn nhanh thành công!', 'success');
+        } catch (_) {
+            showToast('Lỗi kết nối khi lưu phân quyền Tạo đơn nhanh.', 'error');
         }
     }
 
-    async function triggerCustomerDirectorySync(action) {
-        if (_qoCustSyncInFlight) return;
-        _qoCustSyncInFlight = true;
-        const seedBtn = document.getElementById('btn-qo-sync-seed');
-        const incBtn = document.getElementById('btn-qo-sync-inc');
-        if (seedBtn) seedBtn.disabled = true;
-        if (incBtn) incBtn.disabled = true;
-        if (typeof showToast === 'function') showToast('Đang chạy đồng bộ danh bạ khách hàng Haravan...', 'info');
+    async function triggerHaravanCustomersSync() {
         try {
-            const res = await authFetch('/api/v1/haravan/customers/sync-trigger', {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ action, max_pages: 8 }),
-            });
-            const json = await res.json().catch(() => ({}));
-            if (!res.ok || !json.success) {
-                if (typeof showToast === 'function') showToast((json && (json.message || json.detail)) || 'Đồng bộ thất bại.', 'error');
-                return;
+            const res = await authFetch('/api/v1/haravan/customers/sync-trigger', { method: 'POST' });
+            const json = await res.json();
+            if (res.ok && json.success) {
+                showToast(json.message || 'Đã kích hoạt đồng bộ danh bạ khách Haravan!', 'success');
+                loadQuickOrderPermissionsPanel();
+            } else {
+                showToast(json.message || 'Không thể đồng bộ khách Haravan.', 'error');
             }
-            if (typeof showToast === 'function') showToast(json.message || 'Đồng bộ khách hàng thành công!', 'success');
-            await loadQuickOrderRolePermissions();
-        } catch (e) {
-            if (typeof showToast === 'function') showToast('Lỗi kết nối: ' + e.message, 'error');
-        } finally {
-            _qoCustSyncInFlight = false;
-            if (seedBtn) seedBtn.disabled = false;
-            if (incBtn) incBtn.disabled = false;
+        } catch (_) {
+            showToast('Lỗi kết nối Haravan.', 'error');
         }
     }
+
+    // TAB 2: ROLE MATRIX MASTER-DETAIL
+    function renderRolesMasterDetail() {
+        const listEl = document.getElementById('roles-master-list');
+        if (!listEl) return;
+        if (!usersState.roles.length) {
+            listEl.innerHTML = '<div class="text-xs text-slate-400 py-6 text-center">Chưa có dữ liệu vai trò.</div>';
+            return;
+        }
+        listEl.innerHTML = usersState.roles.map(r => {
+            const active = r.code === usersState.selectedRoleCode;
+            return `
+                <button type="button" data-code="${escapeHtml(r.code)}" onclick="selectRoleForMatrix(this.dataset.code)" class="w-full text-left p-3 rounded-2xl border transition-all ${active ? 'bg-emerald-50/70 border-emerald-400 ring-1 ring-emerald-500' : 'bg-white border-slate-200 hover:bg-slate-50'}">
+                    <div class="flex items-center justify-between gap-2">
+                        <span class="font-bold text-xs text-slate-900">${escapeHtml(r.name_vi)}</span>
+                        ${r.is_immutable ? '<span class="text-[10px] px-1.5 py-0.5 rounded bg-slate-200 text-slate-700 font-bold">🔒 Bất biến</span>' : `<span class="text-[10px] font-mono text-slate-500">Rank ${Number(r.role_rank)}</span>`}
+                    </div>
+                    <div class="flex items-center justify-between text-[11px] text-slate-500 mt-1">
+                        <span class="font-mono">${escapeHtml(r.code)}</span>
+                        <span class="font-semibold text-emerald-700">${Number(r.active_users_count || 0)} nhân sự</span>
+                    </div>
+                </button>
+            `;
+        }).join('');
+
+        const role = usersState.roles.find(r => r.code === usersState.selectedRoleCode) || usersState.roles[0];
+        if (!role) return;
+        usersState.selectedRoleCode = role.code;
+        usersState.roleDraftPermissions = new Set(role.permissions || []);
+        renderRoleCapabilitiesDetail(role);
+    }
+
+    function selectRoleForMatrix(code) {
+        usersState.selectedRoleCode = code;
+        renderRolesMasterDetail();
+    }
+
+    function renderRoleCapabilitiesDetail(role) {
+        const canEditMatrix = window.can('system.admin') && !role.is_immutable;
+        document.getElementById('role-detail-title').textContent = role.name_vi;
+        const badge = document.getElementById('role-detail-badge');
+        if (badge) {
+            badge.textContent = `${role.code} • Rank ${Number(role.role_rank)}`;
+            badge.classList.remove('hidden');
+        }
+        document.getElementById('role-detail-meta').textContent = `Phạm vi cho phép: ${(role.allowed_scopes || []).join(', ')} • ${Number(role.active_users_count || 0)} tài khoản đang hoạt động`;
+        document.getElementById('role-readonly-pill')?.classList.toggle('hidden', canEditMatrix);
+        document.getElementById('btn-save-role-matrix')?.classList.toggle('hidden', !canEditMatrix);
+
+        const grouped = {};
+        usersState.capabilities.forEach(c => {
+            if (!grouped[c.domain]) grouped[c.domain] = [];
+            grouped[c.domain].push(c);
+        });
+
+        const container = document.getElementById('role-capabilities-container');
+        container.innerHTML = Object.keys(grouped).map(dom => `
+            <div class="rounded-2xl border border-slate-200/80 overflow-hidden">
+                <div class="px-4 py-2 bg-slate-50 border-b border-slate-200/80 text-xs font-extrabold text-slate-800">
+                    ${escapeHtml(DOMAIN_LABELS_VI[dom] || dom)}
+                </div>
+                <div class="divide-y divide-slate-100">
+                    ${grouped[dom].map(cap => {
+                        const checked = usersState.roleDraftPermissions.has(cap.key);
+                        const locked = Boolean(cap.it_locked) || !canEditMatrix;
+                        return `
+                            <label class="flex items-start justify-between gap-3 px-4 py-2.5 text-xs ${locked ? 'opacity-80' : 'hover:bg-slate-50 cursor-pointer'}">
+                                <div class="flex items-start space-x-2.5">
+                                    <input type="checkbox" data-cap="${escapeHtml(cap.key)}" ${checked ? 'checked' : ''} ${locked ? 'disabled' : ''} onchange="onToggleRoleCapability(this.dataset.cap, this.checked)" class="mt-0.5 rounded border-slate-300 text-emerald-600 focus:ring-emerald-500" />
+                                    <div>
+                                        <div class="font-bold text-slate-900 flex items-center gap-1.5 flex-wrap">
+                                            <span>${escapeHtml(cap.name_vi)}</span>
+                                            ${cap.it_locked ? '<span class="px-1.5 py-0.5 rounded bg-rose-50 text-rose-700 border border-rose-200 text-[10px] font-bold">🔒 Khóa IT</span>' : ''}
+                                        </div>
+                                        <div class="text-[11px] text-slate-500 mt-0.5">
+                                            <code class="font-mono text-slate-600">${escapeHtml(cap.key)}</code>
+                                            ${cap.implies && cap.implies.length ? ` • Bao gồm: ${cap.implies.map(escapeHtml).join(', ')}` : ''}
+                                        </div>
+                                    </div>
+                                </div>
+                                <span class="px-2 py-0.5 rounded-full text-[10px] font-mono font-bold shrink-0 ${cap.scope_mode === 'GLOBAL_ONLY' ? 'bg-amber-50 text-amber-800 border border-amber-200' : 'bg-blue-50 text-blue-700 border border-blue-200'}">${escapeHtml(cap.scope_mode)}</span>
+                            </label>
+                        `;
+                    }).join('')}
+                </div>
+            </div>
+        `).join('');
+    }
+
+    function onToggleRoleCapability(capKey, isChecked) {
+        if (isChecked) {
+            usersState.roleDraftPermissions.add(capKey);
+            const capObj = usersState.capabilities.find(c => c.key === capKey);
+            if (capObj && Array.isArray(capObj.implies)) {
+                capObj.implies.forEach(imp => usersState.roleDraftPermissions.add(imp));
+            }
+        } else {
+            usersState.roleDraftPermissions.delete(capKey);
+        }
+        const role = usersState.roles.find(r => r.code === usersState.selectedRoleCode);
+        if (role) renderRoleCapabilitiesDetail(role);
+    }
+
+    function openBlastRadiusModal() {
+        const role = usersState.roles.find(r => r.code === usersState.selectedRoleCode);
+        if (!role) return;
+        const orig = new Set(role.permissions || []);
+        const draft = usersState.roleDraftPermissions;
+        const added = Array.from(draft).filter(x => !orig.has(x));
+        const removed = Array.from(orig).filter(x => !draft.has(x));
+
+        const box = document.getElementById('blast-radius-summary');
+        box.innerHTML = `
+            <div>Vai trò chỉnh sửa: <strong>${escapeHtml(role.name_vi)} (${escapeHtml(role.code)})</strong></div>
+            <div>Số nhân sự đang hoạt động bị ảnh hưởng: <strong>${Number(role.active_users_count || 0)} tài khoản</strong></div>
+            <div>Quyền thêm mới (${added.length}): <span class="font-mono text-[11px]">${added.length ? added.map(escapeHtml).join(', ') : 'Không có'}</span></div>
+            <div>Quyền thu hồi (${removed.length}): <span class="font-mono text-[11px]">${removed.length ? removed.map(escapeHtml).join(', ') : 'Không có'}</span></div>
+            <div class="text-[11px] text-amber-800 pt-1 border-t border-amber-200">Lưu ý: Thu hồi quyền nhạy cảm sẽ tự động đăng xuất toàn bộ phiên của các nhân sự thuộc vai trò này.</div>
+        `;
+        document.getElementById('blast-radius-reason').value = '';
+        document.getElementById('modal-blast-radius')?.classList.remove('hidden');
+    }
+
+    function closeBlastRadiusModal() { document.getElementById('modal-blast-radius')?.classList.add('hidden'); }
+
+    async function confirmSaveRoleMatrix() {
+        const role = usersState.roles.find(r => r.code === usersState.selectedRoleCode);
+        if (!role) return;
+        const reason = document.getElementById('blast-radius-reason').value.trim();
+        if (!reason) {
+            showToast('Vui lòng nhập lý do thay đổi ma trận quyền.', 'error');
+            return;
+        }
+        try {
+            const res = await authFetch(`/api/v1/users/roles/${encodeURIComponent(role.code)}/permissions`, {
+                method: 'PUT',
+                body: JSON.stringify({
+                    permissions: Array.from(usersState.roleDraftPermissions),
+                    reason: reason,
+                }),
+            });
+            const json = await res.json();
+            if (!res.ok || !json.success) {
+                showToast(json.message || 'Không thể cập nhật ma trận quyền.', 'error');
+                return;
+            }
+            const d = json.data || {};
+            showToast(`Đã cập nhật ma trận ${role.code}${d.sessions_killed ? ` (đã thu hồi ${d.sessions_killed} phiên)` : ''}!`, 'success');
+            closeBlastRadiusModal();
+            await loadRolesMetadata();
+            renderRolesMasterDetail();
+        } catch (_) {
+            showToast('Lỗi kết nối khi lưu ma trận quyền.', 'error');
+        }
+    }
+
+    // TAB 3: AUDIT LOGS
+    async function loadRbacAuditLogs(page = 1) {
+        const params = new URLSearchParams({ page: String(page), page_size: '30' });
+        const search = document.getElementById('rbac-audit-search')?.value.trim();
+        const targetType = document.getElementById('rbac-audit-target-type')?.value;
+        const action = document.getElementById('rbac-audit-action')?.value.trim();
+        if (search) params.set('search', search);
+        if (targetType) params.set('target_type', targetType);
+        if (action) params.set('action', action);
+
+        try {
+            const res = await authFetch('/api/v1/users/rbac-audit-logs?' + params.toString());
+            const json = await res.json();
+            const items = (json && json.data && Array.isArray(json.data.items)) ? json.data.items : [];
+            const tbody = document.getElementById('rbac-audit-tbody');
+            if (!tbody) return;
+            tbody.innerHTML = items.length ? items.map(r => `
+                <tr class="hover:bg-slate-50">
+                    <td class="py-2.5 px-3 font-mono text-[11px] text-slate-500 whitespace-nowrap">${r.created_at ? escapeHtml(new Date(r.created_at).toLocaleString('vi-VN')) : '--'}</td>
+                    <td class="py-2.5 px-3 font-bold text-slate-800">${escapeHtml(r.actor_username || '--')}</td>
+                    <td class="py-2.5 px-3"><span class="px-2 py-0.5 rounded bg-slate-100 font-mono text-[10px] font-bold text-slate-800">${escapeHtml(r.action)}</span></td>
+                    <td class="py-2.5 px-3 text-slate-700"><span class="font-mono text-[10px] text-slate-400">${escapeHtml(r.target_type)}</span> ${escapeHtml(r.target_label || r.target_id || '')}</td>
+                    <td class="py-2.5 px-3 font-mono text-[10px] text-slate-600 max-w-xs truncate" title="${escapeHtml(JSON.stringify({ before: r.before_json, after: r.after_json }))}">${escapeHtml(JSON.stringify(r.after_json || {}))}</td>
+                    <td class="py-2.5 px-3 text-[11px] text-slate-500">${escapeHtml(r.reason || '--')} <span class="font-mono text-[10px] text-slate-400">${escapeHtml(r.ip_address || '')}</span></td>
+                </tr>
+            `).join('') : '<tr><td colspan="6" class="py-8 text-center text-slate-400">Chưa có nhật ký RBAC nào.</td></tr>';
+        } catch (_) {}
+    }
+
+    async function loadSecurityLogs() {
+        try {
+            const res = await authFetch('/api/v1/users/security-logs?limit=50');
+            const json = await res.json();
+            const items = (json && Array.isArray(json.data)) ? json.data : [];
+            const tbody = document.getElementById('security-logs-tbody');
+            if (!tbody) return;
+            tbody.innerHTML = items.length ? items.map(r => `
+                <tr class="hover:bg-slate-50">
+                    <td class="py-2.5 px-3 font-mono text-[11px] text-slate-500 whitespace-nowrap">${r.created_at ? escapeHtml(new Date(r.created_at).toLocaleString('vi-VN')) : '--'}</td>
+                    <td class="py-2.5 px-3 font-mono font-bold text-slate-800">${escapeHtml(r.event_type)}</td>
+                    <td class="py-2.5 px-3 font-semibold text-slate-700">${escapeHtml(r.username || '--')}</td>
+                    <td class="py-2.5 px-3 font-mono text-slate-500">${escapeHtml(r.ip_address || '--')}</td>
+                    <td class="py-2.5 px-3 font-mono text-[10px] text-slate-500 max-w-sm truncate">${escapeHtml(JSON.stringify(r.details || {}))}</td>
+                </tr>
+            `).join('') : '<tr><td colspan="5" class="py-8 text-center text-slate-400">Chưa có sự kiện bảo mật.</td></tr>';
+        } catch (_) {}
+    }
+
+    function exportRbacAuditCsv() {
+        const params = new URLSearchParams();
+        const search = document.getElementById('rbac-audit-search')?.value.trim();
+        const targetType = document.getElementById('rbac-audit-target-type')?.value;
+        const action = document.getElementById('rbac-audit-action')?.value.trim();
+        if (search) params.set('search', search);
+        if (targetType) params.set('target_type', targetType);
+        if (action) params.set('action', action);
+        const qs = params.toString();
+        window.location.href = '/api/v1/users/rbac-audit-logs/export' + (qs ? '?' + qs : '');
+    }
+
+    document.addEventListener('DOMContentLoaded', async () => {
+        await Promise.all([
+            loadSummaryKpis(),
+            loadStoresMetadata(),
+            loadRolesMetadata(),
+            loadQuickOrderPermissionsPanel(),
+        ]);
+        await loadUsersList(1);
+    });
 </script>
 {% endblock %}

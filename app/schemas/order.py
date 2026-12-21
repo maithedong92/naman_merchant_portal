@@ -105,6 +105,7 @@ class OrderStatusUpdateSchema(BaseModel):
 
 class OrderFilterParams(BaseModel):
     store_id: Optional[str] = None
+    store_ids: Optional[List[str]] = None
     store_code: Optional[str] = None
     channel_id: Optional[str] = None
     channel_code: Optional[str] = None
@@ -124,4 +125,4 @@ class OrderSummaryResponse(BaseModel):
     delivering_count: int = 0
     delivered_today_count: int = 0
     cancelled_today_count: int = 0
-    revenue_today: float = 0.0
+    revenue_today: Optional[float] = 0.0

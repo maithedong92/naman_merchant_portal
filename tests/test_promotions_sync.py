@@ -897,13 +897,18 @@ async def test_promotions_api_rbac_and_web_routes(promo_db):
                 assert web_anon.status_code == 302
                 assert web_anon.headers["location"].startswith("/admin/login")
 
-                # 1. STAFF blocked (403 on API, 302 redirect on Web)
+                # 1. STAFF: scoped read (200, only 10001 mappings), mutations blocked (403); Web /admin/promotions renders 200 read-only (promotions.view)
                 active_user["u"] = _make_user(uid="u-staff", username="staff1", role=UserRole.STAFF, is_superuser=False, store_id=st10001_id)
-                assert (await ac.get("/api/v1/promotions/summary")).status_code == 403
-                assert (await ac.get("/api/v1/promotions")).status_code == 403
+                assert (await ac.get("/api/v1/promotions/summary")).status_code == 200
+                staff_list = await ac.get("/api/v1/promotions")
+                assert staff_list.status_code == 200
+                staff_mappings = staff_list.json()["data"]["items"][0]["mappings"]
+                assert [m["store_code"] for m in staff_mappings] == ["10001"]
+                assert (await ac.put("/api/v1/promotions/settings", json={"auto_sync_enabled": True})).status_code == 403
+                assert (await ac.post("/api/v1/promotions/KM_API_1/sync", json={"dry_run": True})).status_code == 403
                 web_staff = await ac.get("/admin/promotions", follow_redirects=False)
-                assert web_staff.status_code == 302
-                assert web_staff.headers["location"] == "/admin/orders"
+                assert web_staff.status_code == 200
+                assert "Quản Lý Đồng Bộ Khuyến Mãi" in web_staff.text
 
                 # 2. Branch STORE_MANAGER: reads allowed (mappings scoped to 10001), mutations blocked (403)
                 active_user["u"] = _make_user(uid="u-bm", username="bm1", role=UserRole.STORE_MANAGER, is_superuser=False, store_id=st10001_id)

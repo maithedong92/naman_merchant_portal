@@ -636,15 +636,16 @@ def test_web_router_invalid_cookie_clears_cookie_and_staff_redirects(client):
         app.dependency_overrides[get_optional_db] = lambda: failing_db
         client.cookies.set("naman_access_token", bad_ver_token)
         res_db_err = client.get("/admin", follow_redirects=False)
-        assert res_db_err.status_code == 302
-        assert "/admin/login" in res_db_err.headers["location"]
+        assert res_db_err.status_code == 503
+        assert "naman_access_token" not in res_db_err.headers.get("set-cookie", "")
     finally:
         client.cookies.clear()
         app.dependency_overrides.clear()
 
-    # STAFF & READ_ONLY redirected server-side from /admin -> /admin/orders
+    # Assigned branch STAFF & READ_ONLY (with store_id) redirected server-side from /admin -> /admin/orders
+    st_web = Store(id="st-web-1", code="10001", name="Thảo Điền", is_active=True)
     for role in (UserRole.STAFF, UserRole.READ_ONLY):
-        usr = _user(uid=f"web-{role.value}", username=f"web_{role.value}", role=role)
+        usr = _user(uid=f"web-{role.value}", username=f"web_{role.value}", role=role, store_id="st-web-1", store=st_web)
         with patch("app.web.router._get_authenticated_web_user", new=AsyncMock(return_value=usr)):
             res_admin = client.get("/admin", follow_redirects=False)
             assert res_admin.status_code == 302

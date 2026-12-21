@@ -30,12 +30,14 @@
             </div>
 
             <!-- Export CSV Button -->
+            {% if can is defined and can('reports.export') %}
             <div class="flex items-center space-x-2 shrink-0">
-                <button onclick="exportReconciliationCsv()" class="px-3 py-1.5 rounded text-xs font-medium bg-[#2F3437] text-white hover:bg-[#474C50] shadow-2xs transition-colors inline-flex items-center space-x-1.5">
+                <button id="btn-export-reconciliation" onclick="exportReconciliationCsv()" class="px-3 py-1.5 rounded text-xs font-medium bg-[#2F3437] text-white hover:bg-[#474C50] shadow-2xs transition-colors inline-flex items-center space-x-1.5">
                     <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 10v6m0 0l-3-3m3 3l3-3m2 8H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z"/></svg>
                     <span>Xuất Excel / CSV</span>
                 </button>
             </div>
+            {% endif %}
         </div>
     </div>
 
@@ -80,16 +82,11 @@
                     </select>
                 </div>
 
-                <!-- Store Filter -->
+                <!-- Store Filter (3-Mode Selector populated dynamically from AuthContext SSOT) -->
                 <div class="flex items-center space-x-1.5">
                     <span class="text-xs text-[#787774]">Chi nhánh:</span>
                     <select id="filter-store-code" onchange="onFilterChange()" class="px-2 py-1 rounded border border-[#E9E9E7] text-xs text-[#37352F] bg-white focus:outline-none focus:border-[#2F3437] cursor-pointer">
-                        <option value="">Tất cả 5 chi nhánh Nam An</option>
-                        <option value="10001">21 Thảo Điền, TP. Thủ Đức (10001)</option>
-                        <option value="10004">46 Hưng Phúc, Q.7 (10004)</option>
-                        <option value="10005">17 Mai Chí Thọ, TP. Thủ Đức (10005)</option>
-                        <option value="10006">303 Nguyễn Văn Trỗi, Tân Bình (10006)</option>
-                        <option value="10008">Kho Online Ecom (10008)</option>
+                        <option value="">Đang tải phạm vi...</option>
                     </select>
                 </div>
             </div>
@@ -103,10 +100,11 @@
         </div>
     </div>
 
-    <!-- 4 Main Financial KPI Cards -->
+    <!-- KPI Cards (Financial cards strictly gated by reports.view_financial) -->
     <div class="grid grid-cols-2 lg:grid-cols-4 gap-3">
+        {% if can is defined and can('reports.view_financial') %}
         <!-- KPI 1: Gross Revenue -->
-        <div class="bg-white p-3.5 rounded-lg border border-[#E9E9E7] shadow-2xs">
+        <div id="kpi-card-gross" class="bg-white p-3.5 rounded-lg border border-[#E9E9E7] shadow-2xs">
             <div class="flex items-center justify-between">
                 <span class="text-[11px] font-medium text-[#787774]">Doanh thu gộp (Gross)</span>
                 <span class="text-xs">💰</span>
@@ -119,7 +117,7 @@
         </div>
 
         <!-- KPI 2: Estimated Net Payout -->
-        <div class="bg-white p-3.5 rounded-lg border border-[#E9E9E7] shadow-2xs">
+        <div id="kpi-card-net" class="bg-white p-3.5 rounded-lg border border-[#E9E9E7] shadow-2xs">
             <div class="flex items-center justify-between">
                 <span class="text-[11px] font-medium text-[#787774]">Thực nhận ước tính (Net)</span>
                 <span class="text-xs">🏦</span>
@@ -129,6 +127,7 @@
                 <span>Phí sàn (~20%): <strong id="kpi-commission" class="text-[#D44C47] font-medium">0 ₫</strong></span>
             </div>
         </div>
+        {% endif %}
 
         <!-- KPI 3: Orders Volume & Completion -->
         <div class="bg-white p-3.5 rounded-lg border border-[#E9E9E7] shadow-2xs">
@@ -146,13 +145,17 @@
             </div>
         </div>
 
-        <!-- KPI 4: AOV & Cancellation Rate -->
+        <!-- KPI 4: AOV (Financial) / Cancellation Summary (Operational) -->
         <div class="bg-white p-3.5 rounded-lg border border-[#E9E9E7] shadow-2xs">
             <div class="flex items-center justify-between">
-                <span class="text-[11px] font-medium text-[#787774]">Giá trị đơn TB (AOV)</span>
+                <span class="text-[11px] font-medium text-[#787774]">{% if can is defined and can('reports.view_financial') %}Giá trị đơn TB (AOV){% else %}Tỷ lệ hủy đơn{% endif %}</span>
                 <span class="text-xs">📊</span>
             </div>
+            {% if can is defined and can('reports.view_financial') %}
             <div id="kpi-aov" class="mt-2 text-xl font-semibold text-[#37352F]">0 ₫</div>
+            {% else %}
+            <div id="kpi-cancellation-rate-main" class="mt-2 text-xl font-semibold text-[#D44C47]">0%</div>
+            {% endif %}
             <div class="mt-1 text-[11px] text-[#787774] flex items-center justify-between">
                 <span>Hủy: <strong id="kpi-cancelled-orders" class="text-[#D44C47] font-medium">0</strong></span>
                 <span>Tỷ lệ: <strong id="kpi-cancellation-rate" class="text-[#D44C47] font-medium">0%</strong></span>
@@ -162,12 +165,12 @@
 
     <!-- Charts Row: Trend Line + Channel Doughnut -->
     <div class="grid grid-cols-1 lg:grid-cols-12 gap-4">
-        <!-- Daily Revenue Trend (7 cols) -->
+        <!-- Daily Trend (7 cols) -->
         <div class="lg:col-span-7 bg-white rounded-lg border border-[#E9E9E7] p-4 shadow-2xs flex flex-col justify-between">
             <div class="flex items-center justify-between mb-3">
                 <div>
-                    <h3 class="text-xs font-semibold text-[#37352F]">Xu Hướng Doanh Thu Theo Ngày</h3>
-                    <p class="text-[11px] text-[#787774]">Biểu đồ đối soát doanh số và số lượng đơn hàng</p>
+                    <h3 id="trend-chart-title" class="text-xs font-semibold text-[#37352F]">{% if can is defined and can('reports.view_financial') %}Xu Hướng Doanh Thu Theo Ngày{% else %}Xu Hướng Sản Lượng Đơn Theo Ngày{% endif %}</h3>
+                    <p id="trend-chart-subtitle" class="text-[11px] text-[#787774]">{% if can is defined and can('reports.view_financial') %}Biểu đồ đối soát doanh số và số lượng đơn hàng{% else %}Biểu đồ sản lượng đơn hàng vận hành theo ngày{% endif %}</p>
                 </div>
             </div>
             <div class="relative h-60 w-full">
@@ -175,11 +178,11 @@
             </div>
         </div>
 
-        <!-- Channel Revenue Share Doughnut (5 cols) -->
+        <!-- Channel Share Doughnut (5 cols) -->
         <div class="lg:col-span-5 bg-white rounded-lg border border-[#E9E9E7] p-4 shadow-2xs flex flex-col justify-between">
             <div class="flex items-center justify-between mb-3">
                 <div>
-                    <h3 class="text-xs font-semibold text-[#37352F]">Tỷ Trọng Doanh Thu Theo Sàn</h3>
+                    <h3 id="channel-chart-title" class="text-xs font-semibold text-[#37352F]">{% if can is defined and can('reports.view_financial') %}Tỷ Trọng Doanh Thu Theo Sàn{% else %}Tỷ Trọng Đơn Hàng Theo Sàn{% endif %}</h3>
                     <p class="text-[11px] text-[#787774]">ShopeeFood vs GrabMart vs ShopeeMart</p>
                 </div>
             </div>
@@ -191,16 +194,17 @@
 
     <!-- Store Comparison Breakdown Cards -->
     <div class="bg-white rounded-lg border border-[#E9E9E7] p-4 shadow-2xs">
-        <h3 class="text-xs font-semibold text-[#37352F] mb-0.5">Hiệu Suất Theo 4 Chi Nhánh Nam An</h3>
-        <p class="text-[11px] text-[#787774] mb-3">So sánh doanh thu và tỷ trọng đóng góp của từng cửa hàng</p>
+        <h3 class="text-xs font-semibold text-[#37352F] mb-0.5">Hiệu Suất Theo Chi Nhánh Nam An</h3>
+        <p class="text-[11px] text-[#787774] mb-3">{% if can is defined and can('reports.view_financial') %}So sánh doanh thu và tỷ trọng đóng góp của từng cửa hàng{% else %}So sánh sản lượng đơn vận hành của các chi nhánh được phân quyền{% endif %}</p>
 
         <div class="grid grid-cols-2 lg:grid-cols-4 gap-3" id="store-performance-cards">
             <!-- Populated dynamically -->
         </div>
     </div>
 
+    {% if can is defined and can('reports.view_financial') %}
     <!-- Financial Reconciliation Ledger Table -->
-    <div class="bg-white rounded-lg border border-[#E9E9E7] p-4 shadow-2xs space-y-3">
+    <div id="reconciliation-ledger-section" class="bg-white rounded-lg border border-[#E9E9E7] p-4 shadow-2xs space-y-3">
         <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
             <div>
                 <h3 class="text-xs font-semibold text-[#37352F]">Sổ Đối Soát Dòng Tiền Đơn Hàng Chi Tiết</h3>
@@ -252,6 +256,7 @@
             </div>
         </div>
     </div>
+    {% endif %}
 
 </div>
 {% endblock %}
@@ -329,47 +334,84 @@
         loadAllReportData();
     }
 
-    function hasReportsGlobalAccess(user) {
-        if (!user || !user.role) return false;
-        return (
-            user.role === 'SUPER_ADMIN'
-            || Boolean(user.is_superuser)
-            || user.role === 'CS'
-            || (!user.store_code && user.role !== 'STAFF')
-        );
-    }
+    const DEFAULT_REPORT_STORES = [
+        { code: '10001', name: '21 Thảo Điền, TP. Thủ Đức (10001)' },
+        { code: '10004', name: '46 Hưng Phúc, Q.7 (10004)' },
+        { code: '10005', name: '17 Mai Chí Thọ, TP. Thủ Đức (10005)' },
+        { code: '10006', name: '303 Nguyễn Văn Trỗi, Tân Bình (10006)' },
+        { code: '10008', name: 'Kho Online Ecom (10008)' }
+    ];
 
-    function setupReportsStoreScoping(userArg) {
-        const user = userArg || (typeof TokenManager !== 'undefined' ? TokenManager.getUser() : {});
-        if (!user || !user.role) return false;
-        const hasGlobal = hasReportsGlobalAccess(user);
+    async function setupReportsStoreScoping() {
+        const scope = typeof window.currentStoreScope === 'function' ? window.currentStoreScope() : {};
         const prevStore = reportFilters.store_code;
         const storeSelectEl = document.getElementById('filter-store-code');
+        if (!storeSelectEl) return false;
 
-        if (!hasGlobal && user.store_code) {
-            reportFilters.store_code = user.store_code;
-            if (storeSelectEl) {
-                storeSelectEl.value = user.store_code;
-                storeSelectEl.disabled = true;
-                storeSelectEl.classList.add('opacity-75', 'cursor-not-allowed');
-            }
-        } else if (storeSelectEl) {
+        let stores = Array.isArray(scope.allowed_stores) && scope.allowed_stores.length > 0
+            ? scope.allowed_stores
+            : [];
+
+        if (scope.store_scope === 'ALL_STORES' && stores.length === 0) {
+            try {
+                const res = await authFetch('/api/v1/stores');
+                if (res.ok) {
+                    const json = await res.json();
+                    if (json.success && Array.isArray(json.data) && json.data.length > 0) {
+                        stores = json.data;
+                    }
+                }
+            } catch (_) {}
+            if (stores.length === 0) stores = DEFAULT_REPORT_STORES;
+        }
+
+        const mode = scope.selector_mode || 'ALL_STORES';
+        let optsHtml = '';
+        if (mode === 'ALL_STORES') {
+            optsHtml += '<option value="">Tất cả chi nhánh Nam An</option>';
+            stores.forEach(s => {
+                optsHtml += `<option value="${escapeHtml(s.code)}">${escapeHtml(s.name || s.code)} (${escapeHtml(s.code)})</option>`;
+            });
+            storeSelectEl.innerHTML = optsHtml;
             storeSelectEl.disabled = false;
             storeSelectEl.classList.remove('opacity-75', 'cursor-not-allowed');
+            if (!reportFilters.store_code) storeSelectEl.value = '';
+        } else if (mode === 'MULTI_BOUNDED') {
+            optsHtml += `<option value="">Tất cả ${stores.length} chi nhánh được gán</option>`;
+            stores.forEach(s => {
+                optsHtml += `<option value="${escapeHtml(s.code)}">${escapeHtml(s.name || s.code)} (${escapeHtml(s.code)})</option>`;
+            });
+            storeSelectEl.innerHTML = optsHtml;
+            storeSelectEl.disabled = false;
+            storeSelectEl.classList.remove('opacity-75', 'cursor-not-allowed');
+            if (reportFilters.store_code && !stores.some(s => String(s.code) === String(reportFilters.store_code))) {
+                reportFilters.store_code = '';
+            }
+            storeSelectEl.value = reportFilters.store_code || '';
+        } else {
+            const singleCode = scope.primary_store_code || (stores[0] && stores[0].code) || '';
+            const singleName = (stores[0] && stores[0].name) || (singleCode ? `Chi nhánh ${singleCode}` : 'Chưa gán chi nhánh');
+            storeSelectEl.innerHTML = singleCode
+                ? `<option value="${escapeHtml(singleCode)}">${escapeHtml(singleName)} (${escapeHtml(singleCode)})</option>`
+                : '<option value="">Chưa gán chi nhánh</option>';
+            reportFilters.store_code = singleCode;
+            storeSelectEl.value = singleCode;
+            storeSelectEl.disabled = true;
+            storeSelectEl.classList.add('opacity-75', 'cursor-not-allowed');
         }
         return prevStore !== reportFilters.store_code;
     }
 
     function onFilterChange() {
         reportFilters.channel_code = document.getElementById('filter-channel-code').value;
-        const user = (typeof TokenManager !== 'undefined' ? TokenManager.getUser() : {});
-        const hasGlobal = hasReportsGlobalAccess(user);
-        if (user && user.role && !hasGlobal && user.store_code) {
-            reportFilters.store_code = user.store_code;
-            const storeSelectEl = document.getElementById('filter-store-code');
-            if (storeSelectEl) storeSelectEl.value = user.store_code;
-        } else {
-            reportFilters.store_code = document.getElementById('filter-store-code').value;
+        const scope = typeof window.currentStoreScope === 'function' ? window.currentStoreScope() : {};
+        const storeSelectEl = document.getElementById('filter-store-code');
+        if (scope.selector_mode === 'SINGLE_LOCKED') {
+            const singleCode = scope.primary_store_code || '';
+            reportFilters.store_code = singleCode;
+            if (storeSelectEl) storeSelectEl.value = singleCode;
+        } else if (storeSelectEl) {
+            reportFilters.store_code = storeSelectEl.value;
         }
         reportFilters.page = 1;
         loadAllReportData();
@@ -448,24 +490,30 @@
     }
 
     function renderAnalytics(data) {
-        const sum = data.summary;
+        const sum = data.summary || {};
+        const canFinancial = window.can('reports.view_financial');
 
-        // KPI values
-        document.getElementById('kpi-gross-revenue').textContent = formatVND(sum.total_gross_revenue);
-        document.getElementById('kpi-subtotal').textContent = formatVND(sum.total_subtotal);
-        document.getElementById('kpi-delivery-fee').textContent = formatVND(sum.total_delivery_fees);
+        const setText = (id, txt) => {
+            const el = document.getElementById(id);
+            if (el) el.textContent = txt;
+        };
 
-        document.getElementById('kpi-net-payout').textContent = formatVND(sum.estimated_net_payout);
-        document.getElementById('kpi-commission').textContent = `-${formatVND(sum.estimated_commission)}`;
+        if (canFinancial) {
+            setText('kpi-gross-revenue', formatVND(sum.total_gross_revenue || 0));
+            setText('kpi-subtotal', formatVND(sum.total_subtotal || 0));
+            setText('kpi-delivery-fee', formatVND(sum.total_delivery_fees || 0));
+            setText('kpi-net-payout', formatVND(sum.estimated_net_payout || 0));
+            setText('kpi-commission', `-${formatVND(sum.estimated_commission || 0)}`);
+            setText('kpi-aov', formatVND(sum.average_order_value || 0));
+        }
 
-        document.getElementById('kpi-total-orders').textContent = sum.total_orders;
-        document.getElementById('kpi-completion-rate').textContent = `${sum.completion_rate}% HT`;
-        document.getElementById('kpi-completed-orders').textContent = sum.completed_orders;
-        document.getElementById('kpi-active-orders').textContent = sum.active_orders;
-
-        document.getElementById('kpi-aov').textContent = formatVND(sum.average_order_value);
-        document.getElementById('kpi-cancelled-orders').textContent = sum.cancelled_orders;
-        document.getElementById('kpi-cancellation-rate').textContent = `${sum.cancellation_rate}%`;
+        setText('kpi-total-orders', sum.total_orders ?? 0);
+        setText('kpi-completion-rate', `${sum.completion_rate ?? 0}% HT`);
+        setText('kpi-completed-orders', sum.completed_orders ?? 0);
+        setText('kpi-active-orders', sum.active_orders ?? 0);
+        setText('kpi-cancelled-orders', sum.cancelled_orders ?? 0);
+        setText('kpi-cancellation-rate', `${sum.cancellation_rate ?? 0}%`);
+        setText('kpi-cancellation-rate-main', `${sum.cancellation_rate ?? 0}%`);
 
         // Render Charts
         renderTrendChart(data.daily_trends || []);
@@ -473,44 +521,67 @@
         renderStorePerformance(data.stores || []);
     }
 
-    // Chart: Daily Revenue Trend
+    // Chart: Daily Trend (Revenue + Order Count when financial allowed; Order Count only otherwise)
     function renderTrendChart(trends) {
         const ctx = document.getElementById('chart-daily-trend').getContext('2d');
         if (trendChartInstance) trendChartInstance.destroy();
 
+        const canFinancial = window.can('reports.view_financial');
         const labels = trends.map(t => {
-            const parts = t.date.split('-');
-            return `${parts[2]}/${parts[1]}`;
+            const parts = String(t.date || '').split('-');
+            return parts.length >= 3 ? `${parts[2]}/${parts[1]}` : String(t.date || '');
         });
-        const revenues = trends.map(t => t.revenue);
-        const orders = trends.map(t => t.order_count);
+        const revenues = trends.map(t => Number(t.revenue || 0));
+        const orders = trends.map(t => Number(t.order_count || 0));
+
+        const datasets = [];
+        const scales = {
+            x: { grid: { display: false }, ticks: { font: { family: 'Inter', size: 10 }, color: '#787774' } },
+            y1: {
+                type: 'linear',
+                display: true,
+                position: canFinancial ? 'right' : 'left',
+                grid: { drawOnChartArea: !canFinancial, color: 'rgba(55, 53, 47, 0.06)' },
+                ticks: { stepSize: 1, font: { family: 'Inter', size: 10 }, color: '#787774' }
+            }
+        };
+
+        if (canFinancial) {
+            datasets.push({
+                type: 'line',
+                label: 'Doanh Thu (VNĐ)',
+                data: revenues,
+                borderColor: '#2F3437',
+                backgroundColor: 'rgba(47, 52, 55, 0.06)',
+                borderWidth: 2,
+                fill: true,
+                tension: 0.2,
+                yAxisID: 'y'
+            });
+            scales.y = {
+                type: 'linear',
+                display: true,
+                position: 'left',
+                grid: { color: 'rgba(55, 53, 47, 0.06)' },
+                ticks: {
+                    font: { family: 'Inter', size: 10 },
+                    color: '#787774',
+                    callback: function(val) { return val >= 1000000 ? (val/1000000) + 'M' : (val/1000) + 'k'; }
+                }
+            };
+        }
+        datasets.push({
+            type: 'bar',
+            label: 'Số Lượng Đơn',
+            data: orders,
+            backgroundColor: canFinancial ? 'rgba(120, 119, 116, 0.4)' : 'rgba(15, 123, 108, 0.65)',
+            borderRadius: 3,
+            yAxisID: 'y1'
+        });
 
         trendChartInstance = new Chart(ctx, {
             type: 'bar',
-            data: {
-                labels: labels,
-                datasets: [
-                    {
-                        type: 'line',
-                        label: 'Doanh Thu (VNĐ)',
-                        data: revenues,
-                        borderColor: '#2F3437',
-                        backgroundColor: 'rgba(47, 52, 55, 0.06)',
-                        borderWidth: 2,
-                        fill: true,
-                        tension: 0.2,
-                        yAxisID: 'y'
-                    },
-                    {
-                        type: 'bar',
-                        label: 'Số Lượng Đơn',
-                        data: orders,
-                        backgroundColor: 'rgba(120, 119, 116, 0.4)',
-                        borderRadius: 3,
-                        yAxisID: 'y1'
-                    }
-                ]
-            },
+            data: { labels: labels, datasets: datasets },
             options: {
                 responsive: true,
                 maintainAspectRatio: false,
@@ -528,38 +599,19 @@
                         }
                     }
                 },
-                scales: {
-                    x: { grid: { display: false }, ticks: { font: { family: 'Inter', size: 10 }, color: '#787774' } },
-                    y: {
-                        type: 'linear',
-                        display: true,
-                        position: 'left',
-                        grid: { color: 'rgba(55, 53, 47, 0.06)' },
-                        ticks: {
-                            font: { family: 'Inter', size: 10 },
-                            color: '#787774',
-                            callback: function(val) { return val >= 1000000 ? (val/1000000) + 'M' : (val/1000) + 'k'; }
-                        }
-                    },
-                    y1: {
-                        type: 'linear',
-                        display: true,
-                        position: 'right',
-                        grid: { drawOnChartArea: false },
-                        ticks: { stepSize: 1, font: { family: 'Inter', size: 10 }, color: '#787774' }
-                    }
-                }
+                scales: scales
             }
         });
     }
 
-    // Chart: Channel Share Doughnut
+    // Chart: Channel Share Doughnut (Revenue if financial; Order Count otherwise)
     function renderChannelChart(channels) {
         const ctx = document.getElementById('chart-channel-share').getContext('2d');
         if (channelChartInstance) channelChartInstance.destroy();
 
+        const canFinancial = window.can('reports.view_financial');
         const labels = channels.map(c => c.channel_name || c.channel_code);
-        const dataVals = channels.map(c => c.revenue);
+        const dataVals = channels.map(c => canFinancial ? Number(c.revenue || 0) : Number(c.order_count || 0));
         const colors = [
             '#D9730D', // ShopeeFood Brown/Orange
             '#0F7B6C', // GrabMart Notion Green
@@ -586,7 +638,9 @@
                     tooltip: {
                         callbacks: {
                             label: function(context) {
-                                return ` ${context.label}: ${formatVND(context.raw)}`;
+                                return canFinancial
+                                    ? ` ${context.label}: ${formatVND(context.raw)}`
+                                    : ` ${context.label}: ${Number(context.raw || 0)} đơn`;
                             }
                         }
                     }
@@ -604,6 +658,7 @@
             return;
         }
 
+        const canFinancial = window.can('reports.view_financial');
         let html = '';
         stores.forEach(s => {
             html += `
@@ -611,13 +666,13 @@
                     <div>
                         <div class="flex items-center justify-between mb-1">
                             <span class="font-medium text-xs text-[#37352F]">${escapeHtml(s.store_name)}</span>
-                            <span class="px-1.5 py-0.5 rounded text-[10px] font-medium bg-white text-[#37352F] border border-[#E9E9E7] shadow-2xs">${Number(s.share_percentage || 0)}%</span>
+                            ${canFinancial ? `<span class="px-1.5 py-0.5 rounded text-[10px] font-medium bg-white text-[#37352F] border border-[#E9E9E7] shadow-2xs">${Number(s.share_percentage || 0)}%</span>` : ''}
                         </div>
                         <p class="text-[11px] font-mono text-[#9B9A97]">#${escapeHtml(s.store_code)}</p>
                     </div>
                     <div class="mt-2.5 pt-2 border-t border-[#E9E9E7]/60 flex items-baseline justify-between">
                         <span class="text-[11px] text-[#787774]">${Number(s.order_count || 0)} đơn</span>
-                        <span class="text-xs font-semibold text-[#37352F]">${formatVND(s.revenue)}</span>
+                        ${canFinancial ? `<span class="text-xs font-semibold text-[#37352F]">${formatVND(s.revenue)}</span>` : '<span class="text-[11px] text-[#9B9A97]">Sản lượng</span>'}
                     </div>
                 </div>
             `;
@@ -768,13 +823,17 @@
         const spinner = document.getElementById('refresh-spinner');
         if (spinner) spinner.classList.add('animate-spin');
 
-        Promise.all([loadAnalyticsData(), loadReconciliationData()]).finally(() => {
+        const tasks = [loadAnalyticsData()];
+        if (window.can('reports.view_financial')) {
+            tasks.push(loadReconciliationData());
+        }
+        Promise.all(tasks).finally(() => {
             if (spinner) spinner.classList.remove('animate-spin');
         });
     }
 
-    window.addEventListener('currentUserLoaded', (e) => {
-        const scopeChanged = setupReportsStoreScoping(e.detail);
+    window.addEventListener('currentUserLoaded', async () => {
+        const scopeChanged = await setupReportsStoreScoping();
         if (scopeChanged) {
             reportFilters.page = 1;
             loadAllReportData();
@@ -782,8 +841,8 @@
     });
 
     // On Load
-    document.addEventListener('DOMContentLoaded', () => {
-        setupReportsStoreScoping();
+    document.addEventListener('DOMContentLoaded', async () => {
+        await setupReportsStoreScoping();
         setQuickRange('last_7_days');
     });
 </script>

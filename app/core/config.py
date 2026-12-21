@@ -1,5 +1,5 @@
 from functools import lru_cache
-from typing import List
+from typing import List, Literal
 from pydantic_settings import BaseSettings, SettingsConfigDict
 from pydantic import Field
 
@@ -52,6 +52,11 @@ class Settings(BaseSettings):
     REFRESH_TOKEN_EXPIRE_DAYS: int = 7
     MAX_FAILED_LOGIN_ATTEMPTS: int = 5
     ACCOUNT_LOCKOUT_MINUTES: int = 15
+
+    # RBAC v2 Configuration
+    RBAC_ENFORCEMENT_MODE: Literal["legacy", "shadow", "enforce"] = "enforce"
+    RBAC_SHADOW_DIFF_LOG_PATH: str = "./data/rbac_shadow_diffs.jsonl"
+    RBAC_MAX_STORES_PER_USER: int = 1
 
     # Initial SuperAdmin Seed Account (optional; skipped if INITIAL_ADMIN_PASSWORD is empty)
     INITIAL_ADMIN_USERNAME: str = "admin"

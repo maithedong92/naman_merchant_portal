@@ -46,10 +46,12 @@
         </form>
         <div class="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-500">
             <span>Mở nhanh theo SKU: <code class="px-1.5 py-0.5 rounded bg-slate-100 text-slate-700 font-mono">/admin/stock-check?sku=290009739000</code></span>
+            {% if can is defined and can('catalog.manage') %}
             <label class="inline-flex items-center space-x-2 cursor-pointer text-slate-600 font-semibold">
                 <input type="checkbox" id="chk-sync-price" class="rounded border-slate-300 text-emerald-600 focus:ring-emerald-500">
                 <span>Đồng bộ kèm giá bán khi đẩy lại</span>
             </label>
+            {% endif %}
         </div>
     </div>
 
@@ -186,14 +188,7 @@
     }
 
     function canMutateStock() {
-        try {
-            const u = (typeof TokenManager !== 'undefined' && TokenManager.getUser) ? TokenManager.getUser() : null;
-            if (!u || !u.role) return true;
-            if (u.is_superuser) return true;
-            return ['SUPER_ADMIN', 'STORE_MANAGER', 'STAFF'].includes(String(u.role).toUpperCase());
-        } catch (_) {
-            return true;
-        }
+        return typeof window.can === 'function' ? window.can('inventory.update_stock') : false;
     }
 
     function statusBadgeHtml(status) {

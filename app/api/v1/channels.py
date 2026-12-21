@@ -4,14 +4,11 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import (
-    check_store_access,
-    get_current_user,
-    is_head_office_manager_or_admin,
-    require_store_manager,
+    require_permission,
     require_super_admin,
 )
 from app.core.database import get_db
-from app.core.exceptions import ConflictError, ForbiddenError, NotFoundError
+from app.core.exceptions import BadRequestError, ConflictError, ForbiddenError, NotFoundError
 from app.core.responses import APIResponse
 from app.models.channel import Channel
 from app.models.store import Store, StoreChannelMapping
@@ -24,6 +21,7 @@ from app.schemas.channel import (
     sanitize_channel_config,
 )
 from app.schemas.sync import SyncResult
+from app.services.authz_service import EffectiveAuthContext
 from app.services.channel_registry import channel_registry
 from app.services.channel_service import channel_service
 from app.services.poppies_channels import get_channel_family_codes, normalize_channel_code
@@ -42,7 +40,7 @@ def _format_channel_response(channel: Channel) -> ChannelResponse:
 
 @router.get("", response_model=APIResponse[List[ChannelResponse]])
 async def list_channels(
-    current_user: User = Depends(get_current_user),
+    ctx: EffectiveAuthContext = Depends(require_permission("channels.view", "catalog.view", "inventory.view")),
     db: AsyncSession = Depends(get_db)
 ):
     """List all registered e-commerce and delivery channels with feature flags."""
@@ -59,7 +57,7 @@ async def list_channels(
 
 @router.get("/registered-adapters", response_model=APIResponse[List[str]])
 async def get_registered_adapters(
-    current_user: User = Depends(get_current_user)
+    ctx: EffectiveAuthContext = Depends(require_permission("channels.view", "catalog.view", "inventory.view")),
 ):
     """Returns list of active channel adapters loaded in current memory registry."""
     return APIResponse.ok(
@@ -70,7 +68,7 @@ async def get_registered_adapters(
 
 @router.get("/poppies-matching", response_model=APIResponse[Dict[str, Any]])
 async def get_poppies_channel_matching(
-    current_user: User = Depends(get_current_user),
+    ctx: EffectiveAuthContext = Depends(require_permission("channels.view", "catalog.view", "inventory.view")),
     db: AsyncSession = Depends(get_db),
 ):
     """
@@ -133,7 +131,7 @@ async def sync_and_match_channels_from_poppies(
 @router.get("/{channel_code}", response_model=APIResponse[ChannelResponse])
 async def get_channel(
     channel_code: str,
-    current_user: User = Depends(get_current_user),
+    ctx: EffectiveAuthContext = Depends(require_permission("channels.view", "catalog.view", "inventory.view")),
     db: AsyncSession = Depends(get_db)
 ):
     """Get details and feature flags of a specific channel."""
@@ -200,20 +198,37 @@ async def create_channel(
 @router.post("/{channel_code}/sync-menu")
 async def sync_channel_menu(
     channel_code: str,
-    store_id: Optional[str] = Query(None, description="ID hoặc mã chi nhánh (mặc định 10001, hoặc ALL cho toàn chuỗi)"),
-    current_user: User = Depends(require_store_manager),
+    store_id: Optional[str] = Query(None, description="ID hoặc mã chi nhánh (bắt buộc cho quản lý chi nhánh, hoặc ALL cho toàn chuỗi)"),
+    ctx: EffectiveAuthContext = Depends(
+        require_permission("catalog.manage", "inventory.poppies_sync", "inventory.update_stock")
+    ),
     db: AsyncSession = Depends(get_db),
 ):
     """Trigger menu/catalog synchronization for a specific channel and store (or ALL mapped stores)."""
+    clean_store_id = store_id.strip() if isinstance(store_id, str) and store_id.strip() else None
+    is_global_request = clean_store_id is None or clean_store_id.upper() == "ALL"
+
+    if is_global_request:
+        if not (ctx.can("catalog.manage") or ctx.can("inventory.poppies_sync")) or ctx.store_scope != "ALL_STORES":
+            raise ForbiddenError("Chỉ quản trị viên hoặc quản lý tổng bộ mới có thể đồng bộ toàn chuỗi.")
+        if clean_store_id is None:
+            raise BadRequestError("Vui lòng chỉ định store_id hoặc store_id=ALL để đồng bộ danh mục.")
+    else:
+        has_global_catalog = ctx.can("catalog.manage") and ctx.store_scope == "ALL_STORES"
+        has_branch_mgr_guard = (
+            ctx.role_code in ("STORE_MANAGER", "CLUSTER_MANAGER")
+            and ctx.can("inventory.update_stock")
+            and ctx.store_scope != "UNASSIGNED"
+        )
+        if not (has_global_catalog or has_branch_mgr_guard):
+            raise ForbiddenError("Bạn không có quyền đồng bộ danh mục cho kênh bán.")
+
     code_upper = channel_code.upper()
     adapter = channel_registry.get(code_upper)
     if not adapter:
         raise NotFoundError("ChannelAdapter", code_upper)
 
-    if store_id and store_id.strip().upper() == "ALL":
-        if not is_head_office_manager_or_admin(current_user):
-            raise ForbiddenError("Chỉ quản trị viên hoặc quản lý tổng bộ mới có thể đồng bộ toàn chuỗi.")
-
+    if clean_store_id and clean_store_id.upper() == "ALL":
         family_codes = get_channel_family_codes(code_upper)
         scm_stmt = (
             select(StoreChannelMapping)
@@ -278,11 +293,8 @@ async def sync_channel_menu(
             message=combined.message,
         )
 
-    target_store_key = store_id or current_user.store_id or "10001"
-    store_stmt = select(Store).where((Store.id == target_store_key) | (Store.code == target_store_key))
-    store_obj = (await db.execute(store_stmt)).scalar_one_or_none()
-    effective_store_id = store_obj.id if store_obj else target_store_key
-    check_store_access(current_user, effective_store_id)
+    store_obj = await ctx.assert_store_access_by_key(db, clean_store_id)
+    effective_store_id = str(store_obj.id) if store_obj is not None else str(clean_store_id)
 
     mapping_stmt = (
         select(StoreChannelMapping)
@@ -296,7 +308,7 @@ async def sync_channel_menu(
     partner_store_id = (
         mapping_obj.partner_store_id
         if (mapping_obj and mapping_obj.partner_store_id)
-        else (store_obj.code if store_obj else target_store_key)
+        else (store_obj.code if store_obj else str(clean_store_id))
     )
 
     result = await adapter.sync_menu(

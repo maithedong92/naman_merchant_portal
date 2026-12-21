@@ -472,13 +472,14 @@ def test_quick_order_templates_tailwind_css_validity():
         "is-active",
         "no-print",
         "qo-role-cb",
+        "qo-role-chk",
     }
 
     checks = [
         ("app/templates/orders.html", 'id="btn-quick-order-fab"', "{% endblock %}"),
         ("app/templates/orders.html", "// Haravan-Style Quick Order (UMP-Local Only)", "</script>"),
-        ("app/templates/users.html", 'id="quick-order-rbac-panel"', "<!-- Filter & Search Toolbar"),
-        ("app/templates/users.html", "const QO_ROLE_LABELS =", "</script>"),
+        ("app/templates/users.html", 'id="quick-order-rbac-panel"', "<!-- TAB 2:"),
+        ("app/templates/users.html", "async function loadQuickOrderPermissionsPanel", "async function saveQuickOrderPermissions"),
     ]
     for path_str, start_marker, end_marker in checks:
         raw = Path(path_str).read_text(encoding="utf-8")
@@ -898,11 +899,35 @@ async def test_round2_adversarial_security_discounts_hq_auditor_decoy_resurrecti
     assert (await cust_svc.get_sync_status(db_session))["quick_order_allowed_roles"] == ["SUPER_ADMIN"]
     await qo_svc.update_allowed_roles(db_session, ["CS", "STORE_MANAGER", "STAFF"], updated_by="sa_r2")
 
-    # 2. Branch STORE_MANAGER with store_id != None & unloaded store=None MUST NOT get global access
+    # 2. Branch STORE_MANAGER with store_id != None & unloaded store=None resolves DB store safely without global access,
+    #    while UNASSIGNED STORE_MANAGER (role_id set, store_id=None) fails closed (can_create=False)
+    from app.core.rbac import deterministic_role_id, ensure_rbac_seeded
+
+    await ensure_rbac_seeded(db_session)
     assert haravan_order_service._has_global_access(unloaded_branch_mgr) is False
     mgr_perm = await qo_svc.get_user_quick_order_permission(db_session, unloaded_branch_mgr)
     assert mgr_perm["has_global_access"] is False
-    assert mgr_perm["can_create"] is False
+    assert mgr_perm["store_selector_mode"] == "SINGLE_LOCKED"
+    assert mgr_perm["locked_store_code"] == s1.code
+    assert mgr_perm["can_create"] is True
+
+    unassigned_mgr = User(
+        id="u-mgr-unassigned-r2",
+        username="mgr_unassigned_r2",
+        email="mgrunr2@naman.vn",
+        full_name="Unassigned Mgr R2",
+        hashed_password="x",
+        role=UserRole.STORE_MANAGER.value,
+        role_id=deterministic_role_id("STORE_MANAGER"),
+        store_id=None,
+        store=None,
+        store_scope="UNASSIGNED",
+        is_superuser=False,
+        is_active=True,
+    )
+    unassigned_mgr_perm = await qo_svc.get_user_quick_order_permission(db_session, unassigned_mgr)
+    assert unassigned_mgr_perm["has_global_access"] is False
+    assert unassigned_mgr_perm["can_create"] is False
 
     # 3. STAFF blocked (403) from line discount, order discount, and payment_method='PAID'
     staff_perm = await qo_svc.get_user_quick_order_permission(db_session, branch_staff)

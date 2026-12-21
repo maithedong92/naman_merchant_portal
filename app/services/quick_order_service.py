@@ -26,6 +26,7 @@ from app.modules.haravan.customer_service import (
 )
 from app.schemas.quick_order import CONFIGURABLE_QUICK_ORDER_ROLES, QuickOrderCreateRequest
 from app.services.auth_service import auth_service
+from app.services.authz_service import authz_service
 from app.services.haravan_order_service import HaravanOrderService, haravan_order_service
 
 logger = logging.getLogger("naman_portal.quick_order")
@@ -130,38 +131,65 @@ class QuickOrderService:
 
     async def get_user_quick_order_permission(self, db: AsyncSession, current_user: User) -> Dict[str, Any]:
         allowed_roles = await self.get_allowed_roles(db)
+        ctx = await authz_service.resolve_context(current_user, db)
         role_val = (
             current_user.role.value
             if hasattr(current_user.role, "value")
             else str(current_user.role or "")
         ).upper()
 
-        has_global = haravan_order_service._has_global_access(current_user)
-        user_store = haravan_order_service._get_user_store(current_user)
-        locked_store_code = None if has_global else user_store
-        missing_store_assignment = (not has_global) and (not user_store)
+        has_global = ctx.store_scope == "ALL_STORES"
+        allowed_codes = sorted(ctx.allowed_store_codes)
+        primary_code = ctx.primary_store_code or (allowed_codes[0] if allowed_codes else None)
+        locked_store_code = None if has_global else primary_code
+        missing_store_assignment = (ctx.store_scope == "UNASSIGNED") or (
+            ctx.store_scope == "SELECTED_STORES" and len(allowed_codes) == 0
+        )
 
-        is_non_operator = (not current_user.is_superuser) and (
-            role_val in (UserRole.READ_ONLY.value, UserRole.HQ_AUDITOR.value)
+        # Map v2 role_code to legacy configurable quick_order_allowed_roles key (Phase 1-3A compatibility)
+        config_role_key = {
+            "SUPER_ADMIN": "SUPER_ADMIN",
+            "HEAD_OFFICE_MANAGER": "STORE_MANAGER",
+            "CLUSTER_MANAGER": "STORE_MANAGER",
+            "STORE_MANAGER": "STORE_MANAGER",
+            "CS_DISPATCHER": "CS",
+            "STORE_STAFF": "STAFF",
+        }.get(ctx.role_code, role_val)
+
+        cap_allowed = ctx.can("orders.quick_create")
+        role_config_allowed = (
+            ctx.role_code == "SUPER_ADMIN"
+            or config_role_key not in ALL_CONFIGURABLE_ROLES
+            or config_role_key in allowed_roles
         )
-        role_allowed = bool(
-            current_user.is_superuser
-            or role_val == UserRole.SUPER_ADMIN.value
-            or (role_val in allowed_roles and not is_non_operator)
-        )
-        # Fail closed when a branch-bound user has no store assigned
-        can_create = bool(role_allowed and not missing_store_assignment)
-        can_override_price = bool(
-            current_user.is_superuser or role_val in PRICE_OVERRIDE_PRIVILEGED_ROLES
-        )
+        can_create = bool(cap_allowed and role_config_allowed and not missing_store_assignment)
+        can_override_price = bool(ctx.can("orders.price_override"))
+
+        if has_global:
+            store_selector_mode = "ALL_STORES"
+            selector_stores = [
+                {"code": c, "name": label, "is_primary": False}
+                for c, label in HaravanOrderService.ASSIGNMENT_STORES.items()
+            ]
+        elif len(allowed_codes) > 1:
+            store_selector_mode = "MULTI_BOUNDED"
+            selector_stores = [dict(s) for s in ctx.allowed_stores]
+        else:
+            store_selector_mode = "SINGLE_LOCKED"
+            selector_stores = [dict(s) for s in ctx.allowed_stores]
 
         return {
             "can_create": can_create,
             "can_override_price": can_override_price,
-            "role": role_val,
+            "role": ctx.role_code,
+            "legacy_role": role_val,
             "allowed_roles": allowed_roles,
             "all_roles": list(ALL_CONFIGURABLE_ROLES),
             "has_global_access": has_global,
+            "store_selector_mode": store_selector_mode,
+            "allowed_stores": selector_stores,
+            "allowed_store_codes": allowed_codes,
+            "primary_store_code": primary_code,
             "locked_store_code": locked_store_code,
             "missing_store_assignment": missing_store_assignment,
             "stores": HaravanOrderService.ASSIGNMENT_STORES,
@@ -290,7 +318,10 @@ class QuickOrderService:
         perm: Dict[str, Any],
         request_hash: str,
     ) -> Dict[str, Any]:
-        if not perm["has_global_access"] and existing_order.assigned_store != perm["locked_store_code"]:
+        allowed_codes = set(perm.get("allowed_store_codes") or [])
+        if perm.get("locked_store_code"):
+            allowed_codes.add(str(perm["locked_store_code"]))
+        if not perm["has_global_access"] and existing_order.assigned_store not in allowed_codes:
             raise ForbiddenError(
                 "Khóa Idempotency-Key thuộc đơn hàng của chi nhánh khác, không thể truy cập."
             )
@@ -345,16 +376,21 @@ class QuickOrderService:
         # Fail-closed branch isolation for non-global users
         effective_store = str(payload.assigned_store or "").strip() or None
         if not perm["has_global_access"]:
+            allowed_codes = list(perm.get("allowed_store_codes") or [])
             locked_store = perm["locked_store_code"]
-            if not locked_store:
+            if not allowed_codes and not locked_store:
                 raise ForbiddenError(
                     "Tài khoản chưa được gán chi nhánh phụ trách nên không thể tạo đơn nhanh."
                 )
-            if effective_store and effective_store != locked_store:
-                raise ForbiddenError(
-                    f"Tài khoản thuộc chi nhánh {locked_store} chỉ được tạo đơn cho đúng chi nhánh này."
-                )
-            effective_store = locked_store
+            if effective_store:
+                if effective_store not in allowed_codes and effective_store != locked_store:
+                    raise ForbiddenError(
+                        f"Tài khoản thuộc chi nhánh {locked_store or ', '.join(allowed_codes)} chỉ được tạo đơn cho chi nhánh được phân công."
+                    )
+            else:
+                effective_store = locked_store or (allowed_codes[0] if len(allowed_codes) == 1 else None)
+                if not effective_store:
+                    raise BadRequestError("Vui lòng chọn chi nhánh tạo đơn.")
         elif effective_store and effective_store not in HaravanOrderService.ASSIGNMENT_STORES:
             raise BadRequestError(
                 f"Chi nhánh phân tuyến '{effective_store}' không hợp lệ "
@@ -401,9 +437,7 @@ class QuickOrderService:
                 if p.sku:
                     catalog_by_sku[str(p.sku).strip()] = p
 
-        can_override_price = bool(
-            current_user.is_superuser or perm["role"] in PRICE_OVERRIDE_PRIVILEGED_ROLES
-        )
+        can_override_price = bool(perm["can_override_price"])
 
         if payload.payment_method == "PAID" and not can_override_price:
             raise ForbiddenError(

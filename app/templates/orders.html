@@ -672,11 +672,11 @@
 
         <!-- Controls: Sync, Audio, Auto-refresh, Refresh -->
         <div class="flex flex-wrap items-center gap-2 text-xs">
-            <button id="btn-poll-shopeemart" onclick="triggerShopeeMartPoll()" class="px-3.5 py-2 rounded-xl bg-white border border-slate-200/80 hover:bg-slate-50 text-slate-700 apple-shadow transition-all font-semibold flex items-center space-x-1.5" title="Quét & đối soát đơn hàng ShopeeMart mới nhất">
+            <button id="btn-poll-shopeemart" onclick="triggerShopeeMartPoll()" class="{% if not (can is defined and can('orders.dispatch')) %}hidden {% endif %}px-3.5 py-2 rounded-xl bg-white border border-slate-200/80 hover:bg-slate-50 text-slate-700 apple-shadow transition-all font-semibold flex items-center space-x-1.5" title="Quét & đối soát đơn hàng ShopeeMart mới nhất">
                 <svg id="shopeemart-poll-spinner" class="w-4 h-4 text-pink-600" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15"/></svg>
                 <span>Quét ShopeeMart</span>
             </button>
-            <button id="btn-sync-haravan" onclick="triggerManualHaravanSync()" class="px-3.5 py-2 rounded-xl bg-white border border-slate-200/80 hover:bg-slate-50 text-slate-700 apple-shadow transition-all font-semibold flex items-center space-x-1.5" title="Đồng bộ ngay đơn hàng từ Haravan API">
+            <button id="btn-sync-haravan" onclick="triggerManualHaravanSync()" class="{% if not (can is defined and can('orders.dispatch')) %}hidden {% endif %}px-3.5 py-2 rounded-xl bg-white border border-slate-200/80 hover:bg-slate-50 text-slate-700 apple-shadow transition-all font-semibold flex items-center space-x-1.5" title="Đồng bộ ngay đơn hàng từ Haravan API">
                 <svg id="haravan-sync-spinner" class="w-4 h-4 text-blue-600" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                     <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15"/>
                 </svg>
@@ -824,14 +824,20 @@
             </div>
         </button>
 
-        <!-- Stage 5: Hoàn Tất -->
+        <!-- Stage 5: Hoàn Tất / Doanh Thu -->
         <button type="button" onclick="setPipelineStage('COMPLETED')" id="pipeline-tab-completed" class="pipeline-tab text-left bg-white rounded-2xl p-4 border border-slate-200/80 apple-shadow cursor-pointer">
             <div class="flex items-center justify-between">
-                <span class="text-xs font-bold uppercase tracking-wider text-slate-500">5. Doanh Thu Ngày</span>
+                <span id="kpi-completed-title" class="text-xs font-bold uppercase tracking-wider text-slate-500">
+                    {% if can is defined and can('reports.view_financial') %}5. Doanh Thu Ngày{% else %}5. Hoàn Tất Ngày{% endif %}
+                </span>
                 <span class="w-2 h-2 rounded-full bg-emerald-600"></span>
             </div>
             <div class="mt-2 flex items-baseline justify-between gap-1.5">
+                {% if can is defined and can('reports.view_financial') %}
                 <span id="kpi-revenue-today" class="text-lg font-black font-mono text-emerald-700 whitespace-nowrap">0 ₫</span>
+                {% else %}
+                <span id="kpi-delivered-main" class="text-2xl font-black font-mono text-emerald-700 whitespace-nowrap">0</span>
+                {% endif %}
                 <span id="kpi-delivered-count" class="text-[11px] font-bold text-slate-500 whitespace-nowrap shrink-0">0 đơn</span>
             </div>
         </button>
@@ -1230,7 +1236,7 @@
 
         <div class="flex items-center justify-end space-x-2 pt-4 border-t border-slate-100 no-print">
             <button onclick="closeShopeeAwbModal()" class="px-4 py-2 rounded-xl border border-slate-200 text-slate-700 text-xs font-bold hover:bg-slate-100 transition-all">Đóng</button>
-            <button id="btn-download-shopee-awb-pdf" onclick="if (currentAwbOrderSn) downloadShopeeAwbPdf(currentAwbOrderSn)" class="px-4 py-2 rounded-xl border border-pink-200 bg-pink-50 hover:bg-pink-100 text-pink-700 text-xs font-bold transition-all flex items-center space-x-1.5">
+            <button id="btn-download-shopee-awb-pdf" onclick="if (currentAwbOrderSn) downloadShopeeAwbPdf(currentAwbOrderSn)" class="{% if not (can is defined and can('orders.process')) %}hidden {% endif %}px-4 py-2 rounded-xl border border-pink-200 bg-pink-50 hover:bg-pink-100 text-pink-700 text-xs font-bold transition-all flex items-center space-x-1.5">
                 <span>📥</span>
                 <span>Tải PDF Gốc Shopee</span>
             </button>
@@ -2020,9 +2026,19 @@
     let currentHaravanOrderId = null;
     let currentHaravanOrderDetail = null;
 
+    function getOrderCaps() {
+        return {
+            canDispatch: window.can('orders.dispatch'),
+            canProcess: window.can('orders.process'),
+            canCancel: window.can('orders.cancel'),
+            canEditNotesAndFiles: window.can('orders.dispatch') || window.can('orders.process'),
+            canViewFinancial: window.can('reports.view_financial'),
+        };
+    }
+
     const isReadOnly = () => {
-        const u = (typeof TokenManager !== 'undefined' ? TokenManager.getUser() : null) || window.currentUser || {};
-        return (u.role === 'READ_ONLY' || u.role === 'HQ_AUDITOR') && !u.is_superuser;
+        const caps = getOrderCaps();
+        return !(caps.canDispatch || caps.canProcess || caps.canCancel);
     };
 
     function isShopeeMartChannel(code) {
@@ -2939,8 +2955,14 @@
         document.getElementById('kpi-preparing-count').textContent = (Number(p.preparing_count || 0) + Number(h.assigned_count || 0));
         document.getElementById('kpi-ready-count').textContent = (Number(p.ready_count || 0) + Number(h.packed_count || 0));
         document.getElementById('kpi-delivering-count').textContent = (Number(p.delivering_count || 0) + Number(h.shipped_count || 0));
-        document.getElementById('kpi-delivered-count').textContent = `${Number(p.delivered_today_count || 0) + Number(h.completed_today_count || 0)} đơn`;
-        document.getElementById('kpi-revenue-today').textContent = formatVND(Number(p.revenue_today || 0) + Number(h.revenue_today || 0));
+        const deliveredTotal = Number(p.delivered_today_count || 0) + Number(h.completed_today_count || 0);
+        document.getElementById('kpi-delivered-count').textContent = `${deliveredTotal} đơn`;
+        const deliveredMainEl = document.getElementById('kpi-delivered-main');
+        if (deliveredMainEl) deliveredMainEl.textContent = String(deliveredTotal);
+        const revEl = document.getElementById('kpi-revenue-today');
+        if (revEl && window.can('reports.view_financial')) {
+            revEl.textContent = formatVND(Number(p.revenue_today || 0) + Number(h.revenue_today || 0));
+        }
 
         const pendingTotal = Number(p.pending_count || 0);
         const navBadge = document.getElementById('nav-pending-orders-badge');
@@ -2983,11 +3005,9 @@
     }
 
     function renderMixedOrdersTable(orders) {
-        const currentUser = (typeof TokenManager !== 'undefined' ? TokenManager.getUser() : null) || {};
-        const readOnlyUser = isReadOnly();
-        const isSuperAdmin = currentUser.role === 'SUPER_ADMIN' || currentUser.is_superuser;
-        const canDispatch = !readOnlyUser && (isSuperAdmin || currentUser.role === 'CS' || (!currentUser.store_code && currentUser.role === 'STORE_MANAGER'));
-        const allowHrvFulfill = !readOnlyUser && currentUser.role !== 'CS';
+        const caps = getOrderCaps();
+        const canDispatch = caps.canDispatch;
+        const allowHrvFulfill = caps.canProcess;
 
         let rowsHtml = '';
         orders.forEach(o => {
@@ -3023,7 +3043,7 @@
                 const safeHrvNum = escapeHtml(o.order_number || o.id);
                 const isTerminalStatus = (procStatus === 'Hoàn thành' || procStatus === 'Đã hủy');
                 const canShowAssign = canDispatch && !isTerminalStatus && (isUnassigned || procStatus === 'Đơn hàng mới' || procStatus === 'Yêu cầu phân tuyến lại');
-                const canShowShip = !readOnlyUser && !isUnassigned && ['Đã phân tuyến', 'Đã đóng gói'].includes(procStatus);
+                const canShowShip = allowHrvFulfill && !isUnassigned && ['Đã phân tuyến', 'Đã đóng gói'].includes(procStatus);
                 const actionsHtml = `
                     <div class="orders-actions-group">
                         ${canShowAssign ? `<button data-id="${safeHrvId}" onclick="openHaravanAssignModal(this.dataset.id)" class="px-2 py-1 rounded-lg bg-slate-900 hover:bg-slate-800 text-white font-bold text-[11px] whitespace-nowrap">Phân Tuyến</button>` : ''}
@@ -3076,9 +3096,10 @@
                 const safeAwbSn = escapeHtml(o.channel_order_id || o.display_order_id);
                 const actionsHtml = `
                     <div class="orders-actions-group">
-                        ${!readOnlyUser && isPending ? `<button data-id="${safeOrderId}" data-code="${safeOrderCode}" onclick="openCancelModal(this.dataset.id, this.dataset.code)" class="px-2 py-1 rounded-md border border-rose-200 hover:bg-rose-50 text-rose-700 text-[11px] font-bold whitespace-nowrap">Hủy</button><button data-id="${safeOrderId}" onclick="transitionOrderStatus(this.dataset.id, 'ACCEPTED', 'Xác nhận tiếp nhận đơn')" class="px-2 py-1 rounded-lg bg-slate-900 hover:bg-slate-800 text-white font-bold text-[11px] whitespace-nowrap">Xác Nhận</button>` : ''}
-                        ${!readOnlyUser && isAccepted ? `<button data-id="${safeOrderId}" onclick="transitionOrderStatus(this.dataset.id, 'READY', 'Đã soạn hàng xong, sẵn sàng bàn giao')" class="px-2 py-1 rounded-lg bg-emerald-700 hover:bg-emerald-600 text-white font-bold text-[11px] whitespace-nowrap">Báo Xong</button>` : ''}
-                        ${!readOnlyUser && isReady ? `<button data-id="${safeOrderId}" onclick="transitionOrderStatus(this.dataset.id, 'PICKED_UP', 'Đã bàn giao đơn hàng cho tài xế')" class="px-2 py-1 rounded-lg bg-blue-700 hover:bg-blue-600 text-white font-bold text-[11px] whitespace-nowrap">Giao Xế</button>` : ''}
+                        ${caps.canCancel && isPending ? `<button data-id="${safeOrderId}" data-code="${safeOrderCode}" onclick="openCancelModal(this.dataset.id, this.dataset.code)" class="px-2 py-1 rounded-md border border-rose-200 hover:bg-rose-50 text-rose-700 text-[11px] font-bold whitespace-nowrap">Hủy</button>` : ''}
+                        ${caps.canProcess && isPending ? `<button data-id="${safeOrderId}" onclick="transitionOrderStatus(this.dataset.id, 'ACCEPTED', 'Xác nhận tiếp nhận đơn')" class="px-2 py-1 rounded-lg bg-slate-900 hover:bg-slate-800 text-white font-bold text-[11px] whitespace-nowrap">Xác Nhận</button>` : ''}
+                        ${caps.canProcess && isAccepted ? `<button data-id="${safeOrderId}" onclick="transitionOrderStatus(this.dataset.id, 'READY', 'Đã soạn hàng xong, sẵn sàng bàn giao')" class="px-2 py-1 rounded-lg bg-emerald-700 hover:bg-emerald-600 text-white font-bold text-[11px] whitespace-nowrap">Báo Xong</button>` : ''}
+                        ${caps.canProcess && isReady ? `<button data-id="${safeOrderId}" onclick="transitionOrderStatus(this.dataset.id, 'PICKED_UP', 'Đã bàn giao đơn hàng cho tài xế')" class="px-2 py-1 rounded-lg bg-blue-700 hover:bg-blue-600 text-white font-bold text-[11px] whitespace-nowrap">Giao Xế</button>` : ''}
                         ${isShopeeMartChannel(o.channel_code) ? `<button data-sn="${safeAwbSn}" onclick="openShopeeAwbModal(this.dataset.sn)" class="px-2 py-1 rounded-md bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 text-[11px] font-bold whitespace-nowrap">AWB</button>` : ''}
                     </div>
                 `;
@@ -3187,7 +3208,12 @@
         document.getElementById('kpi-ready-count').textContent = s.ready_count;
         document.getElementById('kpi-delivering-count').textContent = s.delivering_count;
         document.getElementById('kpi-delivered-count').textContent = `${s.delivered_today_count || 0} đơn`;
-        document.getElementById('kpi-revenue-today').textContent = formatVND(s.revenue_today);
+        const deliveredMainEl = document.getElementById('kpi-delivered-main');
+        if (deliveredMainEl) deliveredMainEl.textContent = String(s.delivered_today_count || 0);
+        const revEl = document.getElementById('kpi-revenue-today');
+        if (revEl && window.can('reports.view_financial')) {
+            revEl.textContent = formatVND(s.revenue_today);
+        }
 
         // Header Pending Badge & Platform Urgent Pill Badge
         const navBadge = document.getElementById('nav-pending-orders-badge');
@@ -3229,7 +3255,12 @@
         document.getElementById('kpi-ready-count').textContent = s.packed_count || 0;
         document.getElementById('kpi-delivering-count').textContent = s.shipped_count || 0;
         document.getElementById('kpi-delivered-count').textContent = `${s.completed_today_count || 0} đơn`;
-        document.getElementById('kpi-revenue-today').textContent = formatVND(s.revenue_today || 0);
+        const deliveredMainEl = document.getElementById('kpi-delivered-main');
+        if (deliveredMainEl) deliveredMainEl.textContent = String(s.completed_today_count || 0);
+        const revEl = document.getElementById('kpi-revenue-today');
+        if (revEl && window.can('reports.view_financial')) {
+            revEl.textContent = formatVND(s.revenue_today || 0);
+        }
     }
 
     function _isRecentOrderTimestamp(orderObj, maxAgeMs = 15 * 60 * 1000) {
@@ -3332,27 +3363,31 @@
             }
 
             // Action Buttons (Streamlined, No Overlap, RBAC-gated)
-            const readOnlyUser = isReadOnly();
+            const caps = getOrderCaps();
             const safeOrderId = escapeHtml(o.id);
             const safeOrderCode = escapeHtml(o.order_code);
             const safeAwbSn = escapeHtml(o.channel_order_id || o.display_order_id);
             let actionsHtml = `
                 <div class="orders-actions-group">
-                    ${!readOnlyUser && isPending ? `
+                    ${caps.canCancel && isPending ? `
                         <button data-id="${safeOrderId}" data-code="${safeOrderCode}" onclick="openCancelModal(this.dataset.id, this.dataset.code)" class="px-2 py-1 rounded-md border border-rose-200 hover:bg-rose-50 text-rose-700 text-[11px] font-bold transition-all whitespace-nowrap">Hủy</button>
+                    ` : ''}
+                    ${caps.canProcess && isPending ? `
                         <button data-id="${safeOrderId}" onclick="transitionOrderStatus(this.dataset.id, 'ACCEPTED', 'Xác nhận tiếp nhận đơn')" class="px-2 py-1 rounded-lg bg-slate-900 hover:bg-slate-800 text-white font-bold text-[11px] shadow-xs transition-all hover:scale-105 active:scale-95 whitespace-nowrap">
                             Xác Nhận
                         </button>
                     ` : ''}
 
-                    ${!readOnlyUser && isAccepted ? `
+                    ${caps.canCancel && isAccepted ? `
                         <button data-id="${safeOrderId}" data-code="${safeOrderCode}" onclick="openCancelModal(this.dataset.id, this.dataset.code)" class="px-2 py-1 rounded-md border border-rose-200 hover:bg-rose-50 text-rose-700 text-[11px] font-bold transition-all whitespace-nowrap">Hủy</button>
+                    ` : ''}
+                    ${caps.canProcess && isAccepted ? `
                         <button data-id="${safeOrderId}" onclick="transitionOrderStatus(this.dataset.id, 'READY', 'Đã soạn hàng xong, sẵn sàng bàn giao')" class="px-2 py-1 rounded-lg bg-emerald-700 hover:bg-emerald-600 text-white font-bold text-[11px] shadow-xs transition-all hover:scale-105 active:scale-95 whitespace-nowrap">
                             Báo Xong
                         </button>
                     ` : ''}
 
-                    ${!readOnlyUser && isReady ? `
+                    ${caps.canProcess && isReady ? `
                         <button data-id="${safeOrderId}" onclick="transitionOrderStatus(this.dataset.id, 'PICKED_UP', 'Đã bàn giao đơn hàng cho tài xế')" class="px-2 py-1 rounded-lg bg-purple-700 hover:bg-purple-600 text-white font-bold text-[11px] shadow-xs transition-all hover:scale-105 active:scale-95 whitespace-nowrap">
                             Giao Xế
                         </button>
@@ -3485,11 +3520,10 @@
     // Render Haravan Orders Spreadsheet Table (Omnichannel Orders - Option 3 Apple Retail)
     function renderHaravanOrdersTable(orders) {
         currentOrdersCache = orders;
-        const currentUser = (typeof TokenManager !== 'undefined' ? TokenManager.getUser() : null) || {};
-        const readOnlyUser = isReadOnly();
-        const isSuperAdmin = currentUser.role === 'SUPER_ADMIN' || currentUser.is_superuser;
-        const canDispatch = !readOnlyUser && (isSuperAdmin || currentUser.role === 'CS' || (!currentUser.store_code && currentUser.role === 'STORE_MANAGER'));
-        const canFulfillOrder = !readOnlyUser && currentUser.role !== 'CS';
+        const caps = getOrderCaps();
+        const canDispatch = caps.canDispatch;
+        const canFulfillOrder = caps.canProcess;
+        const canReassignOrder = caps.canDispatch || caps.canProcess;
 
         let rowsHtml = '';
         orders.forEach(o => {
@@ -3563,7 +3597,7 @@
                         </button>
                     ` : ''}
 
-                    ${!readOnlyUser && !isUnassigned && !canDispatch && procStatus !== 'Hoàn thành' && procStatus !== 'Đã hủy' ? `
+                    ${canReassignOrder && !isUnassigned && !canDispatch && procStatus !== 'Hoàn thành' && procStatus !== 'Đã hủy' ? `
                         <button data-id="${safeHrvId}" data-code="${safeHrvNum}" onclick="openHaravanReassignModal(this.dataset.id, this.dataset.code)" class="px-2 py-1 rounded-md border border-rose-200 hover:bg-rose-50 text-rose-700 text-[11px] font-bold transition-all whitespace-nowrap" title="Chi nhánh yêu cầu phân tuyến lại do thiếu tồn kho">
                             Y/C Đổi
                         </button>
@@ -3575,7 +3609,7 @@
                         </button>
                     ` : ''}
 
-                    ${!readOnlyUser && !isUnassigned && (procStatus === 'Đã phân tuyến' || procStatus === 'Đã đóng gói') ? `
+                    ${canFulfillOrder && !isUnassigned && (procStatus === 'Đã phân tuyến' || procStatus === 'Đã đóng gói') ? `
                         <button data-id="${safeHrvId}" data-code="${safeHrvNum}" onclick="openHaravanShipModal(this.dataset.id, this.dataset.code)" class="px-2 py-1 rounded-lg bg-purple-700 hover:bg-purple-600 text-white font-bold text-[11px] shadow-xs transition-all hover:scale-105 active:scale-95 whitespace-nowrap">
                             Gửi VĐ
                         </button>
@@ -3688,7 +3722,7 @@
             return;
         }
 
-        const readOnlyUser = isReadOnly();
+        const caps = getOrderCaps();
         let html = '';
         orders.forEach(o => {
             const isPending = o.status === 'PENDING';
@@ -3810,25 +3844,29 @@
 
                         <!-- Status Transition Action Buttons -->
                         <div class="flex items-center space-x-2">
-                            ${!readOnlyUser && isPending ? `
+                            ${caps.canCancel && isPending ? `
                                 <button data-id="${escapeHtml(o.id)}" data-code="${escapeHtml(o.order_code)}" onclick="openCancelModal(this.dataset.id, this.dataset.code)" class="px-3.5 py-1.5 rounded-xl border border-rose-200 hover:bg-rose-50 text-rose-700 text-xs font-bold transition-all">
                                     Hủy Đơn
                                 </button>
+                            ` : ''}
+                            ${caps.canProcess && isPending ? `
                                 <button data-id="${escapeHtml(o.id)}" onclick="transitionOrderStatus(this.dataset.id, 'ACCEPTED', 'Nhận đơn từ quầy điều phối')" class="px-4 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold transition-all shadow-sm hover:scale-105 active:scale-95 flex items-center space-x-1">
                                     <span>Xác Nhận Đơn</span>
                                 </button>
                             ` : ''}
 
-                            ${!readOnlyUser && isAccepted ? `
+                            ${caps.canCancel && isAccepted ? `
                                 <button data-id="${escapeHtml(o.id)}" data-code="${escapeHtml(o.order_code)}" onclick="openCancelModal(this.dataset.id, this.dataset.code)" class="px-3.5 py-1.5 rounded-xl border border-rose-200 hover:bg-rose-50 text-rose-700 text-xs font-bold transition-all">
                                     Hủy Đơn
                                 </button>
+                            ` : ''}
+                            ${caps.canProcess && isAccepted ? `
                                 <button data-id="${escapeHtml(o.id)}" onclick="transitionOrderStatus(this.dataset.id, 'READY', 'Món ăn đã đóng gói xong')" class="px-4 py-2 rounded-xl bg-emerald-700 hover:bg-emerald-600 text-white text-xs font-bold transition-all shadow-sm hover:scale-105 active:scale-95 flex items-center space-x-1">
                                     <span>Báo Sẵn Sàng</span>
                                 </button>
                             ` : ''}
 
-                            ${!readOnlyUser && isReady ? `
+                            ${caps.canProcess && isReady ? `
                                 <button data-id="${escapeHtml(o.id)}" onclick="transitionOrderStatus(this.dataset.id, 'PICKED_UP', 'Tài xế đã nhận hàng tại quầy')" class="px-4 py-2 rounded-xl bg-purple-700 hover:bg-purple-600 text-white text-xs font-bold transition-all shadow-sm hover:scale-105 active:scale-95 flex items-center space-x-1">
                                     <span>Giao Cho Tài Xế</span>
                                 </button>
@@ -3870,11 +3908,11 @@
             return;
         }
 
-        const currentUser = (typeof TokenManager !== 'undefined' ? TokenManager.getUser() : null) || {};
-        const readOnlyUser = isReadOnly();
-        const isSuperAdmin = currentUser.role === 'SUPER_ADMIN' || currentUser.is_superuser;
-        const canDispatch = !readOnlyUser && (isSuperAdmin || currentUser.role === 'CS' || (!currentUser.store_code && currentUser.role === 'STORE_MANAGER'));
-        const canFulfillOrder = !readOnlyUser && currentUser.role !== 'CS';
+        const caps = getOrderCaps();
+        const canDispatch = caps.canDispatch;
+        const canFulfillOrder = caps.canProcess;
+        const canCancelOrder = caps.canCancel;
+        const canReassignOrder = caps.canDispatch || caps.canProcess;
 
         let html = '';
         orders.forEach(o => {
@@ -4049,7 +4087,7 @@
                                 </button>
                             ` : ''}
 
-                            ${!readOnlyUser && !isUnassigned && procStatus !== 'Hoàn thành' && procStatus !== 'Đã hủy' ? `
+                            ${canReassignOrder && !isUnassigned && procStatus !== 'Hoàn thành' && procStatus !== 'Đã hủy' ? `
                                 <button data-id="${escapeHtml(o.id)}" data-code="${escapeHtml(o.order_number || o.id)}" onclick="openHaravanReassignModal(this.dataset.id, this.dataset.code)" class="px-3 py-1.5 rounded-xl border border-rose-200 hover:bg-rose-50 text-rose-700 text-xs font-bold transition-all">
                                     Thiếu Hàng / Trả Đơn
                                 </button>
@@ -4061,7 +4099,7 @@
                                 </button>
                             ` : ''}
 
-                            ${!readOnlyUser && !isUnassigned && (procStatus === 'Đã phân tuyến' || procStatus === 'Đã đóng gói') ? `
+                            ${canFulfillOrder && !isUnassigned && (procStatus === 'Đã phân tuyến' || procStatus === 'Đã đóng gói') ? `
                                 <button data-id="${escapeHtml(o.id)}" data-code="${escapeHtml(o.order_number || o.id)}" onclick="openHaravanShipModal(this.dataset.id, this.dataset.code)" class="px-4 py-2 rounded-xl bg-purple-700 hover:bg-purple-600 text-white text-xs font-bold transition-all shadow-sm hover:scale-105 active:scale-95 flex items-center space-x-1">
                                     <span>Gửi Vận Đơn</span>
                                 </button>
@@ -4073,7 +4111,7 @@
                                 </button>
                             ` : ''}
 
-                            ${!readOnlyUser && procStatus !== 'Hoàn thành' && procStatus !== 'Đã hủy' ? `
+                            ${canCancelOrder && procStatus !== 'Hoàn thành' && procStatus !== 'Đã hủy' ? `
                                 <button data-id="${escapeHtml(o.id)}" data-code="${escapeHtml(o.order_number || o.id)}" onclick="openHaravanCancelModal(this.dataset.id, this.dataset.code)" class="px-3.5 py-1.5 rounded-xl border border-rose-200 hover:bg-rose-50 text-rose-700 text-xs font-bold transition-all">
                                     Hủy Đơn
                                 </button>
@@ -4110,8 +4148,15 @@
         loadOrdersFeed();
     }
 
-    // Multi-Select Filtering Helpers & Handlers
+    // Multi-Select Filtering Helpers & Handlers (3-mode Store Selector SSOT)
     function _getStoreListOrDefault() {
+        const scope = typeof window.currentStoreScope === 'function' ? window.currentStoreScope() : {};
+        if (scope.store_scope === 'UNASSIGNED') {
+            return [];
+        }
+        if (scope.store_scope === 'SELECTED_STORES' && Array.isArray(scope.allowed_stores) && scope.allowed_stores.length > 0) {
+            return scope.allowed_stores.map(s => ({ code: String(s.code), name: s.name || `Chi nhánh ${s.code}` }));
+        }
         const base = (Array.isArray(availableStores) && availableStores.length > 0)
             ? [...availableStores]
             : [...DEFAULT_NAM_AN_STORES];
@@ -5281,10 +5326,11 @@
         const assignedStore = internal.assigned_store;
         const isUnassigned = !assignedStore;
 
-        const currentUser = (typeof TokenManager !== 'undefined' ? TokenManager.getUser() : null) || {};
-        const readOnlyUser = isReadOnly();
-        const isSuperAdmin = currentUser.role === 'SUPER_ADMIN' || currentUser.is_superuser;
-        const canDispatch = !readOnlyUser && (isSuperAdmin || currentUser.role === 'CS' || (!currentUser.store_code && currentUser.role === 'STORE_MANAGER'));
+        const caps = getOrderCaps();
+        const canDispatch = caps.canDispatch;
+        const canEditNotesAndFiles = caps.canEditNotesAndFiles;
+        const canFulfillOrder = caps.canProcess;
+        const canCancelOrder = caps.canCancel;
 
         // 1. Header Badges
         document.getElementById('detail-modal-channel-badge').innerHTML = `<span>🌐</span><span>HARAVAN (${escapeHtml((order.source || 'Web').toUpperCase())})</span>`;
@@ -5371,8 +5417,8 @@
                     <!-- Admin Internal Note -->
                     <div>
                         <label class="block text-[11px] font-semibold text-slate-700 mb-1">Ghi chú nội bộ Admin / Điều phối:</label>
-                        <textarea id="detail-admin-note-input" rows="2" ${readOnlyUser ? 'readonly' : ''} class="w-full text-[12px] p-2.5 rounded-lg border border-slate-300 focus:border-slate-900 focus:ring-1 focus:ring-slate-900 focus:outline-none bg-white text-slate-900 placeholder:text-slate-400" placeholder="Nhập ghi chú điều phối nội bộ...">${escapeHtml(internal.admin_notes || '')}</textarea>
-                        ${!readOnlyUser ? `
+                        <textarea id="detail-admin-note-input" rows="2" ${!canEditNotesAndFiles ? 'readonly' : ''} class="w-full text-[12px] p-2.5 rounded-lg border border-slate-300 focus:border-slate-900 focus:ring-1 focus:ring-slate-900 focus:outline-none bg-white text-slate-900 placeholder:text-slate-400" placeholder="Nhập ghi chú điều phối nội bộ...">${escapeHtml(internal.admin_notes || '')}</textarea>
+                        ${canEditNotesAndFiles ? `
                         <div class="flex justify-end mt-1.5">
                             <button id="btn-save-admin-note" data-id="${escapeHtml(order.id)}" onclick="saveDetailAdminNote(this.dataset.id)" class="px-3.5 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-[11px] font-semibold transition-colors flex items-center space-x-1.5 shadow-sm">
                                 <span>💾</span>
@@ -5457,7 +5503,7 @@
                                     <span>👁️</span>
                                     <span>Xem / Tải về</span>
                                 </button>
-                                ${!readOnlyUser ? `
+                                ${canEditNotesAndFiles ? `
                                 <label class="cursor-pointer py-1.5 px-2.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-slate-700 text-[11px] font-semibold transition-colors flex items-center space-x-1" title="Thay thế file khác">
                                     <span>🔄 Đổi</span>
                                     <input type="file" accept=".pdf,image/png,image/jpeg,image/webp" class="hidden" data-id="${escapeHtml(order.id)}" onchange="handleOrderFileUpload(event, this.dataset.id, 'order')">
@@ -5469,7 +5515,7 @@
                             </div>
                         ` : `
                             <div class="pt-1.5 border-t border-slate-200">
-                                ${!readOnlyUser ? `
+                                ${canEditNotesAndFiles ? `
                                 <label class="cursor-pointer w-full py-2 px-3 rounded-lg border border-dashed border-sky-400 hover:border-sky-600 bg-sky-50/60 hover:bg-sky-100/70 text-sky-800 text-[11px] font-semibold text-center transition-colors flex items-center justify-center space-x-1.5">
                                     <span>📁</span>
                                     <span>Chọn File Đơn Hàng (PDF/Ảnh)</span>
@@ -5505,7 +5551,7 @@
                                     <span>👁️</span>
                                     <span>Xem / Tải về</span>
                                 </button>
-                                ${!readOnlyUser ? `
+                                ${canEditNotesAndFiles ? `
                                 <label class="cursor-pointer py-1.5 px-2.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-slate-700 text-[11px] font-semibold transition-colors flex items-center space-x-1" title="Thay thế file khác">
                                     <span>🔄 Đổi</span>
                                     <input type="file" accept=".pdf,image/png,image/jpeg,image/webp" class="hidden" data-id="${escapeHtml(order.id)}" onchange="handleOrderFileUpload(event, this.dataset.id, 'tracking')">
@@ -5517,7 +5563,7 @@
                             </div>
                         ` : `
                             <div class="pt-1.5 border-t border-slate-200">
-                                ${!readOnlyUser ? `
+                                ${canEditNotesAndFiles ? `
                                 <label class="cursor-pointer w-full py-2 px-3 rounded-lg border border-dashed border-emerald-400 hover:border-emerald-600 bg-emerald-50/60 hover:bg-emerald-100/70 text-emerald-800 text-[11px] font-semibold text-center transition-colors flex items-center justify-center space-x-1.5">
                                     <span>📁</span>
                                     <span>Chọn File Vận Đơn (PDF/Ảnh)</span>
@@ -5756,8 +5802,8 @@
         renderHistoryTabPane(order);
 
         // 7. FOOTER ACTION BUTTONS
-        const canFulfillOrder = !readOnlyUser && currentUser.role !== 'CS';
-        const canShipOrder = !readOnlyUser;
+        const canReassignOrder = canDispatch || canFulfillOrder;
+        const canShipOrder = canFulfillOrder;
         let footerHtml = `
             <div class="flex items-center space-x-2">
                 </div>
@@ -5776,7 +5822,7 @@
                     </button>
                 ` : ''}
 
-                ${(!readOnlyUser && !isUnassigned && procStatus !== 'Hoàn thành' && procStatus !== 'Đã hủy') ? `
+                ${(canReassignOrder && !isUnassigned && procStatus !== 'Hoàn thành' && procStatus !== 'Đã hủy') ? `
                     <button data-id="${escapeHtml(order.id)}" data-code="${escapeHtml(order.order_number || order.id)}" onclick="openHaravanReassignModal(this.dataset.id, this.dataset.code)" class="px-3 py-1.5 rounded-lg bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 text-[12px] font-semibold transition-colors">
                         ⚠️ Yêu Cầu PT Lại
                     </button>
@@ -5803,7 +5849,7 @@
                     </button>
                 ` : ''}
 
-                ${(!readOnlyUser && procStatus !== 'Hoàn thành' && procStatus !== 'Đã hủy') ? `
+                ${(canCancelOrder && procStatus !== 'Hoàn thành' && procStatus !== 'Đã hủy') ? `
                     <button data-id="${escapeHtml(order.id)}" data-code="${escapeHtml(order.order_number || order.id)}" onclick="openHaravanCancelModal(this.dataset.id, this.dataset.code)" class="px-3 py-1.5 rounded-lg bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 text-[12px] font-semibold transition-colors">
                         Hủy Đơn Hàng
                     </button>
@@ -5819,9 +5865,9 @@
 
     // Render Platform Order Detail Dialog (GrabMart, ShopeeFood, ShopeeMart)
     function renderPlatformDetailModal(order) {
-        const readOnlyUser = isReadOnly();
-        const currentUser = (typeof TokenManager !== 'undefined' ? TokenManager.getUser() : {}) || {};
-        const canMutatePlatform = !readOnlyUser && (Boolean(currentUser.is_superuser) || ['SUPER_ADMIN', 'STORE_MANAGER', 'STAFF'].includes(currentUser.role));
+        const caps = getOrderCaps();
+        const canMutatePlatform = caps.canProcess;
+        const canCancelPlatform = caps.canCancel;
         document.getElementById('detail-modal-channel-badge').innerHTML = getChannelBadge(order.channel_code);
         document.getElementById('detail-modal-channel-badge').className = "inline-flex items-center";
         document.getElementById('detail-modal-title').textContent = `Đơn hàng ${order.order_code}`;
@@ -6007,16 +6053,18 @@
                     <button data-sn="${safeSn}" onclick="downloadShopeeMallAwbPdf(this.dataset.sn)" class="px-3 py-1.5 rounded-lg bg-[#FFF1EB] hover:bg-[#FFE2D6] text-[12px] font-semibold text-[#EE4D2D] border border-[#FFD6C8] transition-colors flex items-center space-x-1">
                         <span>🏷️</span><span>Tải AWB PDF Shopee Mall</span>
                     </button>
+                    ${caps.canDispatch ? `
                     <button data-sn="${safeSn}" onclick="promptReassignShopeeMallStore(this.dataset.sn)" class="px-3 py-1.5 rounded-lg bg-white hover:bg-slate-50 border border-slate-300 text-[12px] font-semibold text-slate-700 transition-colors flex items-center space-x-1">
                         <span>🏬</span><span>Chuyển Chi Nhánh</span>
                     </button>
+                    ` : ''}
                 ` : ''}
                 ${isShopeeMartChannel(order.channel_code) ? `
                     <button data-sn="${safeSn}" onclick="openShopeeAwbModal(this.dataset.sn)" class="px-3 py-1.5 rounded-lg bg-pink-50 hover:bg-pink-100 text-[12px] font-semibold text-pink-800 border border-pink-200 transition-colors flex items-center space-x-1">
                         <span>📄</span>
                         <span>Vận Đơn AWB</span></button>
-                    <button data-sn="${safeSn}" onclick="downloadShopeeAwbPdf(this.dataset.sn)" class="px-3 py-1.5 rounded-lg bg-white hover:bg-slate-50 border border-slate-300 text-[12px] font-semibold text-slate-700 transition-colors flex items-center space-x-1" title="Tải file vận đơn AWB từ Shopee"><span>🏷️</span><span>Tải AWB</span></button>
                     ${canMutatePlatform ? `
+                    <button data-sn="${safeSn}" onclick="downloadShopeeAwbPdf(this.dataset.sn)" class="px-3 py-1.5 rounded-lg bg-white hover:bg-slate-50 border border-slate-300 text-[12px] font-semibold text-slate-700 transition-colors flex items-center space-x-1" title="Tải file vận đơn AWB từ Shopee"><span>🏷️</span><span>Tải AWB</span></button>
                     <button data-sn="${safeSn}" onclick="handleShopeeBuyerCancellation(this.dataset.sn, 'ACCEPT')" class="px-2.5 py-1.5 rounded-lg bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 text-[11px] font-semibold text-emerald-800 transition-colors" title="Chấp nhận yêu cầu hủy đơn từ người mua Shopee">✓ Duyệt Hủy Khách</button>
                     <button data-sn="${safeSn}" onclick="handleShopeeBuyerCancellation(this.dataset.sn, 'REJECT')" class="px-2.5 py-1.5 rounded-lg bg-rose-50 hover:bg-rose-100 border border-rose-200 text-[11px] font-semibold text-rose-700 transition-colors" title="Từ chối yêu cầu hủy đơn từ người mua Shopee"><span>✕ Từ Chối Hủy</span>
                     </button>
@@ -6038,20 +6086,24 @@
                     </button>
                 ` : ''}
 
-                ${(canMutatePlatform && order.status === 'PENDING') ? `
+                ${(canCancelPlatform && order.status === 'PENDING') ? `
                     <button data-id="${safeId}" data-code="${safeCode}" onclick="openCancelModal(this.dataset.id, this.dataset.code)" class="px-3 py-1.5 rounded-lg bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 text-[12px] font-semibold transition-colors">
                         Hủy Đơn
                     </button>
+                ` : ''}
+                ${(canMutatePlatform && order.status === 'PENDING') ? `
                     <button data-id="${safeId}" onclick="transitionOrderStatus(this.dataset.id, 'ACCEPTED', 'Nhận đơn từ quầy điều phối'); closeDetailsModal();" class="px-3.5 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-[12px] font-semibold transition-colors flex items-center space-x-1 shadow-sm">
                         <span>✓</span>
                         <span>Xác Nhận Đơn</span>
                     </button>
                 ` : ''}
 
-                ${(canMutatePlatform && (order.status === 'ACCEPTED' || order.status === 'PREPARING')) ? `
+                ${(canCancelPlatform && (order.status === 'ACCEPTED' || order.status === 'PREPARING')) ? `
                     <button data-id="${safeId}" data-code="${safeCode}" onclick="openCancelModal(this.dataset.id, this.dataset.code)" class="px-3 py-1.5 rounded-lg bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 text-[12px] font-semibold transition-colors">
                         Hủy Đơn
                     </button>
+                ` : ''}
+                ${(canMutatePlatform && (order.status === 'ACCEPTED' || order.status === 'PREPARING')) ? `
                     <button data-id="${safeId}" onclick="transitionOrderStatus(this.dataset.id, 'READY', 'Món ăn đã đóng gói xong'); closeDetailsModal();" class="px-3.5 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-[12px] font-semibold transition-colors flex items-center space-x-1 shadow-sm">
                         <span>📦</span>
                         <span>Báo Sẵn Sàng</span>
@@ -6707,6 +6759,10 @@
 
     async function openShopeeAwbModal(orderSn) {
         currentAwbOrderSn = orderSn;
+        const pdfDownloadBtn = document.getElementById('btn-download-shopee-awb-pdf');
+        if (pdfDownloadBtn) {
+            pdfDownloadBtn.classList.toggle('hidden', !getOrderCaps().canProcess);
+        }
         if (document.body) {
             document.body.dataset.printTarget = 'awb';
             delete document.body.dataset.printPaper;
@@ -8658,14 +8714,10 @@
         }
     }
 
-    // Apply Store Scoping based on User Profile
-    function setupUserStoreScoping(user) {
-        user = user || TokenManager.getUser();
-        if (!user || !user.role) return false;
-
+    // Apply 3-Mode Store Scoping based on AuthContext SSOT (SINGLE_LOCKED | MULTI_BOUNDED | ALL_STORES)
+    function setupUserStoreScoping() {
+        const scope = typeof window.currentStoreScope === 'function' ? window.currentStoreScope() : {};
         const prevStore = currentFilter.store_code;
-        const isSuperAdmin = (user.role === 'SUPER_ADMIN' || user.is_superuser);
-        const hasGlobalOrderView = (isSuperAdmin || user.role === 'CS');
         const bannerEl = document.getElementById('branch-isolation-banner');
         const branchLabelEl = document.getElementById('current-branch-label');
         const storeBtnEl = document.getElementById('btn-store-dropdown');
@@ -8674,16 +8726,22 @@
         const unassignedBtnEl = document.getElementById('btn-unassigned-filter');
         const btnSyncHaravan = document.getElementById('btn-sync-haravan');
         const btnPollShopee = document.getElementById('btn-poll-shopeemart');
+        const revTabTitle = document.getElementById('kpi-completed-title');
 
-        const canSyncHaravanBtn = (isSuperAdmin || user.role === 'STORE_MANAGER' || user.role === 'CS');
-        const canPollShopeeBtn = (isSuperAdmin || user.role === 'STORE_MANAGER');
-        if (btnSyncHaravan) btnSyncHaravan.classList.toggle('hidden', !canSyncHaravanBtn);
-        if (btnPollShopee) btnPollShopee.classList.toggle('hidden', !canPollShopeeBtn);
+        const canDispatchOrders = window.can('orders.dispatch');
+        if (btnSyncHaravan) btnSyncHaravan.classList.toggle('hidden', !canDispatchOrders);
+        if (btnPollShopee) btnPollShopee.classList.toggle('hidden', !canDispatchOrders);
+        if (revTabTitle) {
+            revTabTitle.textContent = window.can('reports.view_financial') ? '5. Doanh Thu Ngày' : '5. Hoàn Tất Ngày';
+        }
 
-        if (!hasGlobalOrderView && user.store_code) {
-            // Branch staff/manager (CH10001..CH10006, 10008): strictly lock to assigned branch
+        const mode = scope.selector_mode || 'ALL_STORES';
+        const allowedCodes = Array.isArray(scope.allowed_store_codes) ? scope.allowed_store_codes.map(String) : [];
+
+        if (mode === 'SINGLE_LOCKED') {
+            const lockedCode = scope.primary_store_code || allowedCodes[0] || '';
             storeFilterLocked = true;
-            currentFilter.selected_stores = [String(user.store_code)];
+            currentFilter.selected_stores = lockedCode ? [String(lockedCode)] : [];
             if (storeBtnEl) {
                 storeBtnEl.disabled = true;
                 storeBtnEl.classList.add('is-locked');
@@ -8692,11 +8750,28 @@
             if (storeLockIcon) storeLockIcon.classList.remove('hidden');
             if (unassignedBtnEl) unassignedBtnEl.classList.add('hidden');
             if (bannerEl && branchLabelEl) {
-                branchLabelEl.textContent = `${user.store_name || 'Chi nhánh ' + user.store_code} (${user.store_code})`;
+                const stObj = (scope.allowed_stores || []).find(s => String(s.code) === String(lockedCode));
+                branchLabelEl.textContent = stObj ? `${stObj.name} (${stObj.code})` : `Chi nhánh ${lockedCode}`;
+                bannerEl.classList.remove('hidden');
+            }
+        } else if (mode === 'MULTI_BOUNDED') {
+            storeFilterLocked = false;
+            const currentSelected = Array.isArray(currentFilter.selected_stores)
+                ? currentFilter.selected_stores.filter(c => allowedCodes.includes(String(c)))
+                : [];
+            currentFilter.selected_stores = currentSelected.length > 0 ? currentSelected : allowedCodes;
+            if (storeBtnEl) {
+                storeBtnEl.disabled = false;
+                storeBtnEl.classList.remove('is-locked');
+            }
+            if (storeBranchIcon) storeBranchIcon.classList.remove('hidden');
+            if (storeLockIcon) storeLockIcon.classList.add('hidden');
+            if (unassignedBtnEl) unassignedBtnEl.classList.add('hidden');
+            if (bannerEl && branchLabelEl) {
+                branchLabelEl.textContent = `${allowedCodes.length} chi nhánh được phân quyền (${allowedCodes.join(', ')})`;
                 bannerEl.classList.remove('hidden');
             }
         } else {
-            // Super Admin, MKT Online Dispatcher, or Head Office: cross-store view
             storeFilterLocked = false;
             if (bannerEl) bannerEl.classList.add('hidden');
             if (unassignedBtnEl) unassignedBtnEl.classList.remove('hidden');
@@ -8897,6 +8972,36 @@
         }
     }
 
+    function populateQuickOrderStoreSelect(storeSel) {
+        if (!storeSel) return;
+        const mode = qoState.storeSelectorMode || 'ALL_STORES';
+        const allowed = Array.isArray(qoState.allowedStores) && qoState.allowedStores.length > 0
+            ? qoState.allowedStores
+            : DEFAULT_NAM_AN_STORES;
+        let optsHtml = '';
+        if (mode === 'ALL_STORES') {
+            optsHtml += '<option value="">Chưa phân tuyến (CS phân sau)</option>';
+        }
+        allowed.forEach(s => {
+            const code = escapeHtml(String(s.code));
+            const label = escapeHtml(s.name ? `${s.code} - ${s.name}` : String(s.code));
+            optsHtml += `<option value="${code}">${label}</option>`;
+        });
+        storeSel.innerHTML = optsHtml;
+        if (mode === 'SINGLE_LOCKED') {
+            const lockedVal = qoState.lockedStoreCode || qoState.primaryStoreCode || (allowed[0] && allowed[0].code) || '';
+            storeSel.value = String(lockedVal);
+            storeSel.disabled = true;
+        } else if (mode === 'MULTI_BOUNDED') {
+            const preferred = qoState.primaryStoreCode || (allowed[0] && allowed[0].code) || '';
+            storeSel.value = String(preferred);
+            storeSel.disabled = false;
+        } else {
+            storeSel.value = '';
+            storeSel.disabled = false;
+        }
+    }
+
     async function initQuickOrderFeature() {
         initQuickOrderDelegation();
         if (qoState.permInitInFlight) return;
@@ -8909,6 +9014,11 @@
             qoState.canCreate = Boolean(d.can_create);
             qoState.canOverridePrice = Boolean(d.can_override_price);
             qoState.lockedStoreCode = d.locked_store_code || null;
+            qoState.primaryStoreCode = d.primary_store_code || d.locked_store_code || null;
+            qoState.storeSelectorMode = d.store_selector_mode || (d.has_global_access ? 'ALL_STORES' : 'SINGLE_LOCKED');
+            qoState.allowedStores = Array.isArray(d.allowed_stores) && d.allowed_stores.length > 0
+                ? d.allowed_stores
+                : (Array.isArray(d.stores) ? d.stores : []);
 
             const fab = document.getElementById('btn-quick-order-fab');
             if (fab) fab.classList.toggle('hidden', !qoState.canCreate);
@@ -8922,15 +9032,7 @@
                 qoState.cart.forEach(it => { it.discount_amount = 0; });
             }
 
-            const storeSel = document.getElementById('qo-assigned-store');
-            if (storeSel) {
-                if (qoState.lockedStoreCode) {
-                    storeSel.value = String(qoState.lockedStoreCode);
-                    storeSel.disabled = true;
-                } else {
-                    storeSel.disabled = false;
-                }
-            }
+            populateQuickOrderStoreSelect(document.getElementById('qo-assigned-store'));
             applyQoPriceOverrideUI();
             renderQoCart();
         } catch (e) {
@@ -9039,11 +9141,7 @@
         qoState.geoApplySeq += 1;
         resetQoIdempotencyKey();
         selectQoSource('zalo');
-        const storeSel = document.getElementById('qo-assigned-store');
-        if (storeSel) {
-            storeSel.value = qoState.lockedStoreCode ? String(qoState.lockedStoreCode) : '';
-            storeSel.disabled = Boolean(qoState.lockedStoreCode);
-        }
+        populateQuickOrderStoreSelect(document.getElementById('qo-assigned-store'));
         ['qo-product-search', 'qo-customer-search', 'qo-customer-name', 'qo-customer-phone', 'qo-customer-email', 'qo-address1', 'qo-delivery-note', 'qo-internal-note'].forEach(id => {
             const el = document.getElementById(id);
             if (el) el.value = '';

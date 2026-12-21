@@ -1,11 +1,11 @@
 import hmac
-import inspect
 import ipaddress
 import math
 import time
 from collections import deque
-from typing import TYPE_CHECKING, Deque, Dict, List, Optional, Tuple
+from typing import TYPE_CHECKING, Callable, Deque, Dict, List, Optional, Tuple
 from urllib.parse import urlparse
+
 from fastapi import Depends, Request
 from fastapi.security import OAuth2PasswordBearer
 from sqlalchemy import select
@@ -16,6 +16,7 @@ from app.core.database import get_db
 from app.core.exceptions import AppException, ForbiddenError, UnauthorizedError
 from app.core.security import decode_token
 from app.models.user import User, UserRole
+from app.services.authz_service import EffectiveAuthContext, authz_service
 
 if TYPE_CHECKING:
     from app.models.store import Store
@@ -25,7 +26,7 @@ settings = get_settings()
 # OAuth2 scheme configured to point to /api/v1/auth/login or token
 oauth2_scheme = OAuth2PasswordBearer(
     tokenUrl="/api/v1/auth/token",
-    auto_error=False
+    auto_error=False,
 )
 
 
@@ -51,7 +52,6 @@ def get_client_ip_and_ua(request: Request) -> Tuple[Optional[str], Optional[str]
     if _is_trusted_proxy(peer_ip):
         x_forwarded_for = request.headers.get("x-forwarded-for")
         if x_forwarded_for:
-            # Walk from right to left to find the rightmost valid untrusted client IP
             parts = [p.strip() for p in x_forwarded_for.split(",") if p.strip()]
             valid_parts: List[str] = []
             for candidate in parts:
@@ -155,20 +155,183 @@ async def get_current_user(
 get_current_active_user = get_current_user
 
 
+async def get_auth_ctx(
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+    request: Request = None,
+) -> EffectiveAuthContext:
+    """Resolve and cache EffectiveAuthContext on request.state, setting X-Authz-Version."""
+    req_obj = request if isinstance(request, Request) else None
+    db_obj = db if isinstance(db, AsyncSession) else None
+    cur_uid = str(getattr(current_user, "id", "") or "")
+    cur_ver = int(getattr(current_user, "authz_version", None) or 1)
+
+    if req_obj is not None:
+        cached = getattr(req_obj.state, "auth_ctx", None)
+        if (
+            isinstance(cached, EffectiveAuthContext)
+            and cached.user_id == cur_uid
+            and cached.authz_version == cur_ver
+        ):
+            req_obj.state.authz_version = cached.x_authz_version
+            return cached
+
+    ctx = await authz_service.resolve_context(current_user, db_obj)
+    if req_obj is not None:
+        req_obj.state.auth_ctx = ctx
+        req_obj.state.authz_version = ctx.x_authz_version
+    return ctx
+
+
+def _evaluate_caps(ctx: EffectiveAuthContext, caps: Tuple[str, ...], require_all: bool) -> bool:
+    if not ctx.is_active or ctx.portal_disabled:
+        return False
+    if not caps:
+        return True
+    if require_all:
+        return all(ctx.can(c) for c in caps)
+    return any(ctx.can(c) for c in caps)
+
+
+class PermissionDependency:
+    """FastAPI dependency enforcing RBAC v2 capabilities, GLOBAL_ONLY scope, and Shadow Mode."""
+
+    def __init__(
+        self,
+        *caps: str,
+        require_all: bool = False,
+        v1_checker: Optional[Callable[[User], bool]] = None,
+    ) -> None:
+        self.required_caps: Tuple[str, ...] = tuple(caps)
+        self.require_all: bool = require_all
+        self.v1_checker = v1_checker
+
+    async def __call__(
+        self,
+        current_user: User = Depends(get_current_user),
+        db: AsyncSession = Depends(get_db),
+        request: Request = None,
+    ) -> EffectiveAuthContext:
+        req_obj = request if isinstance(request, Request) else None
+        ctx = await get_auth_ctx(request=req_obj, current_user=current_user, db=db)  # type: ignore[arg-type]
+
+        v2_allow = _evaluate_caps(ctx, self.required_caps, self.require_all)
+        mode = str(getattr(get_settings(), "RBAC_ENFORCEMENT_MODE", "enforce") or "enforce").lower()
+
+        if mode == "enforce":
+            if not v2_allow:
+                raise ForbiddenError(
+                    f"Tài khoản '{ctx.username}' không có quyền hạn cần thiết để thực hiện thao tác này."
+                )
+            return ctx
+
+        v1_allow = self.v1_checker(current_user) if self.v1_checker is not None else v2_allow
+        if mode == "shadow":
+            authz_service.evaluate_shadow_diff(
+                path=str(req_obj.url.path) if req_obj is not None else "",
+                method=str(req_obj.method) if req_obj is not None else "GET",
+                ctx=ctx,
+                required_caps=self.required_caps,
+                require_all=self.require_all,
+                v1_allow=v1_allow,
+                v2_allow=v2_allow,
+            )
+
+        if not v1_allow:
+            raise ForbiddenError(
+                f"Tài khoản '{ctx.username}' không có quyền hạn cần thiết để thực hiện thao tác này."
+            )
+        return ctx
+
+
+def require_permission(
+    *caps: str,
+    require_all: bool = False,
+    v1_checker: Optional[Callable[[User], bool]] = None,
+) -> PermissionDependency:
+    """Factory returning an RBAC v2 capability dependency."""
+    return PermissionDependency(*caps, require_all=require_all, v1_checker=v1_checker)
+
+
+class _CompatUserGuard:
+    """
+    Compatibility guard returning `User` for routes/tests overriding `require_*` or calling
+    `await guard(user)` directly, while enforcing RBAC v2 capabilities underneath.
+    """
+
+    def __init__(
+        self,
+        *caps: str,
+        require_all: bool = False,
+        predicate: Optional[Callable[[EffectiveAuthContext], bool]] = None,
+        v1_checker: Optional[Callable[[User], bool]] = None,
+        error_message: str = "Bạn không có quyền thực hiện thao tác này.",
+    ) -> None:
+        self.required_caps: Tuple[str, ...] = tuple(caps)
+        self.require_all: bool = require_all
+        self.predicate = predicate
+        self.v1_checker = v1_checker
+        self.error_message = error_message
+
+    async def __call__(
+        self,
+        current_user: User = Depends(get_current_user),
+        db: AsyncSession = Depends(get_db),
+        request: Request = None,
+    ) -> User:
+        req_obj = request if isinstance(request, Request) else None
+        db_obj = db if isinstance(db, AsyncSession) else None
+        ctx = await get_auth_ctx(request=req_obj, current_user=current_user, db=db_obj)  # type: ignore[arg-type]
+
+        if self.predicate is not None:
+            v2_allow = bool(ctx.is_active and not ctx.portal_disabled and self.predicate(ctx))
+        else:
+            v2_allow = _evaluate_caps(ctx, self.required_caps, self.require_all)
+
+        mode = str(getattr(get_settings(), "RBAC_ENFORCEMENT_MODE", "enforce") or "enforce").lower()
+        if mode == "enforce":
+            if not v2_allow:
+                raise ForbiddenError(self.error_message)
+            return current_user
+
+        v1_allow = self.v1_checker(current_user) if self.v1_checker is not None else v2_allow
+        if mode == "shadow":
+            authz_service.evaluate_shadow_diff(
+                path=str(req_obj.url.path) if req_obj is not None else "",
+                method=str(req_obj.method) if req_obj is not None else "GET",
+                ctx=ctx,
+                required_caps=self.required_caps,
+                require_all=self.require_all,
+                v1_allow=v1_allow,
+                v2_allow=v2_allow,
+            )
+
+        if not v1_allow:
+            raise ForbiddenError(self.error_message)
+        return current_user
+
+
 class RoleChecker:
-    """RBAC Guard dependency enforcing permitted roles."""
+    """Legacy RoleChecker backed by RBAC v2 EffectiveAuthContext (no raw is_superuser bypass)."""
 
     def __init__(self, allowed_roles: List[UserRole]):
         self.allowed_roles = [r.value for r in allowed_roles]
 
-    async def __call__(self, current_user: User = Depends(get_current_user)) -> User:
-        # Super admin always has full privileges
-        if current_user.is_superuser or current_user.role == UserRole.SUPER_ADMIN.value:
+    async def __call__(
+        self,
+        current_user: User = Depends(get_current_user),
+        db: AsyncSession = Depends(get_db),
+        request: Request = None,
+    ) -> User:
+        req_obj = request if isinstance(request, Request) else None
+        db_obj = db if isinstance(db, AsyncSession) else None
+        ctx = await get_auth_ctx(request=req_obj, current_user=current_user, db=db_obj)  # type: ignore[arg-type]
+        if ctx.role_code == "SUPER_ADMIN":
             return current_user
-
-        if current_user.role not in self.allowed_roles:
+        role_val = current_user.role.value if hasattr(current_user.role, "value") else str(current_user.role)
+        if role_val not in self.allowed_roles:
             raise ForbiddenError(
-                f"Tài khoản '{current_user.username}' không có quyền hạn cần thiết để thực hiện thao tác này. (Yêu cầu: {', '.join(self.allowed_roles)})"
+                f"Tài khoản '{current_user.username}' không có quyền hạn cần thiết để thực hiện thao tác này."
             )
         return current_user
 
@@ -178,75 +341,157 @@ def require_roles(*roles: UserRole) -> RoleChecker:
     return RoleChecker(list(roles))
 
 
-# Pre-defined convenience guards
-require_super_admin = require_roles(UserRole.SUPER_ADMIN)
-require_store_manager = require_roles(UserRole.SUPER_ADMIN, UserRole.STORE_MANAGER)
-require_financial_reader = require_roles(
-    UserRole.SUPER_ADMIN, UserRole.STORE_MANAGER, UserRole.HQ_AUDITOR
+# RBAC v2 capability-backed guards (preserving symbol names & User return type for test overrides)
+def _legacy_role_value(user: User) -> str:
+    raw = getattr(user, "role", "")
+    return raw.value if isinstance(raw, UserRole) else str(raw or "")
+
+
+require_super_admin = _CompatUserGuard(
+    "system.admin",
+    v1_checker=lambda u: bool(
+        getattr(u, "is_active", True) is True
+        and (
+            getattr(u, "is_superuser", False) is True
+            or _legacy_role_value(u) == UserRole.SUPER_ADMIN.value
+        )
+    ),
+    error_message="Thao tác này chỉ dành cho Quản trị viên hệ thống (SUPER_ADMIN).",
 )
-require_order_dispatcher = require_roles(UserRole.SUPER_ADMIN, UserRole.STORE_MANAGER, UserRole.CS)
-require_order_operator = require_roles(UserRole.SUPER_ADMIN, UserRole.STORE_MANAGER, UserRole.CS, UserRole.STAFF)
-require_staff = require_roles(UserRole.SUPER_ADMIN, UserRole.STORE_MANAGER, UserRole.STAFF)
+require_store_manager = _CompatUserGuard(
+    "catalog.manage",
+    "inventory.poppies_sync",
+    "reports.view_financial",
+    predicate=lambda ctx: (
+        ctx.can("catalog.manage")
+        or ctx.can("inventory.poppies_sync")
+        or (ctx.role_code in ("STORE_MANAGER", "CLUSTER_MANAGER") and ctx.can("inventory.update_stock"))
+    ),
+    v1_checker=lambda u: bool(
+        getattr(u, "is_active", True) is True
+        and (
+            getattr(u, "is_superuser", False) is True
+            or _legacy_role_value(u) in (UserRole.SUPER_ADMIN.value, UserRole.STORE_MANAGER.value)
+        )
+    ),
+    error_message="Thao tác này yêu cầu quyền Quản lý cửa hàng hoặc Quản trị viên.",
+)
+require_head_office_manager = _CompatUserGuard(
+    "catalog.manage",
+    "users.manage",
+    "system.admin",
+    predicate=lambda ctx: (
+        ctx.store_scope == "ALL_STORES"
+        and (ctx.can("catalog.manage") or ctx.can("users.manage") or ctx.can("system.admin"))
+    ),
+    v1_checker=lambda u: bool(
+        getattr(u, "is_active", True) is True
+        and (
+            getattr(u, "is_superuser", False) is True
+            or (
+                _legacy_role_value(u) == UserRole.STORE_MANAGER.value
+                and not getattr(u, "store_id", None)
+            )
+        )
+    ),
+    error_message="Thao tác toàn chuỗi chỉ dành cho quản trị viên hệ thống hoặc quản lý tổng bộ (Head Office).",
+)
+require_financial_reader = _CompatUserGuard(
+    "reports.view_financial",
+    v1_checker=lambda u: bool(
+        getattr(u, "is_active", True) is True
+        and (
+            getattr(u, "is_superuser", False) is True
+            or _legacy_role_value(u)
+            in (UserRole.SUPER_ADMIN.value, UserRole.STORE_MANAGER.value, UserRole.HQ_AUDITOR.value)
+        )
+    ),
+    error_message="Bạn không có quyền truy cập dữ liệu tài chính / đối soát.",
+)
+require_order_dispatcher = _CompatUserGuard(
+    "orders.dispatch",
+    v1_checker=lambda u: bool(
+        getattr(u, "is_active", True) is True
+        and (
+            getattr(u, "is_superuser", False) is True
+            or _legacy_role_value(u) in (UserRole.SUPER_ADMIN.value, UserRole.CS.value)
+            or (
+                _legacy_role_value(u) == UserRole.STORE_MANAGER.value
+                and not getattr(u, "store_id", None)
+            )
+        )
+    ),
+    error_message="Thao tác này yêu cầu quyền điều phối đơn hàng toàn chuỗi (orders.dispatch).",
+)
+require_order_operator = _CompatUserGuard(
+    "orders.process",
+    "orders.dispatch",
+    v1_checker=lambda u: bool(
+        getattr(u, "is_active", True) is True
+        and (
+            getattr(u, "is_superuser", False) is True
+            or _legacy_role_value(u)
+            in (
+                UserRole.SUPER_ADMIN.value,
+                UserRole.CS.value,
+                UserRole.STORE_MANAGER.value,
+                UserRole.STAFF.value,
+            )
+        )
+    ),
+    error_message="Bạn không có quyền xử lý hoặc điều phối đơn hàng.",
+)
+require_staff = _CompatUserGuard(
+    "orders.process",
+    "inventory.update_stock",
+    v1_checker=lambda u: bool(
+        getattr(u, "is_active", True) is True
+        and (
+            getattr(u, "is_superuser", False) is True
+            or _legacy_role_value(u)
+            in (UserRole.SUPER_ADMIN.value, UserRole.STORE_MANAGER.value, UserRole.STAFF.value)
+        )
+    ),
+    error_message="Bạn không có quyền thao tác xử lý đơn hàng hoặc tồn kho chi nhánh.",
+)
 
 
 def is_head_office_manager_or_admin(current_user: User) -> bool:
-    """True for SUPER_ADMIN (or is_superuser) or head-office STORE_MANAGER (store_id=None)."""
+    """True for active ALL_STORES management roles (SUPER_ADMIN / HEAD_OFFICE_MANAGER)."""
+    ctx = authz_service.resolve_context_sync(current_user)
+    if not ctx.is_active or ctx.portal_disabled:
+        return False
     return bool(
-        current_user.is_superuser
-        or current_user.role == UserRole.SUPER_ADMIN.value
-        or (current_user.role == UserRole.STORE_MANAGER.value and current_user.store_id is None)
-    )
-
-
-async def require_head_office_manager(
-    current_user: User = Depends(require_store_manager),
-) -> User:
-    """Enforce SUPER_ADMIN or head-office STORE_MANAGER without single-branch assignment."""
-    if is_head_office_manager_or_admin(current_user):
-        return current_user
-    raise ForbiddenError(
-        "Thao tác toàn chuỗi chỉ dành cho quản trị viên hệ thống hoặc quản lý tổng bộ (Head Office)."
+        ctx.store_scope == "ALL_STORES"
+        and (
+            ctx.role_code in ("SUPER_ADMIN", "HEAD_OFFICE_MANAGER")
+            or ctx.can("system.admin")
+            or ctx.can("users.manage")
+            or ctx.can("catalog.manage")
+        )
     )
 
 
 def has_cross_store_read_access(current_user: User) -> bool:
-    """
-    True for SUPER_ADMIN, HQ_AUDITOR, CS dispatchers, or head-office STORE_MANAGER
-    without a single-branch assignment. Unassigned READ_ONLY fails closed (False).
-    """
-    if is_head_office_manager_or_admin(current_user):
-        return True
-    return current_user.role in (UserRole.HQ_AUDITOR.value, UserRole.CS.value)
+    """True for active users with ALL_STORES scope (UNASSIGNED / SELECTED_STORES return False)."""
+    ctx = authz_service.resolve_context_sync(current_user)
+    if not ctx.is_active or ctx.portal_disabled:
+        return False
+    return ctx.store_scope == "ALL_STORES"
 
 
 def has_financial_global_read_access(current_user: User) -> bool:
-    """
-    True for SUPER_ADMIN, HQ_AUDITOR, or head-office STORE_MANAGER (store_id=None).
-    Excludes CS and unassigned READ_ONLY accounts.
-    """
-    if is_head_office_manager_or_admin(current_user):
-        return True
-    return current_user.role == UserRole.HQ_AUDITOR.value
+    """True for active ALL_STORES users holding `reports.view_financial`."""
+    ctx = authz_service.resolve_context_sync(current_user)
+    if not ctx.is_active or ctx.portal_disabled:
+        return False
+    return ctx.store_scope == "ALL_STORES" and ctx.can("reports.view_financial")
 
 
 def check_store_access(current_user: User, store_id: str) -> None:
-    """
-    Validates if user is authorized to perform operations on a specific store.
-    SUPER_ADMIN and Head-Office STORE_MANAGER (store_id=None) have access to all stores.
-    Branch managers/staff can only operate on their assigned store.
-    """
-    if current_user.is_superuser or current_user.role == UserRole.SUPER_ADMIN.value:
-        return
-
-    if current_user.role == UserRole.STORE_MANAGER.value and current_user.store_id is None:
-        return
-
-    if current_user.store_id and current_user.store_id == store_id:
-        return
-
-    raise ForbiddenError(
-        f"Bạn không có quyền quản trị hoặc thao tác trên chi nhánh '{store_id}'."
-    )
+    """Validate store scope against EffectiveAuthContext (fail-closed)."""
+    ctx = authz_service.resolve_context_sync(current_user)
+    ctx.scope_filter.assert_store_access(store_id)
 
 
 async def check_store_access_by_key(
@@ -254,43 +499,9 @@ async def check_store_access_by_key(
     current_user: User,
     store_key: str,
 ) -> Optional["Store"]:
-    """
-    Resolve Store by ID or code before enforcing check_store_access.
-    Fails closed (403) for branch-scoped users when no store record is resolved,
-    while preserving mock-DB fallback for head-office/admin users.
-    """
-    from app.models.store import Store
-
-    res = await db.execute(
-        select(Store).where((Store.id == store_key) | (Store.code == store_key))
-    )
-    store = res.scalar_one_or_none()
-    if inspect.iscoroutine(store):
-        store.close()
-        store = None
-    store_id = getattr(store, "id", None) if store is not None else None
-    if isinstance(store_id, str):
-        check_store_access(current_user, store_id)
-        return store
-    if not is_head_office_manager_or_admin(current_user):
-        raise ForbiddenError(
-            f"Bạn không có quyền quản trị hoặc thao tác trên chi nhánh '{store_key}'."
-        )
-    return None
-
-
-def reject_non_channel_mutator(current_user: User) -> None:
-    """Block READ_ONLY and CS (order-dispatcher-only) roles from channel partner mutations."""
-    role_val = (
-        current_user.role.value
-        if hasattr(current_user.role, "value")
-        else str(current_user.role)
-    )
-    if (
-        role_val in (UserRole.READ_ONLY.value, UserRole.CS.value)
-        and not getattr(current_user, "is_superuser", False)
-    ):
-        raise ForbiddenError("Vai trò hiện tại không có quyền thực hiện thao tác thay đổi trên kênh bán.")
+    """Resolve Store by ID or code and enforce StoreScopeFilter (fail-closed)."""
+    ctx = await authz_service.resolve_context(current_user, db if isinstance(db, AsyncSession) else None)
+    return await ctx.assert_store_access_by_key(db, store_key)
 
 
 # ==============================================================================

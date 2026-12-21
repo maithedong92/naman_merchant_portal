@@ -11,12 +11,9 @@ from pydantic import BaseModel, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import (
+    get_auth_ctx,
     get_current_user,
-    require_order_dispatcher,
-    require_order_operator,
-    require_super_admin,
-    require_store_manager,
-    require_staff,
+    require_permission,
 )
 from app.core.database import get_db, pg_advisory_lock
 from app.core.exceptions import ConflictError
@@ -25,6 +22,7 @@ from app.models.user import User
 from app.modules.haravan.sync_worker import haravan_sync_worker
 from app.schemas.quick_order import CustomerSyncTriggerRequest, QuickOrderCreateRequest
 from app.services.arito_service import arito_service
+from app.services.authz_service import EffectiveAuthContext
 from app.services.file_service import file_service
 
 router = APIRouter(prefix="/haravan", tags=["Haravan Omnichannel & Arito ERP"])
@@ -45,7 +43,7 @@ class RecommendStoreRequest(BaseModel):
     description="Xem tình trạng kết nối tới Haravan Omnichannel API và trạng thái background sync worker.",
 )
 async def get_haravan_status(
-    current_user: User = Depends(require_order_dispatcher),
+    ctx: EffectiveAuthContext = Depends(require_permission("channels.view", "orders.view")),
 ):
     conn_info = await haravan_sync_worker.client.check_connection()
     worker_info = haravan_sync_worker.get_status()
@@ -69,7 +67,7 @@ async def trigger_haravan_sync(
     limit: Optional[int] = Query(50, ge=1, le=200, description="Số lượng đơn hàng cần đồng bộ"),
     order_code: Optional[str] = Query(None, max_length=100, description="Tùy chọn mã đơn cần kéo trực tiếp từ Haravan"),
     lookback_hours: int = Query(48, ge=1, le=168, description="Số giờ quét đơn mới theo created_at"),
-    current_user: User = Depends(require_order_dispatcher),
+    ctx: EffectiveAuthContext = Depends(require_permission("orders.dispatch")),
     db: AsyncSession = Depends(get_db),
 ):
     if order_code and order_code.strip():
@@ -101,7 +99,7 @@ async def trigger_haravan_sync(
 )
 async def check_arito_inventory(
     skus: str = Query(..., max_length=5000, description="Danh sách SKU cách nhau bởi dấu phẩy, ví dụ: '001020,001021'"),
-    current_user: User = Depends(require_order_dispatcher),
+    ctx: EffectiveAuthContext = Depends(require_permission("orders.dispatch")),
     db: AsyncSession = Depends(get_db),
 ):
     sku_list = [s.strip() for s in skus.split(",") if s.strip()][:200]
@@ -120,7 +118,7 @@ async def check_arito_inventory(
 )
 async def recommend_store_for_order(
     payload: RecommendStoreRequest,
-    current_user: User = Depends(require_order_dispatcher),
+    ctx: EffectiveAuthContext = Depends(require_permission("orders.dispatch")),
     db: AsyncSession = Depends(get_db),
 ):
     recommendation = await arito_service.recommend_best_store_for_order(payload.items, db=db)
@@ -137,7 +135,7 @@ async def recommend_store_for_order(
     description="Kiểm tra trạng thái bảng tồn kho store_inventories trong PostgreSQL và tổng số bản ghi.",
 )
 async def get_arito_status(
-    current_user: User = Depends(require_super_admin),
+    ctx: EffectiveAuthContext = Depends(require_permission("system.view_health")),
     db: AsyncSession = Depends(get_db),
 ):
     status_info = await arito_service.check_connection(db=db)
@@ -200,6 +198,7 @@ async def list_haravan_orders(
     page: int = Query(1, ge=1, le=1000, description="Trang hiện tại"),
     page_size: int = Query(25, ge=1, le=100, description="Số đơn mỗi trang"),
     current_user: User = Depends(get_current_user),
+    ctx: EffectiveAuthContext = Depends(require_permission("orders.view")),
     db: AsyncSession = Depends(get_db),
 ):
     items, total = await haravan_order_service.list_orders(
@@ -236,6 +235,7 @@ async def get_incomplete_count(
     store_code: Optional[str] = Query(None, description="Lọc theo mã chi nhánh (hỗ trợ nhiều chi nhánh cách nhau dấu phẩy)"),
     source: Optional[str] = Query(None, description="Lọc theo nguồn đơn (hỗ trợ nhiều nguồn cách nhau dấu phẩy)"),
     current_user: User = Depends(get_current_user),
+    ctx: EffectiveAuthContext = Depends(require_permission("orders.view")),
     db: AsyncSession = Depends(get_db),
 ):
     count = await haravan_order_service.count_incomplete_orders(
@@ -261,15 +261,20 @@ async def get_haravan_orders_summary(
     source: Optional[str] = Query(None, description="Lọc theo nguồn đơn (hỗ trợ nhiều nguồn cách nhau dấu phẩy)"),
     search: Optional[str] = Query(None, description="Tìm kiếm từ khóa"),
     current_user: User = Depends(get_current_user),
+    ctx: EffectiveAuthContext = Depends(require_permission("orders.view")),
     db: AsyncSession = Depends(get_db),
 ):
-    summary = await haravan_order_service.get_orders_summary(
-        current_user=current_user,
-        store_code=store_code,
-        source=source,
-        search=search,
-        db=db,
+    summary = dict(
+        await haravan_order_service.get_orders_summary(
+            current_user=current_user,
+            store_code=store_code,
+            source=source,
+            search=search,
+            db=db,
+        )
     )
+    if not ctx.can("reports.view_financial"):
+        summary["revenue_today"] = None
     return APIResponse.ok(
         data=summary,
         message="Thống kê KPI đơn hàng Haravan thành công.",
@@ -285,6 +290,7 @@ async def get_haravan_orders_summary(
 async def get_haravan_order_detail(
     order_id: str,
     current_user: User = Depends(get_current_user),
+    ctx: EffectiveAuthContext = Depends(require_permission("orders.view")),
     db: AsyncSession = Depends(get_db),
 ):
     order = await haravan_order_service.get_order_detail(order_id, current_user, db=db)
@@ -303,7 +309,8 @@ async def get_haravan_order_detail(
 async def assign_haravan_order(
     order_id: str,
     payload: AssignOrderRequest,
-    current_user: User = Depends(require_order_dispatcher),
+    current_user: User = Depends(get_current_user),
+    ctx: EffectiveAuthContext = Depends(require_permission("orders.dispatch")),
     db: AsyncSession = Depends(get_db),
 ):
     updated = await haravan_order_service.assign_order(
@@ -329,7 +336,8 @@ async def assign_haravan_order(
 async def reassign_haravan_order(
     order_id: str,
     payload: ReassignOrderRequest,
-    current_user: User = Depends(require_order_operator),
+    current_user: User = Depends(get_current_user),
+    ctx: EffectiveAuthContext = Depends(require_permission("orders.dispatch", "orders.process")),
     db: AsyncSession = Depends(get_db),
 ):
     updated = await haravan_order_service.request_reassignment(
@@ -353,7 +361,8 @@ async def reassign_haravan_order(
 )
 async def pack_haravan_order(
     order_id: str,
-    current_user: User = Depends(require_staff),
+    current_user: User = Depends(get_current_user),
+    ctx: EffectiveAuthContext = Depends(require_permission("orders.process")),
     db: AsyncSession = Depends(get_db),
 ):
     updated = await haravan_order_service.pack_order(
@@ -376,7 +385,8 @@ async def pack_haravan_order(
 async def ship_haravan_order(
     order_id: str,
     payload: ShipOrderRequest,
-    current_user: User = Depends(require_order_operator),
+    current_user: User = Depends(get_current_user),
+    ctx: EffectiveAuthContext = Depends(require_permission("orders.process", "orders.dispatch")),
     db: AsyncSession = Depends(get_db),
 ):
     updated = await haravan_order_service.ship_order(
@@ -402,7 +412,8 @@ async def ship_haravan_order(
 async def complete_haravan_order(
     order_id: str,
     payload: CompleteOrderRequest,
-    current_user: User = Depends(require_staff),
+    current_user: User = Depends(get_current_user),
+    ctx: EffectiveAuthContext = Depends(require_permission("orders.process")),
     db: AsyncSession = Depends(get_db),
 ):
     updated = await haravan_order_service.complete_order(
@@ -430,7 +441,8 @@ async def complete_haravan_order(
 async def cancel_haravan_order(
     order_id: str,
     payload: CancelOrderRequest,
-    current_user: User = Depends(require_order_operator),
+    current_user: User = Depends(get_current_user),
+    ctx: EffectiveAuthContext = Depends(require_permission("orders.cancel")),
     db: AsyncSession = Depends(get_db),
 ):
     updated = await haravan_order_service.cancel_order(
@@ -459,7 +471,8 @@ class AdminNoteRequest(BaseModel):
 async def update_haravan_admin_note(
     order_id: str,
     payload: AdminNoteRequest,
-    current_user: User = Depends(require_order_operator),
+    current_user: User = Depends(get_current_user),
+    ctx: EffectiveAuthContext = Depends(require_permission("orders.dispatch", "orders.process")),
     db: AsyncSession = Depends(get_db),
 ):
     updated = await haravan_order_service.update_admin_note(
@@ -488,7 +501,8 @@ async def upload_order_file(
     order_id: str,
     file: UploadFile = File(..., description="Tệp tin cần tải lên (PDF, PNG, JPG, WEBP)"),
     file_type: str = Form("order", description="Loại tệp: 'order' (Hóa đơn/Đơn gốc) hoặc 'tracking' (Vận đơn/Phiếu gửi)"),
-    current_user: User = Depends(require_order_operator),
+    current_user: User = Depends(get_current_user),
+    ctx: EffectiveAuthContext = Depends(require_permission("orders.dispatch", "orders.process")),
     db: AsyncSession = Depends(get_db),
 ):
     if file_type not in ("order", "tracking"):
@@ -556,7 +570,8 @@ async def upload_order_file(
 async def delete_order_file(
     order_id: str,
     file_type: str,
-    current_user: User = Depends(require_order_operator),
+    current_user: User = Depends(get_current_user),
+    ctx: EffectiveAuthContext = Depends(require_permission("orders.dispatch", "orders.process")),
     db: AsyncSession = Depends(get_db),
 ):
     if file_type not in ("order", "tracking"):
@@ -586,6 +601,7 @@ async def download_order_file_proxy(
     order_id: str,
     file_type: str,
     current_user: User = Depends(get_current_user),
+    ctx: EffectiveAuthContext = Depends(require_permission("orders.view")),
     db: AsyncSession = Depends(get_db),
 ):
     if file_type not in ("order", "tracking"):
@@ -691,7 +707,7 @@ def _serialize_inventory_sync_setting(setting: Any) -> Dict[str, Any]:
 )
 async def get_haravan_inventory_status(
     include_arito_check: bool = Query(True, description="Kiểm tra kết nối trực tiếp Arito SQL Server"),
-    current_user: User = Depends(require_order_dispatcher),
+    ctx: EffectiveAuthContext = Depends(require_permission("channels.view", "catalog.manage")),
     db: AsyncSession = Depends(get_db),
 ):
     from app.modules.haravan.inventory_sync_service import haravan_inventory_sync_service
@@ -710,11 +726,11 @@ async def get_haravan_inventory_status(
     "/inventory/settings",
     response_model=APIResponse[Dict[str, Any]],
     summary="Cập nhật cấu hình đồng bộ tồn kho Haravan",
-    description="Chỉ SuperAdmin mới có quyền bật/tắt chế độ Tự Động Đồng Bộ LIVE hoặc thay đổi tham số nguồn kho, location và chu kỳ đồng bộ.",
+    description="Chỉ quản trị danh mục/ERP mới có quyền bật/tắt chế độ Tự Động Đồng Bộ LIVE hoặc thay đổi tham số nguồn kho, location và chu kỳ đồng bộ.",
 )
 async def update_haravan_inventory_settings(
     payload: HaravanInventorySettingsUpdate,
-    current_user: User = Depends(require_super_admin),
+    ctx: EffectiveAuthContext = Depends(require_permission("catalog.manage", "inventory.poppies_sync")),
     db: AsyncSession = Depends(get_db),
 ):
     from app.modules.haravan.inventory_sync_service import haravan_inventory_sync_service
@@ -744,7 +760,7 @@ async def update_haravan_inventory_settings(
         batch_size=payload.batch_size,
         interval_seconds=payload.interval_seconds,
         full_reconcile_hours=payload.full_reconcile_hours,
-        updated_by=current_user.username,
+        updated_by=ctx.username,
     )
     return APIResponse.ok(
         data=_serialize_inventory_sync_setting(setting),
@@ -760,7 +776,7 @@ async def update_haravan_inventory_settings(
 )
 async def sync_haravan_inventory_catalog(
     full_sync: bool = Query(False, description="Quét toàn bộ catalog thay vì chỉ phần cập nhật"),
-    current_user: User = Depends(require_super_admin),
+    ctx: EffectiveAuthContext = Depends(require_permission("catalog.manage", "inventory.poppies_sync")),
     db: AsyncSession = Depends(get_db),
 ):
     from app.modules.haravan.client import HaravanAPIError
@@ -796,7 +812,7 @@ async def sync_haravan_inventory_catalog(
 )
 async def preview_haravan_inventory(
     payload: HaravanInventoryPreviewRequest,
-    current_user: User = Depends(require_order_dispatcher),
+    ctx: EffectiveAuthContext = Depends(require_permission("channels.view", "catalog.manage")),
     db: AsyncSession = Depends(get_db),
 ):
     from app.modules.haravan.inventory_sync_service import haravan_inventory_sync_service
@@ -829,7 +845,7 @@ async def preview_haravan_inventory(
 )
 async def sync_haravan_inventory(
     payload: HaravanInventorySyncRequest,
-    current_user: User = Depends(require_super_admin),
+    ctx: EffectiveAuthContext = Depends(require_permission("catalog.manage", "inventory.poppies_sync")),
     db: AsyncSession = Depends(get_db),
 ):
     from app.modules.haravan.inventory_sync_service import haravan_inventory_sync_service
@@ -848,7 +864,7 @@ async def sync_haravan_inventory(
         dry_run=payload.dry_run,
         force_all=payload.force_all,
         fetch_live_haravan=payload.fetch_live_haravan,
-        triggered_by=current_user.username,
+        triggered_by=ctx.username,
         reason=reason,
     )
     if not result.get("success"):
@@ -875,7 +891,7 @@ async def list_haravan_inventory_mappings(
     status: Optional[str] = Query(None, max_length=30, description="Lọc theo trạng thái đồng bộ gần nhất"),
     page: int = Query(1, ge=1, le=1000, description="Trang hiện tại"),
     page_size: int = Query(50, ge=1, le=200, description="Số dòng mỗi trang"),
-    current_user: User = Depends(require_order_dispatcher),
+    ctx: EffectiveAuthContext = Depends(require_permission("channels.view", "catalog.manage")),
     db: AsyncSession = Depends(get_db),
 ):
     from app.modules.haravan.inventory_sync_service import haravan_inventory_sync_service
@@ -908,12 +924,14 @@ async def search_haravan_customers(
     q: str = Query("", max_length=120, description="Từ khóa tìm kiếm (SĐT, tên, email, địa chỉ)"),
     limit: int = Query(15, ge=1, le=30, description="Số kết quả tối đa"),
     current_user: User = Depends(get_current_user),
+    ctx: EffectiveAuthContext = Depends(require_permission("orders.quick_create", "orders.dispatch")),
     db: AsyncSession = Depends(get_db),
 ):
     from app.modules.haravan.customer_service import haravan_customer_service
     from app.services.quick_order_service import quick_order_service
 
-    await quick_order_service.require_quick_order_permission(db, current_user)
+    if not ctx.can("orders.dispatch"):
+        await quick_order_service.require_quick_order_permission(db, current_user)
     items = await haravan_customer_service.search_customers(db=db, q=q, limit=limit)
     return APIResponse.ok(
         data=items,
@@ -925,10 +943,10 @@ async def search_haravan_customers(
     "/customers/sync-status",
     response_model=APIResponse[Dict[str, Any]],
     summary="Trạng thái đồng bộ khách hàng từ Haravan",
-    description="Theo dõi tiến độ Seed, Background Backfill và Incremental Sync khách hàng Haravan (Chỉ SuperAdmin).",
+    description="Theo dõi tiến độ Seed, Background Backfill và Incremental Sync khách hàng Haravan.",
 )
 async def get_haravan_customer_sync_status(
-    current_user: User = Depends(require_super_admin),
+    ctx: EffectiveAuthContext = Depends(require_permission("orders.quick_create", "catalog.view")),
     db: AsyncSession = Depends(get_db),
 ):
     from app.modules.haravan.customer_service import haravan_customer_service
@@ -941,11 +959,11 @@ async def get_haravan_customer_sync_status(
     "/customers/sync-trigger",
     response_model=APIResponse[Dict[str, Any]],
     summary="Kích hoạt đồng bộ khách hàng Haravan thủ công",
-    description="Chạy ngay tác vụ seed từ đơn hàng thật, backfill 1 lô từ Haravan API hoặc đồng bộ incremental (Chỉ SuperAdmin).",
+    description="Chạy ngay tác vụ seed từ đơn hàng thật, backfill 1 lô từ Haravan API hoặc đồng bộ incremental.",
 )
 async def trigger_haravan_customer_sync(
     payload: CustomerSyncTriggerRequest = Body(default_factory=CustomerSyncTriggerRequest),
-    current_user: User = Depends(require_super_admin),
+    ctx: EffectiveAuthContext = Depends(require_permission("catalog.manage")),
     db: AsyncSession = Depends(get_db),
 ):
     from app.modules.haravan.customer_service import haravan_customer_service
@@ -980,6 +998,7 @@ async def trigger_haravan_customer_sync(
 )
 async def get_my_quick_order_permissions(
     current_user: User = Depends(get_current_user),
+    ctx: EffectiveAuthContext = Depends(get_auth_ctx),
     db: AsyncSession = Depends(get_db),
 ):
     from app.services.quick_order_service import quick_order_service
@@ -998,6 +1017,7 @@ async def search_quick_order_products(
     store_code: Optional[str] = Query(None, max_length=32, description="Mã chi nhánh cần xem tồn kho"),
     limit: int = Query(20, ge=1, le=40),
     current_user: User = Depends(get_current_user),
+    ctx: EffectiveAuthContext = Depends(require_permission("orders.quick_create", "orders.view")),
     db: AsyncSession = Depends(get_db),
 ):
     from app.services.quick_order_service import quick_order_service
@@ -1024,6 +1044,7 @@ async def create_ump_quick_order(
     payload: QuickOrderCreateRequest,
     idempotency_key: Optional[str] = Header(None, alias="Idempotency-Key", max_length=80),
     current_user: User = Depends(get_current_user),
+    ctx: EffectiveAuthContext = Depends(require_permission("orders.quick_create")),
     db: AsyncSession = Depends(get_db),
 ):
     from app.services.quick_order_service import quick_order_service
@@ -1047,6 +1068,7 @@ async def create_ump_quick_order(
 )
 async def get_haravan_geo_provinces(
     current_user: User = Depends(get_current_user),
+    ctx: EffectiveAuthContext = Depends(require_permission("orders.quick_create", "orders.view")),
     db: AsyncSession = Depends(get_db),
 ):
     from app.modules.haravan.customer_service import haravan_customer_service
@@ -1065,6 +1087,7 @@ async def get_haravan_geo_provinces(
 async def get_haravan_geo_districts(
     province_id: int = Query(..., ge=1),
     current_user: User = Depends(get_current_user),
+    ctx: EffectiveAuthContext = Depends(require_permission("orders.quick_create", "orders.view")),
     db: AsyncSession = Depends(get_db),
 ):
     from app.modules.haravan.customer_service import haravan_customer_service
@@ -1083,6 +1106,7 @@ async def get_haravan_geo_districts(
 async def get_haravan_geo_wards(
     district_id: int = Query(..., ge=1),
     current_user: User = Depends(get_current_user),
+    ctx: EffectiveAuthContext = Depends(require_permission("orders.quick_create", "orders.view")),
     db: AsyncSession = Depends(get_db),
 ):
     from app.modules.haravan.customer_service import haravan_customer_service

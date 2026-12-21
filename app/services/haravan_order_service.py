@@ -10,8 +10,10 @@ from app.core.config import get_settings
 from app.core.database import AsyncSessionLocal
 from app.core.exceptions import BadRequestError, ConflictError, ForbiddenError, NotFoundError
 from app.models.haravan_order import HaravanOrder
-from app.models.user import User, UserRole
+from app.models.store import Store
+from app.models.user import User
 from app.services.arito_service import arito_service
+from app.services.authz_service import EffectiveAuthContext, authz_service
 
 logger = logging.getLogger("naman_portal.haravan_orders")
 
@@ -107,40 +109,59 @@ class HaravanOrderService:
 
     @staticmethod
     def _get_user_store(current_user: User) -> Optional[str]:
+        ctx = authz_service.resolve_context_sync(current_user)
+        if ctx.store_scope == "UNASSIGNED" or ctx.scope_filter.is_empty:
+            return None
+        if ctx.primary_store_code:
+            return ctx.primary_store_code
+        if ctx.allowed_store_codes:
+            return sorted(ctx.allowed_store_codes)[0]
         return current_user.store_code or (
             current_user.store.code if getattr(current_user, "store", None) else None
         )
 
-    def _has_global_access(self, current_user: User, allow_read_only: bool = False) -> bool:
-        """
-        Kiểm tra quyền truy cập toàn chuỗi (Cross-Store), đồng bộ với `app/api/deps.py:has_cross_store_read_access`:
-        - SUPER_ADMIN / is_superuser luôn có quyền toàn chuỗi.
-        - CS luôn có quyền xem và phân tuyến đơn hàng toàn chuỗi.
-        - HQ_AUDITOR có quyền CHỈ ĐỌC toàn chuỗi khi `allow_read_only=True` (không được mutate).
-        - Khi user_store là None và store_id là None: chỉ STORE_MANAGER khối văn phòng có quyền toàn chuỗi.
-        - Tài khoản STAFF và READ_ONLY chưa gán cửa hàng (store_id=None) TUYỆT ĐỐI fail-closed (False).
-        """
-        if current_user.is_superuser or current_user.role == UserRole.SUPER_ADMIN.value:
-            return True
-        if current_user.role == UserRole.CS.value:
-            return True
-        if allow_read_only and current_user.role == UserRole.HQ_AUDITOR.value:
-            return True
-        user_store = self._get_user_store(current_user)
-        has_store_id = getattr(current_user, "store_id", None) is not None
-        if user_store is None and not has_store_id:
-            if current_user.role == UserRole.STORE_MANAGER.value:
-                return True
-        return False
+    @staticmethod
+    def _get_user_store_codes(current_user: User, ctx: Optional[EffectiveAuthContext] = None) -> List[str]:
+        eff = ctx or authz_service.resolve_context_sync(current_user)
+        if eff.store_scope == "UNASSIGNED" or eff.scope_filter.is_empty:
+            return []
+        if eff.allowed_store_codes:
+            return sorted(eff.allowed_store_codes)
+        if eff.role_code in ("STORE_STAFF", "STORE_MANAGER", "CLUSTER_MANAGER"):
+            fallback = current_user.store_code or (
+                current_user.store.code if getattr(current_user, "store", None) else None
+            )
+            if fallback:
+                return [str(fallback)]
+        return []
+
+    def _has_global_access(
+        self,
+        current_user: User,
+        allow_read_only: bool = False,
+        ctx: Optional[EffectiveAuthContext] = None,
+    ) -> bool:
+        """Check ALL_STORES scope via RBAC v2 EffectiveAuthContext (fail-closed for SELECTED_STORES/UNASSIGNED)."""
+        eff = ctx or authz_service.resolve_context_sync(current_user)
+        if not eff.is_active or eff.portal_disabled:
+            return False
+        if eff.store_scope != "ALL_STORES":
+            return False
+        if allow_read_only:
+            return eff.can("orders.view") or eff.can("orders.dispatch")
+        return eff.can("orders.dispatch") or eff.can("orders.process") or eff.can("orders.cancel") or eff.can("orders.quick_create")
 
     @staticmethod
-    def _ensure_can_mutate(current_user: User) -> None:
-        if not current_user.is_superuser and current_user.role in (
-            UserRole.READ_ONLY.value,
-            UserRole.HQ_AUDITOR.value,
+    def _ensure_can_mutate(current_user: User, ctx: Optional[EffectiveAuthContext] = None) -> None:
+        eff = ctx or authz_service.resolve_context_sync(current_user)
+        if not (
+            eff.can("orders.process")
+            or eff.can("orders.cancel")
+            or eff.can("orders.dispatch")
+            or eff.can("orders.quick_create")
         ):
             raise ForbiddenError(
-                f"Tài khoản {current_user.role} không có quyền thay đổi dữ liệu đơn hàng."
+                f"Tài khoản {eff.role_code} không có quyền thay đổi dữ liệu đơn hàng."
             )
 
     @staticmethod
@@ -212,16 +233,33 @@ class HaravanOrderService:
         source: Optional[str] = None,
         search: Optional[str] = None,
         allow_read_only: bool = True,
+        ctx: Optional[EffectiveAuthContext] = None,
     ) -> Tuple[bool, bool, Optional[str], List[Any]]:
         """Build base RBAC, store, source, and keyword clauses."""
-        user_store = self._get_user_store(current_user)
-        has_global_access = self._has_global_access(current_user, allow_read_only=allow_read_only)
+        eff = ctx or authz_service.resolve_context_sync(current_user)
+        user_store = eff.primary_store_code or self._get_user_store(current_user)
+        user_stores = self._get_user_store_codes(current_user, ctx=eff)
+        has_global_access = self._has_global_access(current_user, allow_read_only=allow_read_only, ctx=eff)
         clauses: List[Any] = [HaravanOrder.is_decoy.is_(False)]
 
         if not has_global_access:
-            if not user_store:
+            if not user_stores:
                 return False, False, user_store, []
-            clauses.append(HaravanOrder.assigned_store == user_store)
+            if store_code:
+                req_codes = [c for c in self._split_csv(str(store_code)) if c in user_stores]
+                if not req_codes:
+                    return False, False, user_store, []
+                clauses.append(
+                    HaravanOrder.assigned_store == req_codes[0]
+                    if len(req_codes) == 1
+                    else HaravanOrder.assigned_store.in_(req_codes)
+                )
+            else:
+                clauses.append(
+                    HaravanOrder.assigned_store == user_stores[0]
+                    if len(user_stores) == 1
+                    else HaravanOrder.assigned_store.in_(user_stores)
+                )
         elif store_code:
             codes = self._split_csv(str(store_code))
             if len(codes) == 1:
@@ -269,37 +307,39 @@ class HaravanOrderService:
         db: Optional[AsyncSession] = None,
     ) -> Tuple[List[Dict[str, Any]], int]:
         """Lấy danh sách đơn hàng Haravan từ PostgreSQL kèm Store-Level Isolation RBAC."""
-        allowed, has_global_access, _user_store, clauses = self._build_common_clauses(
-            current_user,
-            store_code=None if unassigned_only else store_code,
-            source=source,
-            search=search,
-            allow_read_only=True,
-        )
-        if not allowed:
-            return [], 0
-        if unassigned_only:
-            if not has_global_access or bool(self._split_csv(store_code)):
-                return [], 0
-            clauses.append(self._unassigned_clause())
-            clauses.append(self._not_externally_cancelled_clause())
-            if not status or status == "Tất cả trạng thái":
-                clauses.append(self._not_terminal_clause())
-
-        status_tokens = [s for s in self._split_csv(status) if s != "Tất cả trạng thái"]
-        if incomplete_only or (
-            len(status_tokens) == 1
-            and status_tokens[0] in ("Chưa hoàn thành", "INCOMPLETE", "CHUA_HOAN_THANH")
-        ):
-            clauses.append(self._not_terminal_clause())
-            clauses.append(self._not_externally_cancelled_clause())
-        elif len(status_tokens) == 1:
-            clauses.append(HaravanOrder.order_processing_status == status_tokens[0])
-        elif len(status_tokens) > 1:
-            clauses.append(HaravanOrder.order_processing_status.in_(status_tokens))
-
         skip = max(0, (page - 1) * page_size)
         async with self._session_scope(db) as (session, _owns):
+            ctx = await authz_service.resolve_context(current_user, session)
+            allowed, has_global_access, _user_store, clauses = self._build_common_clauses(
+                current_user,
+                store_code=None if unassigned_only else store_code,
+                source=source,
+                search=search,
+                allow_read_only=True,
+                ctx=ctx,
+            )
+            if not allowed:
+                return [], 0
+            if unassigned_only:
+                if not has_global_access or bool(self._split_csv(store_code)):
+                    return [], 0
+                clauses.append(self._unassigned_clause())
+                clauses.append(self._not_externally_cancelled_clause())
+                if not status or status == "Tất cả trạng thái":
+                    clauses.append(self._not_terminal_clause())
+
+            status_tokens = [s for s in self._split_csv(status) if s != "Tất cả trạng thái"]
+            if incomplete_only or (
+                len(status_tokens) == 1
+                and status_tokens[0] in ("Chưa hoàn thành", "INCOMPLETE", "CHUA_HOAN_THANH")
+            ):
+                clauses.append(self._not_terminal_clause())
+                clauses.append(self._not_externally_cancelled_clause())
+            elif len(status_tokens) == 1:
+                clauses.append(HaravanOrder.order_processing_status == status_tokens[0])
+            elif len(status_tokens) > 1:
+                clauses.append(HaravanOrder.order_processing_status.in_(status_tokens))
+
             if await self._should_suppress_haravan_shopee_orders(session, source):
                 clauses.append(self._not_haravan_shopee_source_clause())
             count_stmt = select(func.count(HaravanOrder.id))
@@ -330,18 +370,19 @@ class HaravanOrderService:
         db: Optional[AsyncSession] = None,
     ) -> int:
         """Đếm tổng số đơn hàng Haravan chưa hoàn thành theo phân quyền chi nhánh."""
-        allowed, _has_global, _user_store, clauses = self._build_common_clauses(
-            current_user,
-            store_code=store_code,
-            source=source,
-            allow_read_only=True,
-        )
-        if not allowed:
-            return 0
-        clauses.append(self._not_terminal_clause())
-        clauses.append(self._not_externally_cancelled_clause())
-
         async with self._session_scope(db) as (session, _owns):
+            ctx = await authz_service.resolve_context(current_user, session)
+            allowed, _has_global, _user_store, clauses = self._build_common_clauses(
+                current_user,
+                store_code=store_code,
+                source=source,
+                allow_read_only=True,
+                ctx=ctx,
+            )
+            if not allowed:
+                return 0
+            clauses.append(self._not_terminal_clause())
+            clauses.append(self._not_externally_cancelled_clause())
             if await self._should_suppress_haravan_shopee_orders(session, source):
                 clauses.append(self._not_haravan_shopee_source_clause())
             total = (
@@ -387,26 +428,27 @@ class HaravanOrderService:
         db: Optional[AsyncSession] = None,
     ) -> Dict[str, Any]:
         """Compute live KPI summary counts across all Haravan orders in user scope."""
-        allowed, has_global_access, _user_store, base_clauses = self._build_common_clauses(
-            current_user,
-            store_code=store_code,
-            source=source,
-            search=search,
-            allow_read_only=True,
-        )
-        if not allowed:
-            return {
-                "total_orders": 0,
-                "unassigned_count": 0,
-                "assigned_count": 0,
-                "packed_count": 0,
-                "shipped_count": 0,
-                "completed_count": 0,
-                "completed_today_count": 0,
-                "revenue_today": 0.0,
-            }
-
         async with self._session_scope(db) as (session, _owns):
+            ctx = await authz_service.resolve_context(current_user, session)
+            allowed, has_global_access, _user_store, base_clauses = self._build_common_clauses(
+                current_user,
+                store_code=store_code,
+                source=source,
+                search=search,
+                allow_read_only=True,
+                ctx=ctx,
+            )
+            if not allowed:
+                return {
+                    "total_orders": 0,
+                    "unassigned_count": 0,
+                    "assigned_count": 0,
+                    "packed_count": 0,
+                    "shipped_count": 0,
+                    "completed_count": 0,
+                    "completed_today_count": 0,
+                    "revenue_today": 0.0,
+                }
             if await self._should_suppress_haravan_shopee_orders(session, source):
                 base_clauses.append(self._not_haravan_shopee_source_clause())
             async def _count_with(*extra: Any) -> int:
@@ -486,11 +528,18 @@ class HaravanOrderService:
             stmt = stmt.with_for_update()
         return (await session.execute(stmt)).scalar_one_or_none()
 
-    def _ensure_order_access(self, order: Dict[str, Any], current_user: User, allow_read_only: bool) -> None:
-        user_store = self._get_user_store(current_user)
-        has_global_access = self._has_global_access(current_user, allow_read_only=allow_read_only)
+    def _ensure_order_access(
+        self,
+        order: Dict[str, Any],
+        current_user: User,
+        allow_read_only: bool,
+        ctx: Optional[EffectiveAuthContext] = None,
+    ) -> None:
+        eff = ctx or authz_service.resolve_context_sync(current_user)
+        user_stores = self._get_user_store_codes(current_user, ctx=eff)
+        has_global_access = self._has_global_access(current_user, allow_read_only=allow_read_only, ctx=eff)
         assigned_store = (order.get("internal") or {}).get("assigned_store")
-        if not has_global_access and (not user_store or assigned_store != user_store):
+        if not has_global_access and (not user_stores or not assigned_store or str(assigned_store) not in user_stores):
             raise ForbiddenError(f"Bạn không có quyền truy cập đơn hàng của chi nhánh '{assigned_store}'.")
 
     async def get_order_detail(
@@ -501,12 +550,13 @@ class HaravanOrderService:
         db: Optional[AsyncSession] = None,
     ) -> Dict[str, Any]:
         async with self._session_scope(db) as (session, _owns):
+            ctx = await authz_service.resolve_context(current_user, session)
             row = await self._fetch_order_row(session, order_id_or_sn, for_update=False)
             if not row or row.is_decoy:
                 raise NotFoundError("HaravanOrder", order_id_or_sn)
 
             order = row.to_dict()
-            self._ensure_order_access(order, current_user, allow_read_only=True)
+            self._ensure_order_access(order, current_user, allow_read_only=True, ctx=ctx)
 
             if not skip_live_stock:
                 skus = [it.get("sku") for it in order.get("line_items", []) if it.get("sku")]
@@ -537,14 +587,15 @@ class HaravanOrderService:
         db: Optional[AsyncSession] = None,
     ) -> Dict[str, Any]:
         """Lock, verify RBAC & status, apply internal state mutation, sync mirror columns, and persist."""
-        self._ensure_can_mutate(current_user)
         async with self._session_scope(db) as (session, owns_session):
+            ctx = await authz_service.resolve_context(current_user, session)
+            self._ensure_can_mutate(current_user, ctx=ctx)
             row = await self._fetch_order_row(session, order_id_or_sn, for_update=True)
             if not row:
                 raise NotFoundError("HaravanOrder", order_id_or_sn)
 
             order_dict = row.to_dict()
-            self._ensure_order_access(order_dict, current_user, allow_read_only=False)
+            self._ensure_order_access(order_dict, current_user, allow_read_only=False, ctx=ctx)
             if action_label is not None:
                 self._ensure_mutable_status(order_dict, action_label)
 

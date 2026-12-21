@@ -5,13 +5,13 @@ from pydantic import BaseModel, ConfigDict, Field
 
 class FinancialSummary(BaseModel):
     """Financial and operational KPI summary."""
-    total_gross_revenue: float = Field(0.0, description="Tổng doanh thu gộp của các đơn không hủy (VNĐ)")
-    completed_revenue: float = Field(0.0, description="Doanh thu các đơn đã hoàn tất giao hàng (VNĐ)")
-    total_subtotal: float = Field(0.0, description="Tổng tiền hàng niêm yết (VNĐ)")
-    total_discounts: float = Field(0.0, description="Tổng chiết khấu / mã khuyến mãi sàn (VNĐ)")
-    total_delivery_fees: float = Field(0.0, description="Tổng phí vận chuyển (VNĐ)")
-    estimated_commission: float = Field(0.0, description="Ước tính phí hoa hồng sàn (~20%) (VNĐ)")
-    estimated_net_payout: float = Field(0.0, description="Doanh thu thực nhận ước tính sau phí sàn (VNĐ)")
+    total_gross_revenue: Optional[float] = Field(0.0, description="Tổng doanh thu gộp của các đơn không hủy (VNĐ)")
+    completed_revenue: Optional[float] = Field(0.0, description="Doanh thu các đơn đã hoàn tất giao hàng (VNĐ)")
+    total_subtotal: Optional[float] = Field(0.0, description="Tổng tiền hàng niêm yết (VNĐ)")
+    total_discounts: Optional[float] = Field(0.0, description="Tổng chiết khấu / mã khuyến mãi sàn (VNĐ)")
+    total_delivery_fees: Optional[float] = Field(0.0, description="Tổng phí vận chuyển (VNĐ)")
+    estimated_commission: Optional[float] = Field(0.0, description="Ước tính phí hoa hồng sàn (~20%) (VNĐ)")
+    estimated_net_payout: Optional[float] = Field(0.0, description="Doanh thu thực nhận ước tính sau phí sàn (VNĐ)")
     
     total_orders: int = Field(0, description="Tổng số lượng đơn phát sinh")
     completed_orders: int = Field(0, description="Số đơn đã giao thành công")
@@ -20,7 +20,7 @@ class FinancialSummary(BaseModel):
     
     completion_rate: float = Field(0.0, description="Tỷ lệ hoàn thành đơn (%)")
     cancellation_rate: float = Field(0.0, description="Tỷ lệ hủy đơn (%)")
-    average_order_value: float = Field(0.0, description="Giá trị trung bình mỗi đơn (AOV) (VNĐ)")
+    average_order_value: Optional[float] = Field(0.0, description="Giá trị trung bình mỗi đơn (AOV) (VNĐ)")
 
 
 class ChannelAnalyticsItem(BaseModel):
@@ -30,8 +30,8 @@ class ChannelAnalyticsItem(BaseModel):
     order_count: int = 0
     completed_count: int = 0
     cancelled_count: int = 0
-    revenue: float = 0.0
-    share_percentage: float = 0.0
+    revenue: Optional[float] = 0.0
+    share_percentage: Optional[float] = 0.0
 
 
 class StoreAnalyticsItem(BaseModel):
@@ -41,14 +41,14 @@ class StoreAnalyticsItem(BaseModel):
     order_count: int = 0
     completed_count: int = 0
     cancelled_count: int = 0
-    revenue: float = 0.0
-    share_percentage: float = 0.0
+    revenue: Optional[float] = 0.0
+    share_percentage: Optional[float] = 0.0
 
 
 class DailyTrendItem(BaseModel):
     """Time-series trend item for charts."""
     date: str
-    revenue: float = 0.0
+    revenue: Optional[float] = 0.0
     order_count: int = 0
     completed_count: int = 0
 

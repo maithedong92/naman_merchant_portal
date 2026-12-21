@@ -87,7 +87,7 @@ async def test_staff_without_store_gets_empty_orders():
         data_summary = res_summary.json()
         assert data_summary["success"] is True
         assert data_summary["data"]["pending_count"] == 0
-        assert data_summary["data"]["revenue_today"] == 0.0
+        assert data_summary["data"]["revenue_today"] is None
 
     app.dependency_overrides.clear()
 

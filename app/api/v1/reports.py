@@ -1,21 +1,41 @@
 from datetime import date
-from typing import Optional
+from typing import Any, Dict, List, Optional
 from fastapi import APIRouter, Depends, Query, Response
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.api.deps import (
-    get_current_user,
-    has_financial_global_read_access,
-    require_financial_reader,
-)
+from app.api.deps import require_permission
 from app.core.database import get_db
 from app.core.responses import APIResponse
-from app.models.user import User, UserRole
 from app.schemas.common import PaginatedResponse, PaginationMeta
 from app.schemas.report import FinancialSummary, FullAnalyticsReport, ReconciliationOrderItem
+from app.services.authz_service import EffectiveAuthContext
 from app.services.report_service import report_service
 
 router = APIRouter(prefix="/reports", tags=["Reports & Reconciliation"])
+
+
+def _resolve_report_store_scope(
+    ctx: EffectiveAuthContext,
+    requested_store_code: Optional[str],
+) -> tuple[bool, Optional[str], Optional[List[str]]]:
+    """
+    Returns `(has_scope, effective_store_code, effective_store_codes)`.
+    `has_scope=False` when UNASSIGNED / empty SELECTED_STORES.
+    """
+    if ctx.scope_filter.is_all_stores:
+        return True, requested_store_code, None
+    if ctx.scope_filter.is_empty or not ctx.allowed_store_codes:
+        return False, None, []
+    allowed = sorted(ctx.allowed_store_codes)
+    if len(allowed) == 1:
+        return True, allowed[0], None
+    if requested_store_code and requested_store_code.strip():
+        req_codes = [c.strip() for c in requested_store_code.split(",") if c.strip()]
+        narrowed = ctx.scope_filter.narrow_store_codes(req_codes)
+        if narrowed and len(narrowed) == 1:
+            return True, narrowed[0], None
+        return True, None, narrowed or allowed
+    return True, None, allowed
 
 
 @router.get(
@@ -29,36 +49,43 @@ async def get_analytics_report(
     to_date: Optional[date] = Query(None, description="Đến ngày (YYYY-MM-DD)"),
     channel_code: Optional[str] = Query(None, description="Lọc theo kênh (SHOPEEFOOD, GRABMART, SHOPEEMART)"),
     store_code: Optional[str] = Query(None, description="Lọc theo chi nhánh (10001, 10004, 10005, 10006)"),
-    current_user: User = Depends(get_current_user),
+    ctx: EffectiveAuthContext = Depends(require_permission("reports.view_operational")),
     db: AsyncSession = Depends(get_db),
 ):
-    effective_store_code = store_code
-    has_global_access = has_financial_global_read_access(current_user)
-    if not has_global_access:
-        if not current_user.store_id or not current_user.store_code:
-            return APIResponse.ok(
-                data=FullAnalyticsReport(
-                    filter_from=from_date.isoformat() if from_date else None,
-                    filter_to=to_date.isoformat() if to_date else None,
-                    summary=FinancialSummary(),
-                    channels=[],
-                    stores=[],
-                    daily_trends=[],
-                ),
-                message="Người dùng chưa được phân công chi nhánh."
-            )
-        effective_store_code = current_user.store_code
+    can_view_financial = ctx.can("reports.view_financial")
+    has_scope, effective_store_code, effective_store_codes = _resolve_report_store_scope(ctx, store_code)
+    if not has_scope:
+        empty_report = FullAnalyticsReport(
+            filter_from=from_date.isoformat() if from_date else None,
+            filter_to=to_date.isoformat() if to_date else None,
+            summary=FinancialSummary(),
+            channels=[],
+            stores=[],
+            daily_trends=[],
+        )
+        if not can_view_financial:
+            empty_report = report_service.redact_analytics_financials(empty_report)
+        return APIResponse.ok(
+            data=empty_report,
+            message="Người dùng chưa được phân công chi nhánh.",
+        )
 
-    analytics = await report_service.get_full_analytics(
-        db=db,
-        from_date=from_date,
-        to_date=to_date,
-        channel_code=channel_code,
-        store_code=effective_store_code,
-    )
+    kwargs: Dict[str, Any] = {
+        "db": db,
+        "from_date": from_date,
+        "to_date": to_date,
+        "channel_code": channel_code,
+        "store_code": effective_store_code,
+    }
+    if effective_store_codes is not None:
+        kwargs["store_codes"] = effective_store_codes
+
+    analytics = await report_service.get_full_analytics(**kwargs)
+    if not can_view_financial:
+        analytics = report_service.redact_analytics_financials(analytics)
     return APIResponse.ok(
         data=analytics,
-        message="Lấy dữ liệu phân tích doanh thu đa kênh thành công."
+        message="Lấy dữ liệu phân tích doanh thu đa kênh thành công.",
     )
 
 
@@ -76,36 +103,40 @@ async def get_reconciliation_orders(
     search: Optional[str] = Query(None, description="Tìm theo mã đơn hoặc tên khách hàng"),
     page: int = Query(1, ge=1, description="Số trang hiện tại"),
     page_size: int = Query(20, ge=1, le=100, description="Số bản ghi trên mỗi trang"),
-    current_user: User = Depends(require_financial_reader),
+    ctx: EffectiveAuthContext = Depends(require_permission("reports.view_financial")),
     db: AsyncSession = Depends(get_db),
 ):
-    effective_store_code = store_code
-    has_global_access = has_financial_global_read_access(current_user)
-    if not has_global_access:
-        if not current_user.store_id or not current_user.store_code:
-            return APIResponse.ok(
-                data=PaginatedResponse(items=[], meta=PaginationMeta.create(page=page, page_size=page_size, total_items=0)),
-                message="Người dùng chưa được phân công chi nhánh."
-            )
-        effective_store_code = current_user.store_code
+    has_scope, effective_store_code, effective_store_codes = _resolve_report_store_scope(ctx, store_code)
+    if not has_scope:
+        return APIResponse.ok(
+            data=PaginatedResponse(
+                items=[],
+                meta=PaginationMeta.create(page=page, page_size=page_size, total_items=0),
+            ),
+            message="Người dùng chưa được phân công chi nhánh.",
+        )
 
-    items, total = await report_service.get_reconciliation_orders(
-        db=db,
-        from_date=from_date,
-        to_date=to_date,
-        channel_code=channel_code,
-        store_code=effective_store_code,
-        search=search,
-        page=page,
-        page_size=page_size,
-    )
+    kwargs: Dict[str, Any] = {
+        "db": db,
+        "from_date": from_date,
+        "to_date": to_date,
+        "channel_code": channel_code,
+        "store_code": effective_store_code,
+        "search": search,
+        "page": page,
+        "page_size": page_size,
+    }
+    if effective_store_codes is not None:
+        kwargs["store_codes"] = effective_store_codes
+
+    items, total = await report_service.get_reconciliation_orders(**kwargs)
     paginated = PaginatedResponse(
         items=items,
         meta=PaginationMeta.create(page=page, page_size=page_size, total_items=total),
     )
     return APIResponse.ok(
         data=paginated,
-        message="Lấy danh sách đối soát đơn hàng thành công."
+        message="Lấy danh sách đối soát đơn hàng thành công.",
     )
 
 
@@ -119,23 +150,32 @@ async def export_reconciliation_csv(
     to_date: Optional[date] = Query(None, description="Đến ngày (YYYY-MM-DD)"),
     channel_code: Optional[str] = Query(None, description="Lọc theo kênh bán hàng"),
     store_code: Optional[str] = Query(None, description="Lọc theo chi nhánh"),
-    current_user: User = Depends(require_financial_reader),
+    ctx: EffectiveAuthContext = Depends(require_permission("reports.export")),
     db: AsyncSession = Depends(get_db),
 ):
-    effective_store_code = store_code
-    has_global_access = has_financial_global_read_access(current_user)
-    if not has_global_access:
-        if not current_user.store_id or not current_user.store_code:
-            return Response(content="\ufeffMã Đơn,Thời Gian,Kênh Bán,Chi Nhánh,Doanh Thu\n", media_type="text/csv")
-        effective_store_code = current_user.store_code
+    can_view_financial = ctx.can("reports.view_financial")
+    has_scope, effective_store_code, effective_store_codes = _resolve_report_store_scope(ctx, store_code)
+    if not has_scope:
+        hdr = (
+            "\ufeffMã Đơn,Thời Gian,Kênh Bán,Chi Nhánh,Doanh Thu\n"
+            if can_view_financial
+            else "\ufeffMã Đơn,Thời Gian,Kênh Bán,Chi Nhánh,Trạng Thái\n"
+        )
+        return Response(content=hdr, media_type="text/csv")
 
-    csv_content = await report_service.export_reconciliation_csv(
-        db=db,
-        from_date=from_date,
-        to_date=to_date,
-        channel_code=channel_code,
-        store_code=effective_store_code,
-    )
+    kwargs: Dict[str, Any] = {
+        "db": db,
+        "from_date": from_date,
+        "to_date": to_date,
+        "channel_code": channel_code,
+        "store_code": effective_store_code,
+    }
+    if effective_store_codes is not None:
+        kwargs["store_codes"] = effective_store_codes
+    if not can_view_financial:
+        kwargs["include_financial"] = False
+
+    csv_content = await report_service.export_reconciliation_csv(**kwargs)
 
     filename_date = date.today().strftime("%Y%m%d")
     return Response(

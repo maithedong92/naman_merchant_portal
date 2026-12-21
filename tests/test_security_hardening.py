@@ -81,7 +81,8 @@ def test_unauthenticated_endpoints_fail_closed_401(client):
 
     assert client.get("/api/v1/pricing/channels").status_code == 401
     assert client.get("/api/v1/system/health").status_code == 401
-    assert client.get("/shopeemart/connection-status?shop_id=10001").status_code == 401
+    assert client.get("/api/v1/shopeemart/connection-status?shop_id=10001").status_code == 401
+    assert client.get("/shopeemart/connection-status?shop_id=10001").status_code == 404
 
 
 def test_rbac_staff_forbidden_on_admin_and_manager_endpoints(client, staff_user):

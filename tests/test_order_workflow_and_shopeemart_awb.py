@@ -198,8 +198,9 @@ def test_orders_html_has_haravan_ship_in_popup_list_and_upload_modal():
 
     # Detail modal & card & table all show Ship for BOTH 'Đã phân tuyến' and 'Đã đóng gói'
     assert html.count("(procStatus === 'Đã phân tuyến' || procStatus === 'Đã đóng gói')") == 3
-    assert "const canShipOrder = !readOnlyUser;" in html
-    assert "const canFulfillOrder = !readOnlyUser && currentUser.role !== 'CS';" in html
+    assert "const canShipOrder = canFulfillOrder;" in html
+    assert "const canFulfillOrder = caps.canProcess;" in html
+    assert "canProcess: window.can('orders.process')" in html
 
     # Ship modal has optional file upload & z-[10000] stacking above detail modal
     assert 'id="ship-input-file"' in html
@@ -660,8 +661,8 @@ def test_cs_rbac_parity_and_toast_zindex_and_race_guards_in_templates():
     # Toast container must paint ABOVE z-[10000] modals
     assert 'id="toast-container" class="fixed bottom-6 right-6 z-[11000]' in base_html
 
-    # CS excluded from Pack/Complete across ALL 3 views (Table, Card, Detail Modal)
-    assert orders_html.count("const canFulfillOrder = !readOnlyUser && currentUser.role !== 'CS';") == 3
+    # CS (without orders.process) excluded from Pack/Complete across ALL 3 views (Table, Card, Detail Modal)
+    assert orders_html.count("const canFulfillOrder = caps.canProcess;") == 3
     assert orders_html.count("canFulfillOrder && !isUnassigned && procStatus === 'Đã phân tuyến'") >= 2
     assert orders_html.count("canFulfillOrder && !isUnassigned && (procStatus === 'Đã gửi vận đơn' || procStatus === 'Đã đóng gói')") >= 2
 

@@ -4,13 +4,12 @@ from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request, s
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import (
-    check_store_access_by_key,
-    get_current_user,
-    require_head_office_manager,
+    require_permission,
     require_store_manager,
 )
 from app.core.config import get_settings
 from app.core.database import get_db
+from app.core.exceptions import ForbiddenError
 from app.core.responses import APIResponse
 from app.core.security import redact_sensitive_headers
 from app.models.user import User
@@ -20,6 +19,7 @@ from app.schemas.product import (
     PricingSnapshotSyncResponse,
     ProductChannelPublishOverviewResponse,
 )
+from app.services.authz_service import EffectiveAuthContext, authz_service
 from app.services.poppies_service import poppies_service
 
 router = APIRouter(prefix="/pricing", tags=["Pricing & Channel Governance"])
@@ -28,7 +28,7 @@ settings = get_settings()
 
 @router.get("/channels", response_model=APIResponse[Dict[str, Any]])
 async def get_pricing_channels(
-    current_user: User = Depends(get_current_user),
+    ctx: EffectiveAuthContext = Depends(require_permission("catalog.view", "channels.view", "inventory.view")),
 ):
     """
     Get standardized 13 Canonical sales channels metadata conforming strictly to Poppies ERP spec.
@@ -41,7 +41,7 @@ async def get_pricing_channels(
 @router.get("/products/{sku}/channels", response_model=APIResponse[ProductChannelPublishOverviewResponse])
 async def get_product_channels_overview(
     sku: str,
-    current_user: User = Depends(get_current_user),
+    ctx: EffectiveAuthContext = Depends(require_permission("catalog.view", "channels.view", "inventory.view")),
     db: AsyncSession = Depends(get_db)
 ):
     """
@@ -54,7 +54,7 @@ async def get_product_channels_overview(
 @router.post("/channel-publish-status", response_model=APIResponse[ChannelPublishToggleResult])
 async def set_channel_publish_status(
     payload: PoppiesChannelPublishStatusRequest,
-    current_user: User = Depends(require_head_office_manager),
+    ctx: EffectiveAuthContext = Depends(require_permission("catalog.manage")),
     db: AsyncSession = Depends(get_db)
 ):
     """
@@ -74,6 +74,7 @@ async def set_channel_publish_status(
 
 @router.post("/snapshots/sync", response_model=APIResponse[PricingSnapshotSyncResponse])
 async def sync_pricing_snapshot(
+    request: Request,
     branch_code: str = Query("10001", description="Store/branch code (10001, 10004, 10005, 10006)"),
     channel_code: str = Query("STORE", description="Canonical or alias channel code"),
     since_version: Optional[str] = Query(None, description="Optional delta version cursor"),
@@ -85,10 +86,31 @@ async def sync_pricing_snapshot(
     Pull Multi-Channel Pricing & Exclusions Snapshot from Poppies ERP (`GET /api/v1/pos/pricing/snapshots`).
     Strictly Fail-Closed: on HTTP 5xx or timeout, returns HTTP 503/504 and retains Last-Known-Good cache.
     """
-    store = await check_store_access_by_key(db, current_user, branch_code)
-    effective_branch = (
-        store.code if store is not None and isinstance(getattr(store, "code", None), str) else branch_code
+    ctx = await authz_service.resolve_context(
+        current_user, db if isinstance(db, AsyncSession) else None
     )
+    request.state.auth_ctx = ctx
+    request.state.authz_version = ctx.x_authz_version
+
+    clean_branch = branch_code.strip() if isinstance(branch_code, str) else ""
+    if not clean_branch or clean_branch.upper() == "ALL":
+        if not (ctx.can("catalog.manage") and ctx.store_scope == "ALL_STORES"):
+            raise ForbiddenError("Chỉ quản trị viên hoặc quản lý tổng bộ mới có thể đồng bộ toàn chuỗi.")
+        effective_branch = clean_branch or "10001"
+    else:
+        has_global_catalog = ctx.can("catalog.manage") and ctx.store_scope == "ALL_STORES"
+        has_branch_mgr_guard = (
+            ctx.role_code in ("STORE_MANAGER", "CLUSTER_MANAGER")
+            and ctx.can("inventory.update_stock")
+            and ctx.store_scope != "UNASSIGNED"
+        )
+        if not (has_global_catalog or has_branch_mgr_guard):
+            raise ForbiddenError("Bạn không có quyền đồng bộ bảng giá chi nhánh.")
+        store = await ctx.assert_store_access_by_key(db, clean_branch)
+        effective_branch = (
+            store.code if store is not None and isinstance(getattr(store, "code", None), str) else clean_branch
+        )
+
     res = await poppies_service.sync_channel_pricing_snapshot(
         db=db,
         branch_code=effective_branch,
@@ -106,7 +128,7 @@ async def sync_pricing_snapshot(
 async def sync_and_match_pricing_from_poppies(
     branch_code: str = Query("10001", description="Mã chi nhánh đối chiếu giá bán"),
     sync_master_skus: bool = Query(False, description="Đồng bộ kèm Master SKU & CTTK nếu cần"),
-    current_user: User = Depends(require_head_office_manager),
+    ctx: EffectiveAuthContext = Depends(require_permission("catalog.manage")),
     db: AsyncSession = Depends(get_db),
 ):
     """
@@ -130,7 +152,7 @@ async def sync_channel_names_from_poppies(
     channel_code: Optional[str] = Query(None, description="Tùy chọn lọc mã kênh (Canonical hoặc alias)"),
     only_custom: bool = Query(True, description="Chỉ kéo các SKU có tên custom VI/EN"),
     since: Optional[str] = Query(None, description="Mốc ISO datetime delta sync"),
-    current_user: User = Depends(require_head_office_manager),
+    ctx: EffectiveAuthContext = Depends(require_permission("catalog.manage")),
     db: AsyncSession = Depends(get_db),
 ):
     """

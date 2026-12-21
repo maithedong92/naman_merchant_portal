@@ -4,7 +4,7 @@ import io
 import logging
 from datetime import date, datetime, time, timedelta, timezone
 from types import SimpleNamespace
-from typing import Any, Dict, List, Optional, Set, Tuple
+from typing import Any, Dict, List, Optional, Sequence, Set, Tuple
 
 from sqlalchemy import case, desc, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -66,6 +66,7 @@ class ReportService:
         to_date: Optional[date] = None,
         channel_code: Optional[str] = None,
         store_code: Optional[str] = None,
+        store_codes: Optional[List[str]] = None,
     ):
         """Construct SQLAlchemy filter clauses from Vietnam (+07:00) date ranges and channel/store codes."""
         criteria = []
@@ -85,7 +86,9 @@ class ReportService:
             else:
                 criteria.append(Channel.code == channel_code.upper())
 
-        if store_code:
+        if store_codes:
+            criteria.append(Store.code.in_([str(c) for c in store_codes]))
+        elif store_code:
             criteria.append(Store.code == str(store_code))
 
         return criteria
@@ -120,6 +123,7 @@ class ReportService:
         to_date: Optional[date] = None,
         channel_code: Optional[str] = None,
         store_code: Optional[str] = None,
+        store_codes: Optional[Sequence[str]] = None,
         status: Optional[str] = None,
         search: Optional[str] = None,
         existing_keys: Optional[Set[str]] = None,
@@ -129,6 +133,8 @@ class ReportService:
         deduplicating any orders already present in PostgreSQL unified_orders.
         """
         if not isinstance(db, AsyncSession):
+            return []
+        if store_codes is not None and len(store_codes) == 0:
             return []
 
         from_dt = datetime.combine(from_date, time.min, tzinfo=VN_TZ).astimezone(timezone.utc) if from_date else None
@@ -142,6 +148,8 @@ class ReportService:
             )
             if store_code:
                 stmt = stmt.where(HaravanOrder.assigned_store == str(store_code))
+            if store_codes is not None:
+                stmt = stmt.where(HaravanOrder.assigned_store.in_([str(c) for c in store_codes]))
             if from_dt:
                 stmt = stmt.where(HaravanOrder.haravan_created_at >= from_dt)
             if to_dt:
@@ -197,6 +205,8 @@ class ReportService:
 
             assigned_store = str(internal.get("assigned_store") or "").strip()
             if store_code and assigned_store != str(store_code):
+                continue
+            if store_codes is not None and assigned_store not in {str(c) for c in store_codes}:
                 continue
 
             st_code = assigned_store or "UNASSIGNED"
@@ -285,10 +295,13 @@ class ReportService:
         to_date: Optional[date] = None,
         channel_code: Optional[str] = None,
         store_code: Optional[str] = None,
+        store_codes: Optional[List[str]] = None,
     ) -> FullAnalyticsReport:
         """Calculate comprehensive financial and operational analytics across channels and stores."""
         resolved_from, resolved_to = cls._resolve_date_window(from_date, to_date)
-        criteria = cls._build_filter_criteria(resolved_from, resolved_to, channel_code, store_code)
+        criteria = cls._build_filter_criteria(
+            resolved_from, resolved_to, channel_code, store_code, store_codes=store_codes
+        )
 
         # 1. SQL Aggregation for PG Financial Summary (avoids loading full UnifiedOrder rows)
         summary_stmt = (
@@ -347,6 +360,7 @@ class ReportService:
             to_date=resolved_to,
             channel_code=channel_code,
             store_code=store_code,
+            store_codes=store_codes,
             existing_keys=existing_keys,
         )
 
@@ -626,13 +640,16 @@ class ReportService:
         to_date: Optional[date] = None,
         channel_code: Optional[str] = None,
         store_code: Optional[str] = None,
+        store_codes: Optional[List[str]] = None,
         search: Optional[str] = None,
         page: int = 1,
         page_size: int = 20,
     ) -> Tuple[List[ReconciliationOrderItem], int]:
         """Fetch paginated financial reconciliation orders."""
         resolved_from, resolved_to = cls._resolve_date_window(from_date, to_date)
-        criteria = cls._build_filter_criteria(resolved_from, resolved_to, channel_code, store_code)
+        criteria = cls._build_filter_criteria(
+            resolved_from, resolved_to, channel_code, store_code, store_codes=store_codes
+        )
 
         if search:
             search_clean = f"%{search.strip()}%"
@@ -697,6 +714,7 @@ class ReportService:
             to_date=resolved_to,
             channel_code=channel_code,
             store_code=store_code,
+            store_codes=store_codes,
             search=search,
             existing_keys=existing_keys,
         )
@@ -757,8 +775,63 @@ class ReportService:
 
         return items, total_count
 
+    @staticmethod
+    def redact_analytics_financials(analytics: Any) -> FullAnalyticsReport:
+        """
+        Null out all monetary/financial fields when caller lacks `reports.view_financial`,
+        safely handling both FullAnalyticsReport instances and partial dicts (e.g. `{"summary": {}}`).
+        """
+        if isinstance(analytics, FullAnalyticsReport):
+            data = analytics.model_dump()
+        elif isinstance(analytics, dict):
+            data = dict(analytics)
+        else:
+            data = FullAnalyticsReport.model_validate(analytics).model_dump()
+
+        summary_raw = dict(data.get("summary") or {})
+        for field_name in (
+            "total_gross_revenue",
+            "completed_revenue",
+            "total_subtotal",
+            "total_discounts",
+            "total_delivery_fees",
+            "estimated_commission",
+            "estimated_net_payout",
+            "average_order_value",
+        ):
+            summary_raw[field_name] = None
+
+        channels_out: List[Dict[str, Any]] = []
+        for ch in (data.get("channels") or []):
+            ch_d = dict(ch) if isinstance(ch, dict) else ch.model_dump()
+            ch_d["revenue"] = None
+            ch_d["share_percentage"] = None
+            channels_out.append(ch_d)
+
+        stores_out: List[Dict[str, Any]] = []
+        for st in (data.get("stores") or []):
+            st_d = dict(st) if isinstance(st, dict) else st.model_dump()
+            st_d["revenue"] = None
+            st_d["share_percentage"] = None
+            stores_out.append(st_d)
+
+        trends_out: List[Dict[str, Any]] = []
+        for tr in (data.get("daily_trends") or []):
+            tr_d = dict(tr) if isinstance(tr, dict) else tr.model_dump()
+            tr_d["revenue"] = None
+            trends_out.append(tr_d)
+
+        return FullAnalyticsReport(
+            filter_from=data.get("filter_from"),
+            filter_to=data.get("filter_to"),
+            summary=FinancialSummary(**summary_raw),
+            channels=[ChannelAnalyticsItem(**c) for c in channels_out],
+            stores=[StoreAnalyticsItem(**s) for s in stores_out],
+            daily_trends=[DailyTrendItem(**t) for t in trends_out],
+        )
+
     @classmethod
-    def _write_csv_row(cls, writer: Any, o: Any) -> None:
+    def _write_csv_row(cls, writer: Any, o: Any, *, include_financial: bool = True) -> None:
         tot = float(o.total_amount or 0.0)
         if o.status == UnifiedOrderStatus.CANCELLED:
             comm = 0.0
@@ -777,7 +850,7 @@ class ReportService:
         else:
             order_time_str = ""
 
-        writer.writerow([
+        row = [
             cls._sanitize_csv_cell(o.order_code),
             cls._sanitize_csv_cell(o.channel_order_id),
             cls._sanitize_csv_cell(o.display_order_id or ""),
@@ -786,15 +859,21 @@ class ReportService:
             cls._sanitize_csv_cell(o.store_name or ""),
             order_time_str,
             cls._sanitize_csv_cell(o.customer_name or ""),
-            f"{float(o.subtotal_amount or 0.0):.0f}",
-            f"{float(o.discount_amount or 0.0):.0f}",
-            f"{float(o.delivery_fee or 0.0):.0f}",
-            f"{tot:.0f}",
-            f"{comm:.0f}",
-            f"{net:.0f}",
+        ]
+        if include_financial:
+            row.extend([
+                f"{float(o.subtotal_amount or 0.0):.0f}",
+                f"{float(o.discount_amount or 0.0):.0f}",
+                f"{float(o.delivery_fee or 0.0):.0f}",
+                f"{tot:.0f}",
+                f"{comm:.0f}",
+                f"{net:.0f}",
+            ])
+        row.extend([
             o.status.value,
             cls._sanitize_csv_cell(o.cancellation_reason or "")
         ])
+        writer.writerow(row)
 
     @classmethod
     async def export_reconciliation_csv(
@@ -804,10 +883,14 @@ class ReportService:
         to_date: Optional[date] = None,
         channel_code: Optional[str] = None,
         store_code: Optional[str] = None,
+        store_codes: Optional[List[str]] = None,
+        include_financial: bool = True,
     ) -> str:
         """Generate CSV string with UTF-8 BOM encoding for direct opening in Microsoft Excel."""
         resolved_from, resolved_to = cls._resolve_date_window(from_date, to_date)
-        criteria = cls._build_filter_criteria(resolved_from, resolved_to, channel_code, store_code)
+        criteria = cls._build_filter_criteria(
+            resolved_from, resolved_to, channel_code, store_code, store_codes=store_codes
+        )
 
         output = io.StringIO()
         # UTF-8 BOM so Excel opens Vietnamese characters correctly
@@ -816,7 +899,7 @@ class ReportService:
         writer = csv.writer(output, delimiter=",", quoting=csv.QUOTE_MINIMAL)
 
         # Header row
-        writer.writerow([
+        headers = [
             "Mã Đơn Nội Bộ",
             "Mã Đơn Sàn",
             "Mã Hiển Thị",
@@ -825,15 +908,18 @@ class ReportService:
             "Tên Chi Nhánh",
             "Thời Gian Đặt",
             "Khách Hàng",
-            "Tiền Hàng (VNĐ)",
-            "Giảm Giá Khuyến Mãi (VNĐ)",
-            "Phí Vận Chuyển (VNĐ)",
-            "Tổng Thực Thu (VNĐ)",
-            "Phí Hoa Hồng Ước Tính (VNĐ)",
-            "Thực Nhận Ước Tính (VNĐ)",
-            "Trạng Thái",
-            "Lý Do Hủy (nếu có)"
-        ])
+        ]
+        if include_financial:
+            headers.extend([
+                "Tiền Hàng (VNĐ)",
+                "Giảm Giá Khuyến Mãi (VNĐ)",
+                "Phí Vận Chuyển (VNĐ)",
+                "Tổng Thực Thu (VNĐ)",
+                "Phí Hoa Hồng Ước Tính (VNĐ)",
+                "Thực Nhận Ước Tính (VNĐ)",
+            ])
+        headers.extend(["Trạng Thái", "Lý Do Hủy (nếu có)"])
+        writer.writerow(headers)
 
         # Stream PG orders in bounded batches to avoid loading all rows into memory
         batch_size = 1000
@@ -864,7 +950,7 @@ class ReportService:
                     existing_keys.add(str(o.order_code).strip())
                 if o.display_order_id:
                     existing_keys.add(str(o.display_order_id).strip())
-                cls._write_csv_row(writer, o)
+                cls._write_csv_row(writer, o, include_financial=include_financial)
 
             if len(batch) < batch_size:
                 break
@@ -876,15 +962,19 @@ class ReportService:
             to_date=resolved_to,
             channel_code=channel_code,
             store_code=store_code,
+            store_codes=store_codes,
             existing_keys=existing_keys,
         )
+        if store_codes:
+            allowed_set = {str(c) for c in store_codes}
+            hrv_orders = [o for o in hrv_orders if str(getattr(o, "store_code", "")) in allowed_set]
         if hrv_orders:
             hrv_orders.sort(
                 key=lambda x: x.order_time or datetime.min.replace(tzinfo=timezone.utc),
                 reverse=True,
             )
             for o in hrv_orders:
-                cls._write_csv_row(writer, o)
+                cls._write_csv_row(writer, o, include_financial=include_financial)
 
         return output.getvalue()
 

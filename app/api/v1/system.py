@@ -1,12 +1,13 @@
 import json
 import logging
+import re
 import traceback
-from typing import Literal, Optional
+from typing import Any, Literal, Optional
 from fastapi import APIRouter, Depends, Query, Request, Response
 from fastapi.responses import JSONResponse
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.api.deps import require_super_admin
+from app.api.deps import require_permission, require_super_admin
 from app.core.config import get_settings
 from app.core.database import get_db
 from app.core.exceptions import ForbiddenError, NotFoundError
@@ -25,6 +26,7 @@ from app.schemas.system import (
     OperationalErrorResponse,
     SystemHealthResponse,
 )
+from app.services.authz_service import EffectiveAuthContext
 from app.services.daily_audit_service import daily_audit_service
 from app.services.daily_audit_worker import compute_next_run_time, daily_audit_worker
 from app.services.error_service import error_service
@@ -32,6 +34,61 @@ from app.services.error_service import error_service
 router = APIRouter(prefix="/system", tags=["System Health & Operations"])
 logger = logging.getLogger("naman_portal.system")
 settings = get_settings()
+
+_INFRA_IP_PORT_RE = re.compile(
+    r"\b(?:\d{1,3}\.){3}\d{1,3}(?::\d{1,5})?\b|host\.docker\.internal(?::\d{1,5})?|postgresql(?:\+\w+)?://[^\s'\"]+|mssql(?:\+\w+)?://[^\s'\"]+",
+    re.IGNORECASE,
+)
+
+
+def _redact_infra_text(value: Optional[str]) -> Optional[str]:
+    if value is None:
+        return None
+    return _INFRA_IP_PORT_RE.sub("[REDACTED_INFRA]", str(value))
+
+
+def _redact_infra_obj(obj: Any) -> Any:
+    if isinstance(obj, str):
+        return _redact_infra_text(obj)
+    if isinstance(obj, list):
+        return [_redact_infra_obj(x) for x in obj]
+    if isinstance(obj, dict):
+        redacted: dict = {}
+        for k, v in obj.items():
+            lk = str(k).lower()
+            if lk in ("stack_trace", "request_payload", "host", "ip", "client_ip", "dsn", "database_url", "connection_string"):
+                redacted[k] = "[REDACTED]"
+            else:
+                redacted[k] = _redact_infra_obj(v)
+        return redacted
+    return obj
+
+
+def _redact_error_response(item: OperationalErrorResponse) -> OperationalErrorResponse:
+    item.stack_trace = None
+    item.request_payload = None
+    item.client_ip = None
+    item.message = _redact_infra_text(item.message) or ""
+    if item.resolution_notes is not None:
+        item.resolution_notes = _redact_infra_text(item.resolution_notes)
+    return item
+
+
+def _redact_health_response(health: SystemHealthResponse) -> SystemHealthResponse:
+    for comp in (health.components or []):
+        if comp.details:
+            comp.details = _redact_infra_text(comp.details)
+    return health
+
+
+def _redact_audit_detail(detail: DailyAuditReportDetail) -> DailyAuditReportDetail:
+    if detail.error_message:
+        detail.error_message = _redact_infra_text(detail.error_message)
+    if detail.summary_json is not None:
+        detail.summary_json = _redact_infra_obj(detail.summary_json)
+    if detail.findings_json is not None:
+        detail.findings_json = _redact_infra_obj(detail.findings_json)
+    return detail
 
 
 @router.get(
@@ -41,10 +98,12 @@ settings = get_settings()
     description="Kiểm tra kết nối PostgreSQL, trạng thái các kênh bán lẻ (ShopeeFood, GrabMart, ShopeeMart) và tổng kết lỗi vận hành.",
 )
 async def get_system_health(
-    current_user: User = Depends(require_super_admin),
+    ctx: EffectiveAuthContext = Depends(require_permission("system.view_health")),
     db: AsyncSession = Depends(get_db),
 ):
     health = await error_service.get_system_health(db)
+    if not ctx.can("system.admin"):
+        health = _redact_health_response(health)
     return APIResponse.ok(
         data=health,
         message=f"Hệ thống đang ở trạng thái: {health.status}"
@@ -64,7 +123,7 @@ async def list_operational_errors(
     search: Optional[str] = Query(None, description="Tìm kiếm theo mã lỗi, thông điệp hoặc endpoint"),
     page: int = Query(1, ge=1, description="Trang hiện tại"),
     page_size: int = Query(50, ge=1, le=100, description="Số bản ghi mỗi trang"),
-    current_user: User = Depends(require_super_admin),
+    ctx: EffectiveAuthContext = Depends(require_permission("system.view_health")),
     db: AsyncSession = Depends(get_db),
 ):
     errors, total = await error_service.list_errors(
@@ -76,7 +135,13 @@ async def list_operational_errors(
         page=page,
         page_size=page_size,
     )
-    items = [OperationalErrorResponse.model_validate(e) for e in errors]
+    is_sys_admin = ctx.can("system.admin")
+    items = [
+        OperationalErrorResponse.model_validate(e)
+        if is_sys_admin
+        else _redact_error_response(OperationalErrorResponse.model_validate(e))
+        for e in errors
+    ]
     paginated = PaginatedResponse(
         items=items,
         meta=PaginationMeta.create(page=page, page_size=page_size, total_items=total),
@@ -124,12 +189,15 @@ async def bulk_resolve_errors(
 )
 async def get_error_detail(
     error_id: str,
-    current_user: User = Depends(require_super_admin),
+    ctx: EffectiveAuthContext = Depends(require_permission("system.view_health")),
     db: AsyncSession = Depends(get_db),
 ):
     error_log = await error_service.get_error_by_id(db, error_id)
+    resp = OperationalErrorResponse.model_validate(error_log)
+    if not ctx.can("system.admin"):
+        resp = _redact_error_response(resp)
     return APIResponse.ok(
-        data=OperationalErrorResponse.model_validate(error_log),
+        data=resp,
         message="Lấy chi tiết sự cố thành công."
     )
 
@@ -277,15 +345,22 @@ def _build_audit_schedule_status(active_running_id: Optional[str]) -> DailyAudit
 async def list_daily_audits(
     page: int = Query(1, ge=1, description="Trang hiện tại"),
     page_size: int = Query(20, ge=1, le=100, description="Số bản ghi mỗi trang"),
-    current_user: User = Depends(require_super_admin),
+    ctx: EffectiveAuthContext = Depends(require_permission("system.view_health")),
     db: AsyncSession = Depends(get_db),
 ):
     rows, total = await daily_audit_service.list_reports(db=db, page=page, page_size=page_size)
     active_running_id = await daily_audit_service.get_active_running_id(db)
     schedule = _build_audit_schedule_status(active_running_id)
+    is_sys_admin = ctx.can("system.admin")
+    items = []
+    for r in rows:
+        item = DailyAuditReportSummary.model_validate(r)
+        if not is_sys_admin and item.error_message:
+            item.error_message = _redact_infra_text(item.error_message)
+        items.append(item)
     payload = DailyAuditListResponse(
         schedule=schedule,
-        items=[DailyAuditReportSummary.model_validate(r) for r in rows],
+        items=items,
         meta=PaginationMeta.create(page=page, page_size=page_size, total_items=total),
     )
     return APIResponse.ok(data=payload, message="Lấy danh sách báo cáo rà soát thành công.")
@@ -298,11 +373,13 @@ async def list_daily_audits(
     description="Trả về chi tiết báo cáo rà soát toàn hệ thống mới nhất (nếu có).",
 )
 async def get_latest_daily_audit(
-    current_user: User = Depends(require_super_admin),
+    ctx: EffectiveAuthContext = Depends(require_permission("system.view_health")),
     db: AsyncSession = Depends(get_db),
 ):
     report = await daily_audit_service.get_latest_report(db)
     detail = DailyAuditReportDetail.model_validate(report) if report is not None else None
+    if detail is not None and not ctx.can("system.admin"):
+        detail = _redact_audit_detail(detail)
     return APIResponse.ok(
         data=detail,
         message="Lấy báo cáo rà soát gần nhất thành công." if detail else "Chưa có báo cáo rà soát nào.",
@@ -349,14 +426,17 @@ async def trigger_manual_daily_audit(
 )
 async def get_daily_audit_detail(
     report_id: str,
-    current_user: User = Depends(require_super_admin),
+    ctx: EffectiveAuthContext = Depends(require_permission("system.view_health")),
     db: AsyncSession = Depends(get_db),
 ):
     report = await daily_audit_service.get_report_by_id(db, report_id)
     if report is None:
         raise NotFoundError("DailyAuditReport", report_id)
+    detail = DailyAuditReportDetail.model_validate(report)
+    if not ctx.can("system.admin"):
+        detail = _redact_audit_detail(detail)
     return APIResponse.ok(
-        data=DailyAuditReportDetail.model_validate(report),
+        data=detail,
         message="Lấy chi tiết báo cáo rà soát thành công.",
     )
 
@@ -369,15 +449,19 @@ async def get_daily_audit_detail(
 async def export_daily_audit_report(
     report_id: str,
     format: Literal["csv", "json"] = Query("csv", description="Định dạng xuất file (csv hoặc json)"),
-    current_user: User = Depends(require_super_admin),
+    ctx: EffectiveAuthContext = Depends(require_permission("system.view_health")),
     db: AsyncSession = Depends(get_db),
 ):
     report = await daily_audit_service.get_report_by_id(db, report_id)
     if report is None:
         raise NotFoundError("DailyAuditReport", report_id)
+    is_sys_admin = ctx.can("system.admin")
     filename_base = f"daily-audit-{report.audit_date}-{str(report.id)[:8]}"
     if format == "json":
-        detail = DailyAuditReportDetail.model_validate(report).model_dump(mode="json")
+        detail_obj = DailyAuditReportDetail.model_validate(report)
+        if not is_sys_admin:
+            detail_obj = _redact_audit_detail(detail_obj)
+        detail = detail_obj.model_dump(mode="json")
         return Response(
             content=json.dumps(detail, ensure_ascii=False, indent=2),
             media_type="application/json; charset=utf-8",
@@ -386,6 +470,8 @@ async def export_daily_audit_report(
             },
         )
     csv_text = daily_audit_service.export_report_to_csv(report)
+    if not is_sys_admin:
+        csv_text = _redact_infra_text(csv_text) or ""
     return Response(
         content=csv_text.encode("utf-8"),
         media_type="text/csv; charset=utf-8",

@@ -23,19 +23,14 @@ from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.api.deps import (
-    _is_trusted_proxy,
-    get_current_active_user,
-    require_order_dispatcher,
-    require_order_operator,
-    require_store_manager,
-    require_super_admin,
-)
+from app.api.deps import _is_trusted_proxy, require_permission
 from app.core.config import get_settings
 from app.core.database import get_db
+from app.core.exceptions import ForbiddenError
 from app.core.responses import APIResponse
+from app.models.order import UnifiedOrder
 from app.models.sync_log import WebhookAuditLog
-from app.models.user import User
+from app.services.authz_service import EffectiveAuthContext
 from app.modules.shopee.adapter import (
     ShopeeMallChannelAdapter,
     normalize_shopee_mall_cancel_reason,
@@ -58,7 +53,30 @@ from app.modules.shopee.sync_worker import shopee_sync_worker
 logger = logging.getLogger("naman_portal.modules.shopee.router")
 
 router = APIRouter(prefix="/shopee", tags=["Channel - Shopee Mall (SHOPEE)"])
+shopee_webhook_router = router
+admin_router = APIRouter(prefix="/shopee", tags=["Channel - Shopee Mall (SHOPEE)"])
+shopee_admin_router = admin_router
 adapter = ShopeeMallChannelAdapter()
+
+
+async def _assert_shopee_order_scope(
+    db: AsyncSession,
+    ctx: EffectiveAuthContext,
+    order_sn: str,
+    partner_shop_id: Optional[str] = None,
+) -> None:
+    if ctx.scope_filter.is_all_stores:
+        return
+    if ctx.scope_filter.is_empty:
+        raise ForbiddenError("Tài khoản chưa được phân công chi nhánh phụ trách.")
+    res = await db.execute(
+        select(UnifiedOrder).where(UnifiedOrder.channel_order_id == order_sn.strip())
+    )
+    order = res.scalar_one_or_none()
+    if order is not None and getattr(order, "store_id", None):
+        await ctx.assert_store_access_by_key(db, str(order.store_id))
+        return
+    await ctx.assert_partner_shop_access(db, "SHOPEE", partner_shop_id)
 
 _ALLOWED_SHOPEE_HOSTS = {
     "partner.shopeemobile.com",
@@ -193,10 +211,10 @@ async def shopee_mall_order_webhook(
 # ==============================================================================
 # 2. Credentials, OAuth & Status
 # ==============================================================================
-@router.put("/credentials", summary="Cập nhật Partner ID / Partner Key riêng cho Shopee Mall")
+@admin_router.put("/credentials", summary="Cập nhật Partner ID / Partner Key riêng cho Shopee Mall")
 async def update_shopee_credentials(
     payload: ShopeeCredentialsUpdateRequest,
-    current_user: User = Depends(require_super_admin),
+    ctx: EffectiveAuthContext = Depends(require_permission("system.admin")),
     db: AsyncSession = Depends(get_db),
 ):
     clean_base: Optional[str] = None
@@ -224,7 +242,7 @@ async def update_shopee_credentials(
         await shopee_catalog_service.update_settings(
             db,
             {"shop_id": payload.shop_id},
-            updated_by=current_user.username,
+            updated_by=ctx.username,
         )
 
     return APIResponse.ok(
@@ -238,11 +256,11 @@ async def update_shopee_credentials(
     )
 
 
-@router.get("/auth/url", summary="Tạo link ủy quyền OAuth Shopee Mall")
+@admin_router.get("/auth/url", summary="Tạo link ủy quyền OAuth Shopee Mall")
 async def get_shopee_auth_url(
     request: Request,
     redirect_url: Optional[str] = Query(None),
-    current_user: User = Depends(require_store_manager),
+    ctx: EffectiveAuthContext = Depends(require_permission("system.admin")),
     db: AsyncSession = Depends(get_db),
 ):
     await shopee_mall_client.hydrate_from_db(db)
@@ -336,9 +354,9 @@ async def shopee_auth_callback(
         )
 
 
-@router.get("/status", summary="Trạng thái kết nối, OAuth & thống kê mapping Shopee Mall")
+@admin_router.get("/status", summary="Trạng thái kết nối, OAuth & thống kê mapping Shopee Mall")
 async def get_shopee_status(
-    current_user: User = Depends(get_current_active_user),
+    ctx: EffectiveAuthContext = Depends(require_permission("channels.view")),
     db: AsyncSession = Depends(get_db),
 ):
     await shopee_mall_client.hydrate_from_db(db)
@@ -376,9 +394,9 @@ async def get_shopee_status(
     )
 
 
-@router.get("/warehouses", summary="Lấy danh sách kho Shopee (location_id) phục vụ cấu hình Multi-Warehouse")
+@admin_router.get("/warehouses", summary="Lấy danh sách kho Shopee (location_id) phục vụ cấu hình Multi-Warehouse")
 async def get_shopee_warehouses(
-    current_user: User = Depends(require_store_manager),
+    ctx: EffectiveAuthContext = Depends(require_permission("channels.view")),
     db: AsyncSession = Depends(get_db),
 ):
     await shopee_mall_client.hydrate_from_db(db)
@@ -399,9 +417,9 @@ async def get_shopee_warehouses(
 # ==============================================================================
 # 3. User-Configurable Settings
 # ==============================================================================
-@router.get("/settings", summary="Đọc cấu hình đồng bộ Shopee Mall")
+@admin_router.get("/settings", summary="Đọc cấu hình đồng bộ Shopee Mall")
 async def get_shopee_settings(
-    current_user: User = Depends(get_current_active_user),
+    ctx: EffectiveAuthContext = Depends(require_permission("channels.view")),
     db: AsyncSession = Depends(get_db),
 ):
     setting = await shopee_catalog_service.get_or_create_settings(db)
@@ -411,17 +429,17 @@ async def get_shopee_settings(
     )
 
 
-@router.put("/settings", summary="Cập nhật cấu hình kho, nguồn tồn & bật/tắt đồng bộ Shopee Mall")
+@admin_router.put("/settings", summary="Cập nhật cấu hình kho, nguồn tồn & bật/tắt đồng bộ Shopee Mall")
 async def update_shopee_settings(
     payload: ShopeeSyncSettingsUpdateRequest,
-    current_user: User = Depends(require_store_manager),
+    ctx: EffectiveAuthContext = Depends(require_permission("system.admin")),
     db: AsyncSession = Depends(get_db),
 ):
     updates = payload.model_dump(exclude_unset=True)
     setting = await shopee_catalog_service.update_settings(
         db,
         updates,
-        updated_by=current_user.username,
+        updated_by=ctx.username,
     )
     return APIResponse.ok(
         data=serialize_shopee_setting(setting),
@@ -432,9 +450,9 @@ async def update_shopee_settings(
 # ==============================================================================
 # 4. Catalog Match, Stock & Price Sync
 # ==============================================================================
-@router.post("/catalog/sync", summary="Quét danh mục Shopee Mall và khớp SKU với UMP")
+@admin_router.post("/catalog/sync", summary="Quét danh mục Shopee Mall và khớp SKU với UMP")
 async def sync_shopee_catalog(
-    current_user: User = Depends(require_store_manager),
+    ctx: EffectiveAuthContext = Depends(require_permission("catalog.manage")),
     db: AsyncSession = Depends(get_db),
 ):
     res = await shopee_catalog_service.sync_catalog_mappings(db)
@@ -444,7 +462,7 @@ async def sync_shopee_catalog(
     )
 
 
-@router.get("/mappings", summary="Danh sách mapping sản phẩm/model Shopee Mall <-> SKU UMP")
+@admin_router.get("/mappings", summary="Danh sách mapping sản phẩm/model Shopee Mall <-> SKU UMP")
 async def list_shopee_mappings(
     page: int = Query(1, ge=1),
     page_size: int = Query(50, ge=1, le=200),
@@ -452,7 +470,7 @@ async def list_shopee_mappings(
     matched_only: Optional[bool] = Query(None),
     eligible_only: Optional[bool] = Query(None),
     status: Optional[str] = Query(None),
-    current_user: User = Depends(get_current_active_user),
+    ctx: EffectiveAuthContext = Depends(require_permission("channels.view")),
     db: AsyncSession = Depends(get_db),
 ):
     data = await shopee_catalog_service.list_mappings(
@@ -467,18 +485,24 @@ async def list_shopee_mappings(
     return APIResponse.ok(data=data, message="Lấy danh sách mapping Shopee Mall thành công.")
 
 
-@router.post("/sync/stock", summary="Đồng bộ tồn kho lên Shopee Mall (Dry-Run hoặc Live)")
+@admin_router.post("/sync/stock", summary="Đồng bộ tồn kho lên Shopee Mall (Dry-Run hoặc Live)")
 async def trigger_shopee_stock_sync(
     payload: ShopeeSyncRunRequest = ShopeeSyncRunRequest(),
-    current_user: User = Depends(require_store_manager),
+    ctx: EffectiveAuthContext = Depends(require_permission("inventory.update_stock")),
     db: AsyncSession = Depends(get_db),
 ):
+    if not ctx.scope_filter.is_all_stores:
+        await shopee_mall_client.hydrate_from_db(db)
+        setting = await shopee_catalog_service.get_or_create_settings(db)
+        sid = shopee_mall_client.get_active_shop_id(setting.shop_id)
+        await ctx.assert_partner_shop_access(db, "SHOPEE", sid)
+
     res = await shopee_catalog_service.sync_stock(
         db,
         dry_run=payload.dry_run,
         skus=payload.skus,
         force_all=payload.force_all,
-        triggered_by=f"MANUAL:{current_user.username}",
+        triggered_by=f"MANUAL:{ctx.username}",
     )
     mode_label = "Dry-Run" if res.get("dry_run") else "Live"
     return APIResponse.ok(
@@ -487,10 +511,10 @@ async def trigger_shopee_stock_sync(
     )
 
 
-@router.post("/sync/price", summary="Đồng bộ giá bán Poppies SHOPEE lên Shopee Mall (có guardrail)")
+@admin_router.post("/sync/price", summary="Đồng bộ giá bán Poppies SHOPEE lên Shopee Mall (có guardrail)")
 async def trigger_shopee_price_sync(
     payload: ShopeeSyncRunRequest = ShopeeSyncRunRequest(),
-    current_user: User = Depends(require_store_manager),
+    ctx: EffectiveAuthContext = Depends(require_permission("catalog.manage")),
     db: AsyncSession = Depends(get_db),
 ):
     res = await shopee_catalog_service.sync_price(
@@ -499,7 +523,7 @@ async def trigger_shopee_price_sync(
         skus=payload.skus,
         force_all=payload.force_all,
         bypass_drop_guard=payload.bypass_drop_guard,
-        triggered_by=f"MANUAL:{current_user.username}",
+        triggered_by=f"MANUAL:{ctx.username}",
     )
     mode_label = "Dry-Run" if res.get("dry_run") else "Live"
     return APIResponse.ok(
@@ -514,10 +538,10 @@ async def trigger_shopee_price_sync(
 # ==============================================================================
 # 5. Orders, Shipping, AWB PDF, CS Store Routing & Returns
 # ==============================================================================
-@router.post("/orders/poll", summary="Kéo đơn hàng Shopee Mall thủ công (fallback polling)")
+@admin_router.post("/orders/poll", summary="Kéo đơn hàng Shopee Mall thủ công (fallback polling)")
 async def poll_shopee_orders(
     hours_back: int = Query(24, ge=1, le=336),
-    current_user: User = Depends(require_order_operator),
+    ctx: EffectiveAuthContext = Depends(require_permission("orders.dispatch")),
     db: AsyncSession = Depends(get_db),
 ):
     res = await adapter.poll_recent_orders(db, hours_back=hours_back)
@@ -527,31 +551,33 @@ async def poll_shopee_orders(
     )
 
 
-@router.post("/orders/{order_sn}/ship", summary="Xác nhận chuẩn bị hàng (ship_order) lên Shopee Mall")
+@admin_router.post("/orders/{order_sn}/ship", summary="Xác nhận chuẩn bị hàng (ship_order) lên Shopee Mall")
 async def ship_shopee_order(
     order_sn: str,
-    current_user: User = Depends(require_order_operator),
+    ctx: EffectiveAuthContext = Depends(require_permission("orders.process")),
     db: AsyncSession = Depends(get_db),
 ):
     await shopee_mall_client.hydrate_from_db(db)
     setting = await shopee_catalog_service.get_or_create_settings(db)
     sid = shopee_mall_client.get_active_shop_id(setting.shop_id)
+    await _assert_shopee_order_scope(db, ctx, order_sn, sid)
     if not sid:
         raise HTTPException(status_code=400, detail="Shopee Mall chưa kết nối OAuth.")
     resp = await shopee_mall_client.ship_order(order_sn=order_sn.strip(), shop_id=sid)
     return APIResponse.ok(data=resp, message=f"Đã xác nhận ship_order cho đơn Shopee Mall {order_sn}.")
 
 
-@router.post("/orders/{order_sn}/cancel", summary="Hủy đơn Shopee Mall")
+@admin_router.post("/orders/{order_sn}/cancel", summary="Hủy đơn Shopee Mall")
 async def cancel_shopee_order(
     order_sn: str,
     payload: ShopeeOrderCancelRequest,
-    current_user: User = Depends(require_order_operator),
+    ctx: EffectiveAuthContext = Depends(require_permission("orders.cancel")),
     db: AsyncSession = Depends(get_db),
 ):
     await shopee_mall_client.hydrate_from_db(db)
     setting = await shopee_catalog_service.get_or_create_settings(db)
     sid = shopee_mall_client.get_active_shop_id(setting.shop_id)
+    await _assert_shopee_order_scope(db, ctx, order_sn, sid)
     if not sid:
         raise HTTPException(status_code=400, detail="Shopee Mall chưa kết nối OAuth.")
     reason = normalize_shopee_mall_cancel_reason(payload.reason)
@@ -564,16 +590,17 @@ async def cancel_shopee_order(
     return APIResponse.ok(data=resp, message=f"Đã gửi yêu cầu hủy đơn Shopee Mall {order_sn} ({reason}).")
 
 
-@router.post("/orders/{order_sn}/buyer-cancel", summary="Chấp nhận / Từ chối yêu cầu hủy từ người mua")
+@admin_router.post("/orders/{order_sn}/buyer-cancel", summary="Chấp nhận / Từ chối yêu cầu hủy từ người mua")
 async def handle_shopee_buyer_cancel(
     order_sn: str,
     payload: ShopeeBuyerCancelDecisionRequest,
-    current_user: User = Depends(require_order_operator),
+    ctx: EffectiveAuthContext = Depends(require_permission("orders.process")),
     db: AsyncSession = Depends(get_db),
 ):
     await shopee_mall_client.hydrate_from_db(db)
     setting = await shopee_catalog_service.get_or_create_settings(db)
     sid = shopee_mall_client.get_active_shop_id(setting.shop_id)
+    await _assert_shopee_order_scope(db, ctx, order_sn, sid)
     if not sid:
         raise HTTPException(status_code=400, detail="Shopee Mall chưa kết nối OAuth.")
     resp = await shopee_mall_client.handle_buyer_cancellation(
@@ -587,17 +614,17 @@ async def handle_shopee_buyer_cancel(
     )
 
 
-@router.post("/orders/{order_sn}/reassign-store", summary="CS điều phối đơn Shopee Mall sang chi nhánh khác")
+@admin_router.post("/orders/{order_sn}/reassign-store", summary="CS điều phối đơn Shopee Mall sang chi nhánh khác")
 async def reassign_shopee_order_store(
     order_sn: str,
     payload: ShopeeOrderReassignStoreRequest,
-    current_user: User = Depends(require_order_dispatcher),
+    ctx: EffectiveAuthContext = Depends(require_permission("orders.dispatch")),
     db: AsyncSession = Depends(get_db),
 ):
     order = await adapter.reassign_order_store(
         order_sn=order_sn.strip(),
         target_store_code=payload.store_code,
-        changed_by=current_user.username,
+        changed_by=ctx.username,
         note=payload.note,
         db=db,
     )
@@ -612,17 +639,18 @@ async def reassign_shopee_order_store(
     )
 
 
-@router.get("/orders/{order_sn}/awb-pdf", summary="Tải phiếu giao hàng (Thermal AWB PDF) từ Shopee Mall")
+@admin_router.get("/orders/{order_sn}/awb-pdf", summary="Tải phiếu giao hàng (Thermal AWB PDF) từ Shopee Mall")
 async def download_shopee_awb_pdf(
     order_sn: str,
     document_type: str = Query("THERMAL_AIR_WAYBILL"),
     package_number: Optional[str] = Query(None),
-    current_user: User = Depends(require_order_operator),
+    ctx: EffectiveAuthContext = Depends(require_permission("orders.view")),
     db: AsyncSession = Depends(get_db),
 ):
     await shopee_mall_client.hydrate_from_db(db)
     setting = await shopee_catalog_service.get_or_create_settings(db)
     sid = shopee_mall_client.get_active_shop_id(setting.shop_id)
+    await _assert_shopee_order_scope(db, ctx, order_sn, sid)
     if not sid:
         raise HTTPException(status_code=400, detail="Shopee Mall chưa kết nối OAuth.")
     try:
@@ -645,16 +673,18 @@ async def download_shopee_awb_pdf(
     )
 
 
-@router.get("/returns", summary="Danh sách yêu cầu Trả hàng / Hoàn tiền Shopee Mall")
+@admin_router.get("/returns", summary="Danh sách yêu cầu Trả hàng / Hoàn tiền Shopee Mall")
 async def list_shopee_returns(
     page_no: int = Query(0, ge=0),
     page_size: int = Query(20, ge=1, le=100),
-    current_user: User = Depends(require_order_operator),
+    ctx: EffectiveAuthContext = Depends(require_permission("orders.view", "reports.view_operational")),
     db: AsyncSession = Depends(get_db),
 ):
     await shopee_mall_client.hydrate_from_db(db)
     setting = await shopee_catalog_service.get_or_create_settings(db)
     sid = shopee_mall_client.get_active_shop_id(setting.shop_id)
+    if not ctx.scope_filter.is_all_stores:
+        await ctx.assert_partner_shop_access(db, "SHOPEE", sid)
     if not sid or not shopee_mall_client.has_valid_token(sid):
         return APIResponse.ok(
             data={"returns": [], "connected": False},

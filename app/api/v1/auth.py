@@ -10,6 +10,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.api.deps import (
     _is_trusted_proxy,
     _validate_cookie_csrf,
+    get_auth_ctx,
     get_client_ip_and_ua,
     get_current_user,
 )
@@ -18,6 +19,7 @@ from app.core.database import get_db
 from app.core.exceptions import UnauthorizedError
 from app.core.responses import APIResponse
 from app.models.user import User
+from app.services.authz_service import EffectiveAuthContext
 
 settings = get_settings()
 
@@ -78,9 +80,11 @@ def _clear_auth_cookies(response: Response, request: Request) -> None:
         secure=is_https,
     )
 from app.schemas.auth import (
+    AuthContextResponse,
     ChangePasswordRequest,
     LoginRequest,
     LogoutRequest,
+    MeResponse,
     RefreshTokenRequest,
     TokenResponse,
 )
@@ -281,16 +285,21 @@ async def logout(
 
 @router.get(
     "/me",
-    response_model=APIResponse[UserResponse],
+    response_model=APIResponse[MeResponse],
     summary="Lấy thông tin tài khoản hiện tại",
-    description="Trả về thông tin chi tiết, vai trò và chi nhánh phụ trách của tài khoản đang đăng nhập.",
+    description="Trả về thông tin chi tiết, vai trò, phạm vi chi nhánh và ngữ cảnh phân quyền RBAC v2 của tài khoản đang đăng nhập.",
 )
 async def get_me(
     current_user: User = Depends(get_current_user),
+    ctx: EffectiveAuthContext = Depends(get_auth_ctx),
 ):
+    user_data = UserResponse.model_validate(current_user).model_dump()
     return APIResponse.ok(
-        data=UserResponse.model_validate(current_user),
-        message="Lấy thông tin tài khoản thành công."
+        data=MeResponse(
+            **user_data,
+            auth_ctx=AuthContextResponse(**ctx.to_public_dict()),
+        ),
+        message="Lấy thông tin tài khoản thành công.",
     )
 
 

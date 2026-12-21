@@ -261,12 +261,11 @@
     let _modalMappingsSnapshot = [];
 
     function isHeadOfficeManager() {
-        const u = window.currentUser || TokenManager.getUser() || {};
-        return u.role === 'SUPER_ADMIN' || Boolean(u.is_superuser) || (u.role === 'STORE_MANAGER' && !u.store_id);
+        return window.can('promotions.manage');
     }
 
     function applyPromoActionPermissions() {
-        const canMutate = isHeadOfficeManager();
+        const canMutate = window.can('promotions.manage');
         const headerBtns = document.getElementById('promo-admin-actions');
         const modalBtns = document.getElementById('modal-action-buttons');
         if (headerBtns) headerBtns.classList.toggle('hidden', !canMutate);
@@ -396,7 +395,7 @@
 
                     const skusTxt = (p.skus_preview || []).join(', ') || '--';
                     const quickLiveBtn = (canMutate && p.is_eligible)
-                        ? `<button type="button" onclick="quickSyncPromo('${escapeHtml(p.promotion_code)}', true)" class="px-2.5 py-1 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 font-semibold">Dry-Run</button>`
+                        ? `<button type="button" data-promo-code="${escapeHtml(p.promotion_code)}" onclick="quickSyncPromo(this.dataset.promoCode, true)" class="px-2.5 py-1 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 font-semibold">Dry-Run</button>`
                         : '';
 
                     return `
@@ -418,7 +417,7 @@
                             <td class="py-3 px-3 align-top"><div class="flex flex-wrap gap-1 max-w-md">${chBadges}</div></td>
                             <td class="py-3 px-3 align-top text-right whitespace-nowrap space-x-1.5">
                                 ${quickLiveBtn}
-                                <button type="button" onclick="openDetailModal('${escapeHtml(p.promotion_code)}')" class="px-2.5 py-1 rounded-lg bg-slate-900 hover:bg-slate-800 text-white font-semibold">Chi tiết</button>
+                                <button type="button" data-promo-code="${escapeHtml(p.promotion_code)}" onclick="openDetailModal(this.dataset.promoCode)" class="px-2.5 py-1 rounded-lg bg-slate-900 hover:bg-slate-800 text-white font-semibold">Chi tiết</button>
                             </td>
                         </tr>`;
                 }).join('');

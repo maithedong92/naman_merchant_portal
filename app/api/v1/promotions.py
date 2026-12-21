@@ -4,17 +4,12 @@ from sqlalchemy import String, cast, exists, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
-from app.api.deps import (
-    is_head_office_manager_or_admin,
-    require_head_office_manager,
-    require_store_manager,
-)
+from app.api.deps import require_permission
 from app.core.database import get_db
-from app.core.exceptions import NotFoundError
+from app.core.exceptions import ForbiddenError, NotFoundError
 from app.core.responses import APIResponse
 from app.models.promotion import ChannelPromotionMapping, PoppiesPromotion
-from app.models.store import Store
-from app.models.user import User
+from app.services.authz_service import EffectiveAuthContext
 from app.schemas.common import PaginationMeta
 from app.schemas.promotion import (
     ChannelPromotionMappingResponse,
@@ -37,14 +32,13 @@ from app.services.promotion_sync_worker import promotion_sync_worker
 router = APIRouter(prefix="/promotions", tags=["Promotions Sync"])
 
 
-async def _get_scoped_store_code(db: AsyncSession, current_user: User) -> Optional[str]:
-    if is_head_office_manager_or_admin(current_user):
+def _get_scoped_store_codes(ctx: EffectiveAuthContext) -> Optional[List[str]]:
+    """Return None for ALL_STORES, [] for UNASSIGNED, or sorted list of allowed store codes."""
+    if ctx.scope_filter.is_all_stores:
         return None
-    if not current_user.store_id:
-        return None
-    return (
-        await db.execute(select(Store.code).where(Store.id == current_user.store_id))
-    ).scalar_one_or_none()
+    if ctx.scope_filter.is_empty:
+        return []
+    return sorted(ctx.allowed_store_codes)
 
 
 def _serialize_mapping(m: ChannelPromotionMapping) -> ChannelPromotionMappingResponse:
@@ -73,15 +67,16 @@ def _serialize_mapping(m: ChannelPromotionMapping) -> ChannelPromotionMappingRes
 
 def _serialize_promotion_summary(
     promo: PoppiesPromotion,
-    scoped_store_code: Optional[str] = None,
+    scoped_store_codes: Optional[List[str]] = None,
 ) -> PoppiesPromotionSummaryItem:
     raw_items = list(promo.items_json or [])
     mappings = sorted(
         list(promo.channel_mappings or []),
         key=lambda m: (m.channel_code or "", m.store_code or ""),
     )
-    if scoped_store_code:
-        mappings = [m for m in mappings if m.store_code == scoped_store_code]
+    if scoped_store_codes is not None:
+        allowed_set = set(scoped_store_codes)
+        mappings = [m for m in mappings if m.store_code in allowed_set]
 
     return PoppiesPromotionSummaryItem(
         id=str(promo.id),
@@ -117,10 +112,24 @@ def _serialize_promotion_summary(
 
 @router.get("/summary", response_model=APIResponse[PromotionSummaryResponse])
 async def get_promotions_summary(
-    current_user: User = Depends(require_store_manager),
+    ctx: EffectiveAuthContext = Depends(require_permission("promotions.view")),
     db: AsyncSession = Depends(get_db),
 ):
     """Get KPI overview, channel sync status breakdown, and runtime Dry-Run/Auto-Sync settings."""
+    scoped_codes = _get_scoped_store_codes(ctx)
+    if scoped_codes == []:
+        return APIResponse.ok(
+            data=PromotionSummaryResponse(
+                settings=PromotionSettingsResponse(),
+                total_promotions=0,
+                eligible_promotions=0,
+                ineligible_promotions=0,
+                mapping_counts={},
+                channel_counts={},
+                discount_type_counts={},
+            ),
+            message="Tài khoản chưa được phân công chi nhánh.",
+        )
     summary = await promotion_sync_service.get_summary(db)
     settings_dict = dict(summary.get("settings") or {})
     settings_dict["worker_running"] = bool(getattr(promotion_sync_worker, "_is_running", False))
@@ -148,11 +157,19 @@ async def list_promotions(
     eligible_only: Optional[bool] = Query(None, description="Chỉ lấy CTKM đủ điều kiện đẩy lên sàn"),
     channel_code: Optional[str] = Query(None, description="Lọc theo kênh đã map (GRAB, SHOPEEMART)"),
     sync_status: Optional[str] = Query(None, description="Lọc theo trạng thái đồng bộ sàn (DRY_RUN, SYNCED, SKIPPED_CONFLICT, ...)"),
-    current_user: User = Depends(require_store_manager),
+    ctx: EffectiveAuthContext = Depends(require_permission("promotions.view")),
     db: AsyncSession = Depends(get_db),
 ):
     """List synchronized Poppies promotions with pagination, filtering, and per-store sync statuses."""
-    scoped_store = await _get_scoped_store_code(db, current_user)
+    scoped_stores = _get_scoped_store_codes(ctx)
+    if scoped_stores == []:
+        return APIResponse.ok(
+            data=PromotionListResponse(
+                items=[],
+                meta=PaginationMeta.create(page=page, page_size=page_size, total_items=0),
+            ),
+            message="Tài khoản chưa được phân công chi nhánh.",
+        )
     filters: List[Any] = []
 
     if search and search.strip():
@@ -187,8 +204,8 @@ async def list_promotions(
         ]
         if channel_code and channel_code.strip():
             map_conds.append(ChannelPromotionMapping.channel_code == channel_code.strip().upper())
-        if scoped_store:
-            map_conds.append(ChannelPromotionMapping.store_code == scoped_store)
+        if scoped_stores is not None:
+            map_conds.append(ChannelPromotionMapping.store_code.in_(scoped_stores))
         filters.append(exists().where(*map_conds))
 
     count_stmt = select(func.count(PoppiesPromotion.id))
@@ -212,7 +229,7 @@ async def list_promotions(
 
     return APIResponse.ok(
         data=PromotionListResponse(
-            items=[_serialize_promotion_summary(r, scoped_store) for r in rows],
+            items=[_serialize_promotion_summary(r, scoped_stores) for r in rows],
             meta=PaginationMeta.create(page=page, page_size=page_size, total_items=total_items),
         )
     )
@@ -221,10 +238,14 @@ async def list_promotions(
 @router.get("/{promotion_code}", response_model=APIResponse[PoppiesPromotionDetailResponse])
 async def get_promotion_detail(
     promotion_code: str,
-    current_user: User = Depends(require_store_manager),
+    ctx: EffectiveAuthContext = Depends(require_permission("promotions.view")),
     db: AsyncSession = Depends(get_db),
 ):
     """Get complete Poppies promotion payload, resolved channel prices, and per-store sync/conflict details."""
+    scoped_stores = _get_scoped_store_codes(ctx)
+    if scoped_stores == []:
+        raise ForbiddenError("Tài khoản chưa được phân công chi nhánh để xem chi tiết khuyến mãi.")
+
     code = promotion_code.strip()
     promo = (
         await db.execute(
@@ -236,8 +257,7 @@ async def get_promotion_detail(
     if promo is None:
         raise NotFoundError("PoppiesPromotion", code)
 
-    scoped_store = await _get_scoped_store_code(db, current_user)
-    summary = _serialize_promotion_summary(promo, scoped_store)
+    summary = _serialize_promotion_summary(promo, scoped_stores)
     eval_dict = promotion_sync_service._promo_to_eval_dict(promo)
 
     resolved_items: List[Dict[str, Any]] = []
@@ -271,7 +291,7 @@ async def get_promotion_detail(
 @router.put("/settings", response_model=APIResponse[PromotionSettingsResponse])
 async def update_promotion_settings(
     payload: PromotionSettingsUpdateRequest,
-    current_user: User = Depends(require_head_office_manager),
+    ctx: EffectiveAuthContext = Depends(require_permission("promotions.manage")),
     db: AsyncSession = Depends(get_db),
 ):
     """Toggle Auto-Sync Live vs Dry-Run mode and channel-level promotion sync flags."""
@@ -282,7 +302,7 @@ async def update_promotion_settings(
         shopeemart_enabled=payload.shopeemart_enabled,
         shopee_mall_enabled=payload.shopee_mall_enabled,
         callback_enabled=payload.callback_enabled,
-        updated_by=current_user.username,
+        updated_by=ctx.username,
     )
     mode_label = "AUTO-SYNC LIVE" if row.auto_sync_enabled else "DRY-RUN (AN TOÀN)"
     return APIResponse.ok(
@@ -307,7 +327,7 @@ async def update_promotion_settings(
 async def pull_promotions_from_poppies(
     status: str = Query("active", description="Trạng thái lọc từ Poppies (active | all)"),
     channel_code: Optional[str] = Query(None, description="Tùy chọn lọc theo mã kênh"),
-    current_user: User = Depends(require_head_office_manager),
+    ctx: EffectiveAuthContext = Depends(require_permission("promotions.manage")),
     db: AsyncSession = Depends(get_db),
 ):
     """Manually pull latest promotions catalog from Poppies `/api/v1/ump/promotions`."""
@@ -329,7 +349,7 @@ async def pull_promotions_from_poppies(
 async def sync_single_promotion(
     promotion_code: str,
     payload: Optional[PromotionSyncRequest] = None,
-    current_user: User = Depends(require_head_office_manager),
+    ctx: EffectiveAuthContext = Depends(require_permission("promotions.manage")),
     db: AsyncSession = Depends(get_db),
 ):
     """Run Dry-Run simulation or live channel sync for a single promotion."""
@@ -360,7 +380,7 @@ async def sync_single_promotion(
 async def stop_single_promotion(
     promotion_code: str,
     payload: Optional[PromotionStopRequest] = None,
-    current_user: User = Depends(require_head_office_manager),
+    ctx: EffectiveAuthContext = Depends(require_permission("promotions.manage")),
     db: AsyncSession = Depends(get_db),
 ):
     """Stop/delete UMP-created campaigns on GrabMart/ShopeeMart for a single promotion."""
@@ -389,7 +409,7 @@ async def stop_single_promotion(
 @router.post("/sync-all", response_model=APIResponse[Dict[str, Any]])
 async def sync_all_promotions(
     payload: Optional[PromotionBatchSyncRequest] = None,
-    current_user: User = Depends(require_head_office_manager),
+    ctx: EffectiveAuthContext = Depends(require_permission("promotions.manage")),
     db: AsyncSession = Depends(get_db),
 ):
     """Batch evaluate Dry-Run or push all eligible Poppies promotions to GrabMart & ShopeeMart."""

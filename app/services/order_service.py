@@ -900,7 +900,9 @@ class OrderService:
             selectinload(UnifiedOrder.store),
         )
 
-        if params.store_id:
+        if params.store_ids is not None:
+            query = query.where(UnifiedOrder.store_id.in_(params.store_ids))
+        elif params.store_id:
             query = query.where(UnifiedOrder.store_id == params.store_id)
         if params.store_code:
             store_codes = _split_csv_tokens(params.store_code)

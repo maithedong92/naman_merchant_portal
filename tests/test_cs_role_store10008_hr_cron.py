@@ -11,7 +11,6 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_asyn
 from app.api.deps import (
     get_current_user,
     has_cross_store_read_access,
-    reject_non_channel_mutator,
     require_order_dispatcher,
     require_order_operator,
     require_staff,
@@ -104,11 +103,22 @@ async def test_cs_role_guards_and_channel_mutation_denial():
         with pytest.raises(ForbiddenError):
             await guard(cs_user)
 
-    with pytest.raises(ForbiddenError):
-        reject_non_channel_mutator(cs_user)
-    with pytest.raises(ForbiddenError):
-        reject_non_channel_mutator(_make_user(uid="u-4", username="ro", role=UserRole.READ_ONLY))
-    reject_non_channel_mutator(admin_user)
+    from app.services.authz_service import authz_service
+
+    cs_ctx = authz_service.resolve_context_sync(cs_user)
+    assert cs_ctx.can("orders.dispatch") is True
+    assert cs_ctx.can("catalog.manage") is False
+    assert cs_ctx.can("inventory.update_stock") is False
+    assert cs_ctx.can("system.admin") is False
+
+    ro_ctx = authz_service.resolve_context_sync(_make_user(uid="u-4", username="ro", role=UserRole.READ_ONLY))
+    assert ro_ctx.can("orders.view") is True
+    assert ro_ctx.can("orders.process") is False
+    assert ro_ctx.can("inventory.update_stock") is False
+    assert ro_ctx.can("catalog.manage") is False
+
+    admin_ctx = authz_service.resolve_context_sync(admin_user)
+    assert admin_ctx.can("system.admin") is True
 
 
 @pytest.mark.asyncio
@@ -494,14 +504,14 @@ def test_templates_contain_cs_store_10008_and_pure_pg_users_ui():
     reports_html = (root / "reports.html").read_text(encoding="utf-8")
     login_html = (root / "login.html").read_text(encoding="utf-8")
 
-    assert "5 Chi nhánh ERP" in base_html
-    assert 'value="CS"' in users_html
+    assert ("Toàn chuỗi" in base_html or "Chưa gán chi nhánh" in base_html)
+    assert "/api/v1/users/roles" in users_html
     assert "sync-mongo" not in users_html
     assert "hr-sync" not in users_html
-    assert "currentUser.role === 'CS'" in orders_html
-    assert "data-store=\"10008\"" in inventory_html
-    assert "canMutateInventory()" in inventory_html
-    assert 'value="10008"' in reports_html
+    assert "getOrderCaps" in orders_html and "can('orders.process')" in orders_html
+    assert "allowed_stores" in inventory_html
+    assert "can('inventory.update_stock')" in inventory_html
+    assert "allowed_stores" in reports_html and "can('reports.view_financial')" in reports_html
     assert "Tên đăng nhập (Username)" in login_html
     assert "hoặc email" not in login_html
     assert "Tài khoản dùng thử phân quyền" not in login_html

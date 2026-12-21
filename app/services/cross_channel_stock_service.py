@@ -257,7 +257,7 @@ class CrossChannelStockService:
                 .order_by(Store.code.asc())
             )
         ).scalars().all()
-        if allowed_store_codes:
+        if allowed_store_codes is not None:
             stores = [s for s in stores if str(s.code) in allowed_store_codes]
 
         store_ids = [s.id for s in stores]
@@ -1147,8 +1147,8 @@ class CrossChannelStockService:
         product = await cls._resolve_product(db, sku_or_barcode)
         sku = str(product.sku)
 
-        # Intersect requested store_codes with user's allowed_store_codes
-        effective_allowed: Optional[Set[str]] = set(allowed_store_codes) if allowed_store_codes else None
+        # Intersect requested store_codes with user's allowed_store_codes (is not None so empty set fails closed!)
+        effective_allowed: Optional[Set[str]] = set(allowed_store_codes) if allowed_store_codes is not None else None
         if store_codes:
             req_set = {str(sc).strip() for sc in store_codes if str(sc).strip()}
             if effective_allowed is not None:
@@ -1246,6 +1246,15 @@ class CrossChannelStockService:
         # Step 2: Push to each requested channel
         for ch_code in target_channels:
             if ch_code == "HARAVAN":
+                if effective_allowed is not None:
+                    channel_results.append({
+                        "channel_code": "HARAVAN",
+                        "success": False,
+                        "skipped": True,
+                        "message": "Kênh Haravan đồng bộ tồn tổng toàn chuỗi — bỏ qua khi thao tác trong phạm vi chi nhánh.",
+                        "details": {},
+                    })
+                    continue
                 try:
                     hrv_res = await haravan_inventory_sync_service.sync_inventory(
                         db=db,
@@ -1349,6 +1358,15 @@ class CrossChannelStockService:
                 continue
 
             if ch_code == "SHOPEE":
+                if effective_allowed is not None:
+                    channel_results.append({
+                        "channel_code": "SHOPEE",
+                        "success": False,
+                        "skipped": True,
+                        "message": "Kênh Shopee Mall dùng tồn tổng toàn chuỗi — bỏ qua khi thao tác trong phạm vi chi nhánh.",
+                        "per_store": [],
+                    })
+                    continue
                 settings = get_settings()
                 if bool(getattr(settings, "SHOPEE_DRY_RUN", True)) or not shopee_mall_client.is_configured:
                     channel_results.append({

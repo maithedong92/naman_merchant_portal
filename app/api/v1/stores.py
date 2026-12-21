@@ -5,10 +5,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
 from app.api.deps import (
-    check_store_access,
-    get_current_user,
-    has_cross_store_read_access,
-    has_financial_global_read_access,
+    get_auth_ctx,
     require_super_admin,
 )
 from app.core.database import get_db
@@ -16,7 +13,7 @@ from app.core.exceptions import BadRequestError, ConflictError, NotFoundError
 from app.core.responses import APIResponse
 from app.models.channel import Channel
 from app.models.store import Store, StoreChannelMapping
-from app.models.user import User, UserRole
+from app.models.user import User
 from app.schemas.store import (
     StoreChannelMappingCreate,
     StoreChannelMappingDetail,
@@ -26,6 +23,7 @@ from app.schemas.store import (
     StoreResponse,
     StoreUpdate,
 )
+from app.services.authz_service import EffectiveAuthContext
 from app.services.poppies_channels import (
     get_channel_family_codes,
     resolve_channel_from_db_result,
@@ -36,15 +34,15 @@ router = APIRouter(prefix="/stores", tags=["Stores & Outlets"])
 
 @router.get("", response_model=APIResponse[List[StoreResponse]])
 async def list_stores(
-    current_user: User = Depends(get_current_user),
+    ctx: EffectiveAuthContext = Depends(get_auth_ctx),
     db: AsyncSession = Depends(get_db)
 ):
-    """List physical stores / outlets of Nam An Market (scoped to user's branch if assigned)."""
+    """List physical stores / outlets of Nam An Market (scoped by StoreScopeFilter)."""
     stmt = select(Store).options(selectinload(Store.channel_mappings)).order_by(Store.code)
-    if not has_cross_store_read_access(current_user):
-        if not current_user.store_id:
+    if not ctx.scope_filter.is_all_stores:
+        if ctx.scope_filter.is_empty:
             return APIResponse.ok(data=[])
-        stmt = stmt.where(Store.id == current_user.store_id)
+        stmt = stmt.where(Store.id.in_(list(ctx.allowed_store_ids)))
     res = await db.execute(stmt)
     stores = res.scalars().all()
     return APIResponse.ok(data=stores)
@@ -74,10 +72,15 @@ async def create_store(
 
 @router.get("/mappings", response_model=APIResponse[List[StoreChannelMappingDetail]])
 async def list_all_store_channel_mappings(
-    current_user: User = Depends(get_current_user),
+    ctx: EffectiveAuthContext = Depends(get_auth_ctx),
     db: AsyncSession = Depends(get_db)
 ):
-    """List store-to-channel partner mappings (scoped to user's branch if assigned)."""
+    """List store-to-channel partner mappings (scoped by capability and StoreScopeFilter)."""
+    if not ctx.can("reports.view_financial") and not (
+        ctx.store_scope == "SELECTED_STORES" and ctx.can("channels.view")
+    ):
+        return APIResponse.ok(data=[])
+
     stmt = (
         select(StoreChannelMapping)
         .options(
@@ -86,10 +89,10 @@ async def list_all_store_channel_mappings(
         )
         .order_by(StoreChannelMapping.created_at.desc())
     )
-    if not has_financial_global_read_access(current_user):
-        if not current_user.store_id:
+    if not ctx.scope_filter.is_all_stores:
+        if ctx.scope_filter.is_empty:
             return APIResponse.ok(data=[])
-        stmt = stmt.where(StoreChannelMapping.store_id == current_user.store_id)
+        stmt = stmt.where(StoreChannelMapping.store_id.in_(list(ctx.allowed_store_ids)))
     res = await db.execute(stmt)
     mappings = res.scalars().all()
 
@@ -117,7 +120,7 @@ async def list_all_store_channel_mappings(
 @router.get("/{store_id}", response_model=APIResponse[StoreResponse])
 async def get_store(
     store_id: str,
-    current_user: User = Depends(get_current_user),
+    ctx: EffectiveAuthContext = Depends(get_auth_ctx),
     db: AsyncSession = Depends(get_db)
 ):
     """Get single store details including channel partner mappings."""
@@ -128,8 +131,7 @@ async def get_store(
     store = res.scalar_one_or_none()
     if not store:
         raise NotFoundError("Store", store_id)
-    if not has_cross_store_read_access(current_user):
-        check_store_access(current_user, store.id)
+    ctx.scope_filter.assert_store_access(store.id)
     return APIResponse.ok(data=store)
 
 

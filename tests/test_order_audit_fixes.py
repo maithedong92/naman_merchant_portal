@@ -358,17 +358,60 @@ def test_patch_order_status_overrides_spoofed_changed_by(client, branch_10001_st
 
 
 def test_unassigned_staff_reports_analytics_returns_valid_empty_report(client, unassigned_staff_user):
-    """Verify unassigned STAFF calling GET /api/v1/reports/analytics gets a valid 200 empty report instead of 500 ValidationError."""
+    """Verify unassigned STAFF gets 403 (no reports.view_operational), while UNASSIGNED STORE_MANAGER gets valid 200 empty report."""
+    import asyncio
+    from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
+    from app.core.database import Base
+    from app.core.rbac import deterministic_role_id, ensure_rbac_seeded
+
     app.dependency_overrides[get_current_user] = lambda: unassigned_staff_user
     app.dependency_overrides[get_current_active_user] = lambda: unassigned_staff_user
     app.dependency_overrides[get_db] = lambda: AsyncMock()
 
     try:
-        res = client.get("/api/v1/reports/analytics")
-        assert res.status_code == 200
-        body = res.json()
-        assert body["success"] is True
-        assert body["data"]["summary"]["total_orders"] == 0
+        res_staff = client.get("/api/v1/reports/analytics")
+        assert res_staff.status_code == 403
+
+        engine = create_async_engine("sqlite+aiosqlite:///:memory:", echo=False)
+
+        async def _prep():
+            async with engine.begin() as conn:
+                await conn.run_sync(Base.metadata.create_all)
+            sf = async_sessionmaker(engine, class_=AsyncSession, expire_on_commit=False)
+            async with sf() as s:
+                await ensure_rbac_seeded(s)
+                await s.commit()
+            return sf
+
+        sf = asyncio.run(_prep())
+
+        async def override_db():
+            async with sf() as s:
+                yield s
+
+        unassigned_mgr = User(
+            id="mgr-unassigned-1",
+            username="mgr_unassigned",
+            email="mgr_unassigned@namanmarket.com",
+            role=UserRole.STORE_MANAGER.value,
+            role_id=deterministic_role_id("STORE_MANAGER"),
+            store_scope="UNASSIGNED",
+            store_id=None,
+            is_active=True,
+            is_superuser=False,
+        )
+        app.dependency_overrides[get_current_user] = lambda: unassigned_mgr
+        app.dependency_overrides[get_current_active_user] = lambda: unassigned_mgr
+        app.dependency_overrides[get_db] = override_db
+
+        try:
+            res = client.get("/api/v1/reports/analytics")
+            assert res.status_code == 200
+            body = res.json()
+            assert body["success"] is True
+            assert body["data"]["summary"]["total_orders"] == 0
+        finally:
+            asyncio.run(engine.dispose())
     finally:
         app.dependency_overrides.clear()
 
@@ -378,18 +421,34 @@ def test_unassigned_staff_reports_analytics_returns_valid_empty_report(client, u
 # ==============================================================================
 
 def test_haravan_error_paths_return_clean_apiresponse_fail_without_500(client, branch_10001_manager):
-    """Verify all 5 error paths in app/api/v1/haravan.py use APIResponse.fail instead of crashing with AttributeError: APIResponse.error."""
-    app.dependency_overrides[get_current_user] = lambda: branch_10001_manager
-    app.dependency_overrides[require_staff] = lambda: branch_10001_manager
-    app.dependency_overrides[require_store_manager] = lambda: branch_10001_manager
+    """Verify branch manager gets 403 on global /haravan/sync while authorized global dispatcher & branch manager verify all 5 APIResponse.fail paths."""
+    ho_dispatcher = User(
+        id="ho-dispatch-1",
+        username="ho_dispatcher",
+        email="ho@namanmarket.com",
+        role=UserRole.CS.value,
+        store_id=None,
+        is_active=True,
+        is_superuser=False,
+    )
 
     try:
-        # 1. /sync error path
+        # 0. Branch manager must get 403 on global POST /haravan/sync
+        app.dependency_overrides[get_current_user] = lambda: branch_10001_manager
+        assert client.post("/api/v1/haravan/sync").status_code == 403
+
+        # 1. /sync error path with authorized global dispatcher
+        app.dependency_overrides[get_current_user] = lambda: ho_dispatcher
         with patch("app.api.v1.haravan.haravan_sync_worker.sync_once", new_callable=AsyncMock, return_value={"success": False, "error": "Haravan timeout"}):
             r_sync = client.post("/api/v1/haravan/sync")
             assert r_sync.status_code == 200
             assert r_sync.json()["success"] is False
             assert r_sync.json()["error_code"] == "HARAVAN_SYNC_ERROR"
+
+        # Order-level file paths using branch_10001_manager on an order assigned to store 10001
+        app.dependency_overrides[get_current_user] = lambda: branch_10001_manager
+        app.dependency_overrides[require_staff] = lambda: branch_10001_manager
+        app.dependency_overrides[require_store_manager] = lambda: branch_10001_manager
 
         # 2. /files/upload invalid file_type
         r_bad_type = client.post(
@@ -401,7 +460,7 @@ def test_haravan_error_paths_return_clean_apiresponse_fail_without_500(client, b
         assert r_bad_type.json()["success"] is False
         assert r_bad_type.json()["error_code"] == "INVALID_FILE_TYPE"
 
-        with patch("app.api.v1.haravan.haravan_order_service.get_order_detail", new_callable=AsyncMock, return_value={"id": 123}):
+        with patch("app.api.v1.haravan.haravan_order_service.get_order_detail", new_callable=AsyncMock, return_value={"id": 123, "internal": {"assigned_store": "10001"}}):
             # 3. /files/upload empty 0-byte file
             r_empty = client.post(
                 "/api/v1/haravan/orders/123/files/upload",
@@ -429,7 +488,7 @@ def test_haravan_error_paths_return_clean_apiresponse_fail_without_500(client, b
         assert r_del_bad.json()["error_code"] == "INVALID_FILE_TYPE"
 
         # 6. GET /files/{file_type}/download security headers (nosniff + sandbox CSP)
-        with patch("app.api.v1.haravan.haravan_order_service.get_order_detail", new_callable=AsyncMock, return_value={"id": "123", "internal": {"order_file": "https://namanapi.namanmarket.com/uploads/bill.pdf"}}), \
+        with patch("app.api.v1.haravan.haravan_order_service.get_order_detail", new_callable=AsyncMock, return_value={"id": "123", "internal": {"assigned_store": "10001", "order_file": "https://namanapi.namanmarket.com/uploads/bill.pdf"}}), \
              patch("app.api.v1.haravan.file_service.download_file_bytes", new_callable=AsyncMock, return_value=(True, b"%PDF-1.4 content", "application/pdf", "bill.pdf")):
             r_dl = client.get("/api/v1/haravan/orders/123/files/order/download")
             assert r_dl.status_code == 200
@@ -792,7 +851,7 @@ def test_frontend_templates_enforce_security_and_urgent_order_monitoring():
     assert "checkUrgentPlatformOrders" in orders_html, "Urgent platform order background monitor missing in orders.html"
     assert "downloadHaravanFile" in orders_html, "Authenticated blob download helper missing in orders.html"
     assert "@media print" in orders_html and ".no-print" in orders_html, "Thermal AWB @media print CSS missing in orders.html"
-    assert "isReadOnly()" in orders_html, "READ_ONLY UI gating helper missing in orders.html"
+    assert "getOrderCaps" in orders_html and "can('orders.process')" in orders_html and "can('orders.cancel')" in orders_html, "RBAC v2 UI gating helpers missing in orders.html"
 
     reports_html = (templates_dir / "reports.html").read_text(encoding="utf-8")
     assert "!res.ok" in reports_html, "exportReconciliationCsv must check !res.ok before downloading blob"

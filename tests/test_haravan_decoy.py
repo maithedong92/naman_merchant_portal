@@ -25,6 +25,7 @@ from app.models.haravan_decoy import HaravanDecoyOrder, HaravanDecoySetting
 from app.models.haravan_inventory import HaravanInventorySyncSetting, HaravanVariantMapping
 from app.models.haravan_order import HaravanOrder
 from app.models.product import Product
+from app.models.store import Store
 from app.models.user import User, UserRole
 from app.modules.haravan.client import HaravanAPIError
 from app.modules.haravan.decoy_generator import (
@@ -339,12 +340,15 @@ def test_haravan_decoy_web_route_rbac_and_template_validity():
     assert r_unauth.status_code == 302
     assert "/admin/login" in r_unauth.headers["location"]
 
+    staff_store = Store(id="st-decoy-1", code="10001", name="Thảo Điền", is_active=True)
     staff_user = User(
         id="staff-web-1",
         username="staff1",
         email="s@naman.vn",
         hashed_password="x",
         role=UserRole.STAFF.value,
+        store_id="st-decoy-1",
+        store=staff_store,
         is_superuser=False,
         is_active=True,
     )
@@ -359,9 +363,11 @@ def test_haravan_decoy_web_route_rbac_and_template_validity():
     )
 
     with patch("app.web.router._get_authenticated_web_user", new=AsyncMock(return_value=staff_user)):
-        r_staff = client.get("/admin/haravan-decoy", follow_redirects=False)
-    assert r_staff.status_code == 302
-    assert "/admin/orders" in r_staff.headers["location"]
+        r_staff_decoy = client.get("/admin/haravan-decoy", follow_redirects=False)
+        r_staff_admin = client.get("/admin", follow_redirects=False)
+    assert r_staff_decoy.status_code == 403
+    assert r_staff_admin.status_code == 302
+    assert r_staff_admin.headers["location"] == "/admin/orders"
 
     with patch("app.web.router._get_authenticated_web_user", new=AsyncMock(return_value=super_user)):
         r_ok = client.get("/admin/haravan-decoy")

@@ -17,16 +17,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 from sqlalchemy.orm.attributes import flag_modified
 
-from app.api.deps import (
-    _is_trusted_proxy,
-    check_store_access,
-    get_current_active_user,
-    has_cross_store_read_access,
-    reject_non_channel_mutator,
-    require_order_operator,
-    require_store_manager,
-    require_super_admin,
-)
+from app.api.deps import _is_trusted_proxy, require_permission
+from app.services.authz_service import EffectiveAuthContext
 from app.core.config import get_settings
 from app.core.database import get_db, get_optional_db
 from app.core.exceptions import ForbiddenError
@@ -38,7 +30,6 @@ from app.models.order import UnifiedOrder, UnifiedOrderStatus
 from app.models.product import Product
 from app.models.store import Store, StoreChannelMapping
 from app.models.sync_log import WebhookAuditLog
-from app.models.user import User, UserRole
 from app.modules.shopeemart.adapter import ShopeeMartChannelAdapter, normalize_shopee_cancel_reason
 from app.modules.shopeemart.schemas import (
     ShopeeMartAddItemRequest,
@@ -66,6 +57,9 @@ from app.services.order_service import OrderService
 logger = logging.getLogger("naman_portal.modules.shopeemart.router")
 
 router = APIRouter(prefix="/shopeemart", tags=["Channel - ShopeeMart VN"])
+shopeemart_webhook_router = router
+admin_router = APIRouter(prefix="/shopeemart", tags=["Channel - ShopeeMart VN"])
+shopeemart_admin_router = admin_router
 adapter = ShopeeMartChannelAdapter()
 
 
@@ -151,10 +145,6 @@ def _validate_shopee_redirect_url(redirect_url: str) -> str:
     raise HTTPException(status_code=400, detail="redirect_url không nằm trong danh sách tên miền được phép.")
 
 
-def _reject_read_only(current_user: User) -> None:
-    reject_non_channel_mutator(current_user)
-
-
 async def _resolve_shopeemart_store_for_shop(
     db: AsyncSession,
     shop_id: Optional[str],
@@ -190,48 +180,46 @@ async def _resolve_shopeemart_store_for_shop(
 
 
 async def _authorize_shopeemart_access(
-    db: AsyncSession,
-    current_user: User,
+    db: Optional[AsyncSession],
+    ctx: EffectiveAuthContext,
     *,
     order_sn: Optional[str] = None,
     shop_id: Optional[str] = None,
     require_order_for_branch: bool = False,
 ) -> Optional[UnifiedOrder]:
-    """Enforce branch store access for ShopeeMart endpoints (global roles bypass branch lookup)."""
+    """Enforce StoreScopeFilter & partner_shop_id mapping for ShopeeMart endpoints."""
     order: Optional[UnifiedOrder] = None
-    if order_sn:
+    if order_sn and db is not None:
         try:
             order_res = await db.execute(
                 select(UnifiedOrder).where(UnifiedOrder.channel_order_id == order_sn)
             )
             order = order_res.scalars().first()
         except Exception as lookup_ex:
-            if not has_cross_store_read_access(current_user):
+            if not ctx.scope_filter.is_all_stores:
                 logger.warning(f"Could not look up local order ({order_sn}): {lookup_ex}")
 
-    if has_cross_store_read_access(current_user):
+    if ctx.scope_filter.is_all_stores:
         return order
 
-    if not getattr(current_user, "store_id", None):
+    if ctx.scope_filter.is_empty:
         raise ForbiddenError("Tài khoản chưa được phân công chi nhánh để thao tác trên ShopeeMart.")
 
     if order_sn:
         if order and getattr(order, "store_id", None):
-            check_store_access(current_user, order.store_id)
+            await ctx.assert_store_access_by_key(db, str(order.store_id))
             if shop_id:
-                mapped_store = await _resolve_shopeemart_store_for_shop(db, shop_id)
-                if mapped_store:
-                    check_store_access(current_user, mapped_store)
+                await ctx.assert_partner_shop_access(db, "SHOPEEMART", shop_id)
             return order
 
         if shop_id:
-            mapped_store = await _resolve_shopeemart_store_for_shop(db, shop_id)
-            if mapped_store:
-                check_store_access(current_user, mapped_store)
-                if not require_order_for_branch:
-                    return None
-            elif not require_order_for_branch:
-                raise ForbiddenError("Không có quyền truy cập đơn hàng hoặc gian hàng ShopeeMart này.")
+            await ctx.assert_partner_shop_access(db, "SHOPEEMART", shop_id)
+            if require_order_for_branch:
+                raise HTTPException(
+                    status_code=status.HTTP_404_NOT_FOUND,
+                    detail=f"Không tìm thấy đơn hàng ShopeeMart #{order_sn} thuộc chi nhánh của bạn.",
+                )
+            return None
 
         if require_order_for_branch:
             raise HTTPException(
@@ -240,18 +228,12 @@ async def _authorize_shopeemart_access(
             )
 
         effective_shop = shopeemart_client._pick_best_shop_id(None)
-        mapped_store = await _resolve_shopeemart_store_for_shop(db, effective_shop)
-        if mapped_store:
-            check_store_access(current_user, mapped_store)
-            return None
-        raise ForbiddenError("Không xác định được quyền chi nhánh cho đơn hàng ShopeeMart này.")
+        await ctx.assert_partner_shop_access(db, "SHOPEEMART", effective_shop)
+        return None
 
     effective_shop = shop_id or shopeemart_client._pick_best_shop_id(None)
-    mapped_store = await _resolve_shopeemart_store_for_shop(db, effective_shop)
-    if mapped_store:
-        check_store_access(current_user, mapped_store)
-        return None
-    raise ForbiddenError("Không xác định được quyền chi nhánh cho gian hàng ShopeeMart này.")
+    await ctx.assert_partner_shop_access(db, "SHOPEEMART", effective_shop)
+    return None
 
 
 # ==============================================================================
@@ -389,7 +371,7 @@ async def receive_shopeemart_order_webhook(
 # 2. OAuth 2.0 Authorization & Token Lifecycle Endpoints
 # ==============================================================================
 
-@router.get(
+@admin_router.get(
     "/auth/url",
     response_model=APIResponse[ShopeeMartAuthUrlResponse],
     summary="Lấy link ủy quyền gian hàng Shopee (Shopee Shop Authorization URL)",
@@ -401,7 +383,7 @@ async def get_shopee_auth_url(
         default=None,
         description="URL chuyển hướng sau khi hoàn tất ủy quyền trên Shopee (Mặc định tự sinh từ máy chủ hiện tại)"
     ),
-    current_user: User = Depends(require_super_admin),
+    ctx: EffectiveAuthContext = Depends(require_permission("system.admin")),
 ):
     public_base = _get_public_base_url()
     if redirect_url:
@@ -418,7 +400,7 @@ async def get_shopee_auth_url(
             base_host = base_host.replace("http://", "https://")
         final_redirect = _validate_shopee_redirect_url(f"{base_host}/api/v1/shopeemart/auth/callback")
 
-    oauth_state = create_partner_token("shopeemart_oauth", str(current_user.id), expires_seconds=900)
+    oauth_state = create_partner_token("shopeemart_oauth", str(ctx.user_id), expires_seconds=900)
     sep = "&" if "?" in final_redirect else "?"
     final_redirect_with_state = f"{final_redirect}{sep}state={oauth_state}"
     auth_info = shopeemart_client.get_authorization_url(redirect_url=final_redirect_with_state)
@@ -609,7 +591,7 @@ async def handle_shopee_auth_callback(
     )
 
 
-@router.post(
+@admin_router.post(
     "/credentials",
     response_model=APIResponse[ShopeeMartConnectionStatus],
     summary="Cập nhật Live Partner ID & Partner Key từ Shopee Open Platform",
@@ -618,7 +600,7 @@ async def handle_shopee_auth_callback(
 async def update_shopee_live_credentials(
     payload: ShopeeMartCredentialsUpdateRequest,
     db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(require_super_admin),
+    ctx: EffectiveAuthContext = Depends(require_permission("system.admin")),
 ):
     if payload.base_url:
         parsed_base = urlparse(payload.base_url)
@@ -646,7 +628,7 @@ async def update_shopee_live_credentials(
     )
 
 
-@router.post(
+@admin_router.post(
     "/auth/refresh",
     response_model=APIResponse[ShopeeMartRefreshStatusResponse],
     summary="Làm mới Token Shopee (Refresh Access Token)",
@@ -655,7 +637,7 @@ async def update_shopee_live_credentials(
 async def refresh_shopee_token(
     shop_id: Optional[str] = Query(None, description="Shop ID cần làm mới token"),
     db: Optional[AsyncSession] = Depends(get_optional_db),
-    current_user: User = Depends(require_super_admin),
+    ctx: EffectiveAuthContext = Depends(require_permission("system.admin")),
 ):
     await shopeemart_client.hydrate_from_db(db)
     token_resp = await shopeemart_client.refresh_access_token(shop_id=shop_id)
@@ -678,7 +660,7 @@ async def refresh_shopee_token(
     )
 
 
-@router.get(
+@admin_router.get(
     "/auth/partner-shops",
     response_model=APIResponse[Dict[str, Any]],
     summary="Danh sách gian hàng Shopee đã ủy quyền cho Partner App",
@@ -688,7 +670,7 @@ async def list_shopee_authorized_partner_shops(
     page_no: int = Query(1, ge=1),
     page_size: int = Query(100, ge=1, le=100),
     db: Optional[AsyncSession] = Depends(get_optional_db),
-    current_user: User = Depends(require_super_admin),
+    ctx: EffectiveAuthContext = Depends(require_permission("system.admin")),
 ):
     await shopeemart_client.hydrate_from_db(db)
     partner_data = await shopeemart_client.get_shops_by_partner(page_no=page_no, page_size=page_size)
@@ -718,7 +700,7 @@ async def list_shopee_authorized_partner_shops(
     )
 
 
-@router.get(
+@admin_router.get(
     "/connection-status",
     response_model=APIResponse[ShopeeMartConnectionStatus],
     summary="Trạng thái kết nối & Xác thực ShopeeMart",
@@ -727,8 +709,10 @@ async def list_shopee_authorized_partner_shops(
 async def get_shopee_connection_status(
     shop_id: Optional[str] = Query(None, description="Mã shop cần kiểm tra"),
     db: Optional[AsyncSession] = Depends(get_optional_db),
-    current_user: User = Depends(get_current_active_user),
+    ctx: EffectiveAuthContext = Depends(require_permission("channels.view")),
 ):
+    if not ctx.scope_filter.is_all_stores:
+        await ctx.assert_partner_shop_access(db, "SHOPEEMART", shop_id)
     await shopeemart_client.hydrate_from_db(db)
     status_info = shopeemart_client.get_connection_status(shop_id=shop_id)
     # If access_token expired locally and refresh_token exists, verify/refresh once so UI badge is 100% accurate
@@ -751,7 +735,7 @@ async def get_shopee_connection_status(
 # 3. Inventory, Menu & Order Management Operations
 # ==============================================================================
 
-@router.post(
+@admin_router.post(
     "/sync/menu/{store_id}",
     summary="Đồng bộ danh mục sản phẩm (Menu/Catalog) lên gian hàng ShopeeMart",
     description="Đồng bộ danh sách sản phẩm từ Poppies ERP và ánh xạ item_id của gian hàng ShopeeMart tương ứng với chi nhánh.",
@@ -759,15 +743,13 @@ async def get_shopee_connection_status(
 async def sync_store_menu_to_shopee(
     store_id: str,
     db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(get_current_active_user),
+    ctx: EffectiveAuthContext = Depends(require_permission("catalog.manage", "inventory.update_stock")),
 ):
-    _reject_read_only(current_user)
+    if not ctx.can("catalog.manage") and ctx.role_code not in {"STORE_MANAGER", "CLUSTER_MANAGER"}:
+        raise ForbiddenError("Không có quyền đồng bộ thực đơn ShopeeMart.")
 
-    store_stmt = select(Store).where((Store.id == store_id) | (Store.code == store_id))
-    store_obj = (await db.execute(store_stmt)).scalars().first()
+    store_obj = await ctx.assert_store_access_by_key(db, store_id)
     effective_store_id = store_obj.id if store_obj else store_id
-
-    check_store_access(current_user, effective_store_id)
 
     stmt = (
         select(StoreChannelMapping)
@@ -796,7 +778,7 @@ async def sync_store_menu_to_shopee(
     )
 
 
-@router.post(
+@admin_router.post(
     "/sync/inventory/{store_id}",
     summary="Đồng bộ tồn kho cửa hàng lên gian hàng ShopeeMart",
     description="Quét toàn bộ tồn kho khả dụng tại siêu thị và đồng bộ theo lô SKU sang Outlet Shop tương ứng trên Shopee.",
@@ -804,14 +786,14 @@ async def sync_store_menu_to_shopee(
 async def sync_store_inventory_to_shopee(
     store_id: str,
     db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(get_current_active_user),
+    ctx: EffectiveAuthContext = Depends(require_permission("inventory.update_stock")),
 ):
-    _reject_read_only(current_user)
-    check_store_access(current_user, store_id)
+    store_obj = await ctx.assert_store_access_by_key(db, store_id)
+    effective_store_id = store_obj.id if store_obj else store_id
 
     inv_stmt = (
         select(StoreInventory)
-        .where(StoreInventory.store_id == store_id)
+        .where(StoreInventory.store_id == effective_store_id)
         .options(selectinload(StoreInventory.product))
     )
     inv_res = await db.execute(inv_stmt)
@@ -832,7 +814,7 @@ async def sync_store_inventory_to_shopee(
         .join(Channel)
         .where(
             Channel.code.in_(["SHOPEEMART", "SHOPEE_MART"]),
-            StoreChannelMapping.store_id == store_id,
+            StoreChannelMapping.store_id == effective_store_id,
         )
     )
     res = await db.execute(stmt)
@@ -845,7 +827,7 @@ async def sync_store_inventory_to_shopee(
     partner_store_id = mapping.partner_store_id
 
     sync_result = await adapter.sync_inventory(
-        store_id=store_id,
+        store_id=effective_store_id,
         partner_store_id=partner_store_id,
         stock_items=stock_items,
         db=db,
@@ -857,7 +839,7 @@ async def sync_store_inventory_to_shopee(
     )
 
 
-@router.post(
+@admin_router.post(
     "/orders/{order_id}/ready",
     response_model=APIResponse[Dict[str, Any]],
     summary="Báo đơn hàng sẵn sàng giao (Ready to Ship)",
@@ -866,10 +848,8 @@ async def sync_store_inventory_to_shopee(
 async def mark_shopee_order_ready(
     order_id: str,
     db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(get_current_active_user),
+    ctx: EffectiveAuthContext = Depends(require_permission("orders.process")),
 ):
-    _reject_read_only(current_user)
-
     order_stmt = select(UnifiedOrder).where(UnifiedOrder.id == order_id)
     order_res = await db.execute(order_stmt)
     order = order_res.scalar_one_or_none()
@@ -878,14 +858,16 @@ async def mark_shopee_order_ready(
         raise HTTPException(status_code=404, detail="Order not found")
 
     if getattr(order, "store_id", None):
-        check_store_access(current_user, order.store_id)
+        await ctx.assert_store_access_by_key(db, str(order.store_id))
+    elif not ctx.scope_filter.is_all_stores:
+        raise ForbiddenError("Đơn hàng chưa gán chi nhánh, không thể xác nhận sẵn sàng giao.")
 
     updated_order = await OrderService.update_order_status(
         order_id=order.id,
         payload=OrderStatusUpdateSchema(
             new_status=UnifiedOrderStatus.READY,
             note="Đơn hàng ShopeeMart đã đóng gói sẵn sàng chuyển giao cho shipper",
-            changed_by=current_user.username,
+            changed_by=ctx.username,
         ),
         db=db,
         sync_to_channel=True,
@@ -897,7 +879,7 @@ async def mark_shopee_order_ready(
     )
 
 
-@router.post(
+@admin_router.post(
     "/orders/{order_id}/cancel",
     response_model=APIResponse[Dict[str, Any]],
     summary="Hủy đơn hàng ShopeeMart với lý do cụ thể",
@@ -907,10 +889,8 @@ async def cancel_shopee_order(
     order_id: str,
     payload: ShopeeMartCancelOrderRequest,
     db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(get_current_active_user),
+    ctx: EffectiveAuthContext = Depends(require_permission("orders.cancel")),
 ):
-    _reject_read_only(current_user)
-
     order_stmt = select(UnifiedOrder).where(UnifiedOrder.id == order_id)
     order_res = await db.execute(order_stmt)
     order = order_res.scalar_one_or_none()
@@ -919,7 +899,9 @@ async def cancel_shopee_order(
         raise HTTPException(status_code=404, detail="Order not found")
 
     if getattr(order, "store_id", None):
-        check_store_access(current_user, order.store_id)
+        await ctx.assert_store_access_by_key(db, str(order.store_id))
+    elif not ctx.scope_filter.is_all_stores:
+        raise ForbiddenError("Đơn hàng chưa gán chi nhánh, không thể hủy đơn.")
 
     normalized_reason = normalize_shopee_cancel_reason(payload.cancel_reason)
     if payload.item_list:
@@ -933,7 +915,7 @@ async def cancel_shopee_order(
             new_status=UnifiedOrderStatus.CANCELLED,
             note=f"Hủy đơn ShopeeMart: {normalized_reason}",
             cancellation_reason=normalized_reason,
-            changed_by=current_user.username,
+            changed_by=ctx.username,
         ),
         db=db,
         sync_to_channel=True,
@@ -945,7 +927,7 @@ async def cancel_shopee_order(
     )
 
 
-@router.post(
+@admin_router.post(
     "/orders/poll",
     response_model=APIResponse[Dict[str, Any]],
     summary="Quét & Đối soát đơn hàng ShopeeMart mới (Fallback Polling v2.order.get_order_list)",
@@ -955,8 +937,10 @@ async def poll_shopeemart_orders(
     shop_id: Optional[str] = Query(None, description="Shop ID cần quét (để trống để quét tất cả các gian hàng đang liên kết)"),
     hours_back: int = Query(24, ge=1, le=336, description="Khoảng thời gian quét ngược (giờ)"),
     db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(require_store_manager),
+    ctx: EffectiveAuthContext = Depends(require_permission("orders.dispatch")),
 ):
+    if not ctx.scope_filter.is_all_stores:
+        await ctx.assert_partner_shop_access(db, "SHOPEEMART", shop_id)
     result = await adapter.poll_recent_orders(db=db, shop_id=shop_id, hours_back=hours_back)
     return APIResponse.ok(
         data=result,
@@ -968,7 +952,7 @@ async def poll_shopeemart_orders(
 # 4. Product Listing & Outlet Management Endpoints
 # ==============================================================================
 
-@router.post(
+@admin_router.post(
     "/product/push-sku/{sku}",
     response_model=APIResponse[Dict[str, Any]],
     summary="Đẩy trực tiếp 1 sản phẩm Poppies ERP từ kho NAM-UMP lên ShopeeMart",
@@ -981,7 +965,7 @@ async def push_erp_sku_to_shopee(
     sku: str,
     payload: Optional[ShopeeMartPushSkuRequest] = None,
     db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(require_store_manager),
+    ctx: EffectiveAuthContext = Depends(require_permission("catalog.manage")),
 ):
     req = payload or ShopeeMartPushSkuRequest()
     prod_res = await db.execute(select(Product).where(Product.sku == sku))
@@ -1148,7 +1132,7 @@ async def push_erp_sku_to_shopee(
     return APIResponse.ok(data=push_result, message=msg)
 
 
-@router.post(
+@admin_router.post(
     "/product/add-item",
     response_model=APIResponse[Dict[str, Any]],
     summary="Đăng món mới lên Mart Shop (v2.product.add_item)",
@@ -1157,7 +1141,7 @@ async def push_erp_sku_to_shopee(
 async def add_shopee_product(
     payload: ShopeeMartAddItemRequest,
     shop_id: Optional[str] = Query(None, description="Mart Shop ID"),
-    current_user: User = Depends(require_store_manager),
+    ctx: EffectiveAuthContext = Depends(require_permission("catalog.manage")),
 ):
     target_shop = shop_id or shopeemart_client.get_mart_shop_id()
     if not target_shop:
@@ -1175,7 +1159,7 @@ async def add_shopee_product(
     )
 
 
-@router.post(
+@admin_router.post(
     "/product/publish-outlet",
     response_model=APIResponse[Dict[str, Any]],
     summary="Đẩy SKU sang các chi nhánh Outlet (v2.product.publish_item_to_outlet_shop)",
@@ -1184,7 +1168,7 @@ async def add_shopee_product(
 async def publish_item_to_outlets(
     payload: ShopeeMartPublishOutletRequest,
     shop_id: Optional[str] = Query(None, description="Mart Shop ID"),
-    current_user: User = Depends(require_store_manager),
+    ctx: EffectiveAuthContext = Depends(require_permission("catalog.manage")),
 ):
     target_shop = shop_id or shopeemart_client.get_mart_shop_id()
     if not target_shop:
@@ -1206,7 +1190,7 @@ async def publish_item_to_outlets(
     )
 
 
-@router.post(
+@admin_router.post(
     "/product/batch-outlet-stock",
     response_model=APIResponse[Dict[str, Any]],
     summary="Cập nhật tồn kho hàng loạt theo chi nhánh (v2.product.batch_update_outlet_stock)",
@@ -1214,8 +1198,16 @@ async def publish_item_to_outlets(
 async def batch_update_outlet_stock_endpoint(
     payload: ShopeeMartBatchOutletStockUpdate,
     shop_id: Optional[str] = Query(None, description="Shop ID"),
-    current_user: User = Depends(require_store_manager),
+    db: Optional[AsyncSession] = Depends(get_optional_db),
+    ctx: EffectiveAuthContext = Depends(require_permission("inventory.update_stock")),
 ):
+    if ctx.scope_filter.is_empty:
+        raise ForbiddenError("Tài khoản chưa được phân công chi nhánh để cập nhật tồn kho ShopeeMart.")
+    if not ctx.scope_filter.is_all_stores:
+        if shop_id:
+            await ctx.assert_partner_shop_access(db, "SHOPEEMART", shop_id)
+        for item in payload.outlet_stock_list:
+            await ctx.assert_partner_shop_access(db, "SHOPEEMART", str(item.outlet_shop_id))
     target_shop = shop_id or shopeemart_client.default_shop_id
     if not target_shop:
         raise HTTPException(
@@ -1271,7 +1263,7 @@ async def _resolve_shop_id_for_order(
     return None
 
 
-@router.get(
+@admin_router.get(
     "/orders/{order_sn}/tracking",
     response_model=APIResponse[Dict[str, Any]],
     summary="Lấy mã vận đơn Tracking Number (v2.logistics.get_tracking_number)",
@@ -1280,9 +1272,9 @@ async def get_shopee_tracking(
     order_sn: str,
     shop_id: Optional[str] = Query(None),
     db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(get_current_active_user),
+    ctx: EffectiveAuthContext = Depends(require_permission("orders.view")),
 ):
-    order = await _authorize_shopeemart_access(db, current_user, order_sn=order_sn, shop_id=shop_id)
+    order = await _authorize_shopeemart_access(db, ctx, order_sn=order_sn, shop_id=shop_id)
     effective_shop = await _resolve_shop_id_for_order(db, order, shop_id)
     result = await shopeemart_client.get_tracking_number(order_sn=order_sn, shop_id=effective_shop)
     return APIResponse.ok(
@@ -1291,7 +1283,7 @@ async def get_shopee_tracking(
     )
 
 
-@router.post(
+@admin_router.post(
     "/orders/{order_sn}/create-awb",
     response_model=APIResponse[Dict[str, Any]],
     summary="Tạo phiếu gửi hàng Airway Bill AWB (v2.logistics.create_shipping_document)",
@@ -1301,9 +1293,9 @@ async def create_shopee_awb(
     payload: Optional[ShopeeMartCreateShippingDocRequest] = None,
     shop_id: Optional[str] = Query(None),
     db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(require_store_manager),
+    ctx: EffectiveAuthContext = Depends(require_permission("orders.process")),
 ):
-    order = await _authorize_shopeemart_access(db, current_user, order_sn=order_sn, shop_id=shop_id)
+    order = await _authorize_shopeemart_access(db, ctx, order_sn=order_sn, shop_id=shop_id)
     effective_shop = await _resolve_shop_id_for_order(db, order, shop_id)
     doc_type = payload.document_type if payload else "THERMAL_AIR_WAYBILL"
     result = await shopeemart_client.create_shipping_document(
@@ -1317,7 +1309,7 @@ async def create_shopee_awb(
     )
 
 
-@router.get(
+@admin_router.get(
     "/orders/{order_sn}/download-awb",
     summary="Tải file in phiếu vận đơn AWB dạng PDF binary (v2.logistics.download_shipping_document)",
 )
@@ -1326,9 +1318,9 @@ async def download_shopee_awb(
     shop_id: Optional[str] = Query(None),
     document_type: str = Query("THERMAL_AIR_WAYBILL", description="THERMAL_AIR_WAYBILL hoặc NORMAL_AIR_WAYBILL"),
     db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(require_order_operator),
+    ctx: EffectiveAuthContext = Depends(require_permission("orders.process", "orders.dispatch")),
 ):
-    order = await _authorize_shopeemart_access(db, current_user, order_sn=order_sn, shop_id=shop_id)
+    order = await _authorize_shopeemart_access(db, ctx, order_sn=order_sn, shop_id=shop_id)
     effective_shop = await _resolve_shop_id_for_order(db, order, shop_id)
     try:
         pdf_bytes, used_type = await shopeemart_client.fetch_or_create_shipping_document_pdf(
@@ -1361,7 +1353,7 @@ async def download_shopee_awb(
     )
 
 
-@router.get(
+@admin_router.get(
     "/orders/{order_sn}/awb-data",
     response_model=APIResponse[Dict[str, Any]],
     summary="Lấy đầy đủ dữ liệu tạo mẫu phiếu vận đơn AWB ShopeeMart",
@@ -1370,9 +1362,9 @@ async def get_shopee_awb_data(
     order_sn: str,
     shop_id: Optional[str] = Query(None),
     db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(get_current_active_user),
+    ctx: EffectiveAuthContext = Depends(require_permission("orders.view")),
 ):
-    auth_order = await _authorize_shopeemart_access(db, current_user, order_sn=order_sn, shop_id=shop_id)
+    auth_order = await _authorize_shopeemart_access(db, ctx, order_sn=order_sn, shop_id=shop_id)
     effective_shop = await _resolve_shop_id_for_order(db, auth_order, shop_id)
 
     order_full: Optional[UnifiedOrder] = None
@@ -1516,7 +1508,7 @@ async def get_shopee_awb_data(
 # 6. Buyer Cancellation & Return/Refund Management Endpoints
 # ==============================================================================
 
-@router.post(
+@admin_router.post(
     "/orders/{order_sn}/buyer-cancellation",
     response_model=APIResponse[Dict[str, Any]],
     summary="Xử lý yêu cầu hủy đơn từ khách (v2.order.handle_buyer_cancellation)",
@@ -1526,13 +1518,11 @@ async def handle_buyer_cancel(
     payload: ShopeeMartBuyerCancellationRequest,
     shop_id: Optional[str] = Query(None),
     db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(get_current_active_user),
+    ctx: EffectiveAuthContext = Depends(require_permission("orders.process")),
 ):
-    _reject_read_only(current_user)
-
     order = await _authorize_shopeemart_access(
         db,
-        current_user,
+        ctx,
         order_sn=order_sn,
         shop_id=shop_id,
         require_order_for_branch=True,
@@ -1557,7 +1547,7 @@ async def handle_buyer_cancel(
                     new_status=UnifiedOrderStatus.CANCELLED,
                     note="Chấp thuận yêu cầu hủy đơn từ người mua ShopeeMart (ACCEPT)",
                     cancellation_reason="CUSTOMER_REQUEST",
-                    changed_by=current_user.username,
+                    changed_by=ctx.username,
                 ),
                 db=db,
                 sync_to_channel=False,
@@ -1572,7 +1562,7 @@ async def handle_buyer_cancel(
     )
 
 
-@router.get(
+@admin_router.get(
     "/returns",
     response_model=APIResponse[Dict[str, Any]],
     summary="Danh sách yêu cầu Đổi trả / Hoàn tiền (v2.returns.get_return_list)",
@@ -1582,9 +1572,9 @@ async def get_shopee_returns(
     page_size: int = Query(20, ge=1, le=50),
     shop_id: Optional[str] = Query(None),
     db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(get_current_active_user),
+    ctx: EffectiveAuthContext = Depends(require_permission("orders.view")),
 ):
-    await _authorize_shopeemart_access(db, current_user, shop_id=shop_id)
+    await _authorize_shopeemart_access(db, ctx, shop_id=shop_id)
     result = await shopeemart_client.get_return_list(page_no=page_no, page_size=page_size, shop_id=shop_id)
     return APIResponse.ok(
         data=result,
@@ -1592,7 +1582,7 @@ async def get_shopee_returns(
     )
 
 
-@router.get(
+@admin_router.get(
     "/returns/{return_sn}",
     response_model=APIResponse[Dict[str, Any]],
     summary="Chi tiết một yêu cầu Đổi trả / Hoàn tiền (v2.returns.get_return_detail)",
@@ -1601,9 +1591,9 @@ async def get_shopee_return_detail(
     return_sn: str,
     shop_id: Optional[str] = Query(None),
     db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(get_current_active_user),
+    ctx: EffectiveAuthContext = Depends(require_permission("orders.view")),
 ):
-    await _authorize_shopeemart_access(db, current_user, shop_id=shop_id)
+    await _authorize_shopeemart_access(db, ctx, shop_id=shop_id)
     result = await shopeemart_client.get_return_detail(return_sn=return_sn, shop_id=shop_id)
     return APIResponse.ok(
         data=result,
@@ -1611,7 +1601,7 @@ async def get_shopee_return_detail(
     )
 
 
-@router.post(
+@admin_router.post(
     "/returns/{return_sn}/confirm",
     response_model=APIResponse[Dict[str, Any]],
     summary="Chấp thuận hoàn tiền cho người mua (v2.returns.confirm)",
@@ -1619,8 +1609,10 @@ async def get_shopee_return_detail(
 async def confirm_shopee_return(
     return_sn: str,
     shop_id: Optional[str] = Query(None),
-    current_user: User = Depends(require_store_manager),
+    db: Optional[AsyncSession] = Depends(get_optional_db),
+    ctx: EffectiveAuthContext = Depends(require_permission("orders.cancel")),
 ):
+    await _authorize_shopeemart_access(db, ctx, shop_id=shop_id)
     result = await shopeemart_client.confirm_return(return_sn=return_sn, shop_id=shop_id)
     return APIResponse.ok(
         data=result,
@@ -1628,7 +1620,7 @@ async def confirm_shopee_return(
     )
 
 
-@router.post(
+@admin_router.post(
     "/returns/{return_sn}/dispute",
     response_model=APIResponse[Dict[str, Any]],
     summary="Khiếu nại yêu cầu hoàn tiền lên Shopee (v2.returns.dispute)",
@@ -1637,8 +1629,10 @@ async def dispute_shopee_return(
     return_sn: str,
     payload: ShopeeMartDisputeReturnRequest,
     shop_id: Optional[str] = Query(None),
-    current_user: User = Depends(require_store_manager),
+    db: Optional[AsyncSession] = Depends(get_optional_db),
+    ctx: EffectiveAuthContext = Depends(require_permission("orders.cancel")),
 ):
+    await _authorize_shopeemart_access(db, ctx, shop_id=shop_id)
     result = await shopeemart_client.dispute_return(
         return_sn=return_sn,
         dispute_reason=payload.dispute_reason,
@@ -1656,7 +1650,7 @@ async def dispute_shopee_return(
 # 7. Financials & Escrow Settlement Endpoints
 # ==============================================================================
 
-@router.get(
+@admin_router.get(
     "/orders/{order_sn}/escrow",
     response_model=APIResponse[Dict[str, Any]],
     summary="Chi tiết quyết toán đơn hàng Escrow (v2.payment.get_escrow_detail)",
@@ -1664,8 +1658,10 @@ async def dispute_shopee_return(
 async def get_shopee_escrow(
     order_sn: str,
     shop_id: Optional[str] = Query(None),
-    current_user: User = Depends(require_store_manager),
+    db: Optional[AsyncSession] = Depends(get_optional_db),
+    ctx: EffectiveAuthContext = Depends(require_permission("reports.view_financial")),
 ):
+    await _authorize_shopeemart_access(db, ctx, order_sn=order_sn, shop_id=shop_id)
     result = await shopeemart_client.get_escrow_detail(order_sn=order_sn, shop_id=shop_id)
     return APIResponse.ok(
         data=result,
@@ -1677,7 +1673,7 @@ async def get_shopee_escrow(
 # 8. Customer Reviews & Ratings (v2.product.get_comment & reply_comment)
 # ==============================================================================
 
-@router.get(
+@admin_router.get(
     "/reviews",
     response_model=APIResponse[ShopeeMartCommentListResponse],
     summary="Kéo danh sách đánh giá nhận xét của khách hàng (v2.product.get_comment)",
@@ -1692,8 +1688,10 @@ async def get_shopee_customer_reviews(
     comment_id: Optional[int] = Query(None, description="Lọc theo ID đánh giá cụ thể"),
     cursor: str = Query("", description="Con trỏ phân trang (cursor để lấy trang tiếp theo)"),
     page_size: int = Query(20, ge=1, le=100, description="Số lượng đánh giá mỗi trang (tối đa 100)"),
-    current_user: User = Depends(get_current_active_user),
+    db: Optional[AsyncSession] = Depends(get_optional_db),
+    ctx: EffectiveAuthContext = Depends(require_permission("orders.view")),
 ):
+    await _authorize_shopeemart_access(db, ctx, shop_id=shop_id)
     raw_res = await shopeemart_client.get_comments(
         shop_id=shop_id,
         item_id=item_id,
@@ -1714,7 +1712,7 @@ async def get_shopee_customer_reviews(
     )
 
 
-@router.post(
+@admin_router.post(
     "/reviews/{comment_id}/reply",
     response_model=APIResponse[Dict[str, Any]],
     summary="Phản hồi đánh giá của khách hàng (v2.product.reply_comment)",
@@ -1724,8 +1722,10 @@ async def reply_shopee_customer_review(
     comment_id: int,
     payload: ShopeeMartReplyCommentRequest,
     shop_id: Optional[str] = Query(None, description="Shopee Shop ID"),
-    current_user: User = Depends(require_store_manager),
+    db: Optional[AsyncSession] = Depends(get_optional_db),
+    ctx: EffectiveAuthContext = Depends(require_permission("orders.process")),
 ):
+    await _authorize_shopeemart_access(db, ctx, shop_id=shop_id)
     result = await shopeemart_client.reply_comment(
         comment_id=comment_id,
         comment=payload.comment,

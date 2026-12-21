@@ -52,6 +52,39 @@
     {% block extra_head %}{% endblock %}
 </head>
 <body class="min-h-full flex flex-col bg-slate-50 text-slate-900 antialiased">
+{% set _auth = auth_ctx | default({}, true) %}
+{% set _perms = _auth.get('permissions', []) %}
+{% set _scope = _auth.get('store_scope', 'UNASSIGNED') %}
+{% set _allowed_stores = _auth.get('allowed_stores', []) %}
+{% set _primary_store = _auth.get('primary_store_code') %}
+{% set _default_route = _auth.get('default_route', '/admin') %}
+{% set _role_name_vi = _auth.get('role_name_vi') or (current_user.role if current_user is defined and current_user else '') %}
+{% set _full_name = _auth.get('full_name') or (current_user.full_name if current_user is defined and current_user else 'Tài khoản') %}
+{% set _auth_source = _auth.get('auth_source', 'LOCAL') %}
+{% macro _ssr_can(cap) %}{{ '1' if (can is defined and can(cap)) or (cap in _perms) else '' }}{% endmacro %}
+{% set _nav_items = [
+    ('dashboard', _default_route if _default_route == '/admin' else '/admin', 'Tổng quan', 'channels.view', None, 'M4 6a2 2 0 012-2h2a2 2 0 012 2v2a2 2 0 01-2 2H6a2 2 0 01-2-2V6zM14 6a2 2 0 012-2h2a2 2 0 012 2v2a2 2 0 01-2 2h-2a2 2 0 01-2-2V6zM4 16a2 2 0 012-2h2a2 2 0 012 2v2a2 2 0 01-2 2H6a2 2 0 01-2-2v-2zM14 16a2 2 0 012-2h2a2 2 0 012 2v2a2 2 0 01-2 2h-2a2 2 0 01-2-2v-2z'),
+    ('orders', '/admin/orders', 'Điều phối đơn', 'orders.view', 'orders_badge', 'M16 11V7a4 4 0 00-8 0v4M5 9h14l1 12H4L5 9z'),
+    ('inventory', '/admin/inventory', 'Kho & Tồn ERP', 'inventory.view', None, 'M20 7l-8-4-8 4m16 0l-8 4m8-4v10l-8 4m0-10L4 7m8 4v10M4 7v10l8 4'),
+    ('promotions', '/admin/promotions', 'Khuyến mãi', 'promotions.view', None, 'M7 7h.01M7 3h5c.512 0 1.024.195 1.414.586l7 7a2 2 0 010 2.828l-7 7a2 2 0 01-2.828 0l-7-7A1.994 1.994 0 013 12V7a4 4 0 014-4z'),
+    ('reports', '/admin/reports', 'Báo cáo', 'reports.view_operational', None, 'M9 19v-6a2 2 0 00-2-2H5a2 2 0 00-2 2v6a2 2 0 002 2h2a2 2 0 002-2zm0 0V9a2 2 0 012-2h2a2 2 0 012 2v10m-6 0a2 2 0 002 2h2a2 2 0 002-2m0 0V5a2 2 0 012-2h2a2 2 0 012 2v14a2 2 0 01-2 2h-2a2 2 0 01-2-2z'),
+    ('system_status', '/system-status', 'Hệ thống', 'system.view_health', 'error_badge', 'M13 10V3L4 14h7v7l9-11h-7z'),
+    ('users', '/admin/users', 'Phân quyền', 'users.view', None, 'M12 4.354a4 4 0 110 5.292M15 21H3v-1a6 6 0 0112 0v1zm0 0h6v-1a6 6 0 00-9-5.197M13 7a4 4 0 11-8 0 4 4 0 018 0z')
+] %}
+
+    <!-- Sticky Authorization Version Change Banner (Non-blocking) -->
+    <div id="authz-updated-banner" class="hidden sticky top-0 z-50 bg-amber-50 border-b border-amber-300 text-amber-950 px-4 py-2.5 shadow-sm">
+        <div class="max-w-7xl mx-auto flex flex-wrap items-center justify-between gap-3 text-xs font-semibold">
+            <div class="flex items-center space-x-2">
+                <span class="inline-flex w-2 h-2 rounded-full bg-amber-500 animate-pulse"></span>
+                <span>Quyền hạn của bạn vừa được cập nhật — Tải lại trang để áp dụng thay đổi mới nhất.</span>
+            </div>
+            <div class="flex items-center space-x-2">
+                <button type="button" onclick="window.location.reload()" class="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-bold transition-colors">Tải lại trang</button>
+                <button type="button" onclick="document.getElementById('authz-updated-banner').classList.add('hidden')" class="px-2.5 py-1.5 rounded-lg text-amber-800 hover:bg-amber-100 transition-colors">Để sau</button>
+            </div>
+        </div>
+    </div>
 
     <!-- Top Navigation Bar: Apple Retail & Merchant Pro -->
     <header class="sticky top-0 z-40 bg-white/90 backdrop-blur-md border-b border-slate-200/80">
@@ -59,76 +92,65 @@
             <div class="flex items-center justify-between h-16">
                 
                 <!-- Left: Brand & Navigation Items -->
-                <div class="flex items-center space-x-6 lg:space-x-8">
+                <div class="flex items-center space-x-4 lg:space-x-6 min-w-0">
                     <!-- Brand Logo -->
-                    <a href="/admin" class="flex items-center space-x-3 group">
+                    <a href="{{ _default_route if _scope != 'UNASSIGNED' else '/admin/onboarding-pending' }}" class="flex items-center space-x-3 group shrink-0">
                         <div class="w-10 h-10 rounded-2xl bg-gradient-to-tr from-emerald-800 to-emerald-600 flex items-center justify-center text-white font-black text-sm shadow-md shadow-emerald-900/10 group-hover:scale-105 transition-transform">
                             NA
                         </div>
-                        <div>
+                        <div class="hidden sm:block">
                             <div class="text-sm font-extrabold tracking-tight text-slate-900 leading-none">Nam An Market</div>
                             <div class="text-[11px] font-semibold text-emerald-700 mt-0.5">Unified Merchant Portal</div>
                         </div>
                     </a>
 
-                    <!-- Navigation Items -->
-                    <nav class="hidden md:flex items-center space-x-1.5">
-                        <a href="/admin" class="px-3.5 py-2 rounded-xl text-xs font-semibold transition-all flex items-center space-x-1.5 {% if active_page == 'dashboard' %}bg-slate-900 text-white shadow-sm{% else %}text-slate-600 hover:text-slate-900 hover:bg-slate-100/80{% endif %}">
-                            <svg class="w-4 h-4 opacity-75" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 6a2 2 0 012-2h2a2 2 0 012 2v2a2 2 0 01-2 2H6a2 2 0 01-2-2V6zM14 6a2 2 0 012-2h2a2 2 0 012 2v2a2 2 0 01-2 2h-2a2 2 0 01-2-2V6zM4 16a2 2 0 012-2h2a2 2 0 012 2v2a2 2 0 01-2 2H6a2 2 0 01-2-2v-2zM14 16a2 2 0 012-2h2a2 2 0 012 2v2a2 2 0 01-2 2h-2a2 2 0 01-2-2v-2z"/></svg>
-                            <span>Tổng quan</span>
-                        </a>
-
-                        <a href="/admin/orders" class="px-3.5 py-2 rounded-xl text-xs font-semibold transition-all relative flex items-center space-x-1.5 {% if active_page == 'orders' %}bg-slate-900 text-white shadow-sm{% else %}text-slate-600 hover:text-slate-900 hover:bg-slate-100/80{% endif %}">
-                            <svg class="w-4 h-4 opacity-75" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M16 11V7a4 4 0 00-8 0v4M5 9h14l1 12H4L5 9z"/></svg>
-                            <span>Điều phối đơn</span>
-                            <span id="nav-pending-orders-badge" class="hidden px-2 py-0.5 text-[10px] font-mono font-bold rounded-full bg-amber-400 text-slate-950 ml-1">0</span>
-                        </a>
-
-                        <a href="/admin/inventory" class="px-3.5 py-2 rounded-xl text-xs font-semibold transition-all flex items-center space-x-1.5 {% if active_page == 'inventory' %}bg-slate-900 text-white shadow-sm{% else %}text-slate-600 hover:text-slate-900 hover:bg-slate-100/80{% endif %}">
-                            <svg class="w-4 h-4 opacity-75" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M20 7l-8-4-8 4m16 0l-8 4m8-4v10l-8 4m0-10L4 7m8 4v10M4 7v10l8 4"/></svg>
-                            <span>Kho & Tồn ERP</span>
-                        </a>
-
-                        <a href="/admin/promotions" id="nav-promotions-link" class="hidden px-3.5 py-2 rounded-xl text-xs font-semibold transition-all flex items-center space-x-1.5 {% if active_page == 'promotions' %}bg-slate-900 text-white shadow-sm{% else %}text-slate-600 hover:text-slate-900 hover:bg-slate-100/80{% endif %}">
-                            <svg class="w-4 h-4 opacity-75" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M7 7h.01M7 3h5c.512 0 1.024.195 1.414.586l7 7a2 2 0 010 2.828l-7 7a2 2 0 01-2.828 0l-7-7A1.994 1.994 0 013 12V7a4 4 0 014-4z"/></svg>
-                            <span>Khuyến mãi</span>
-                        </a>
-
-                        <a href="/admin/reports" class="px-3.5 py-2 rounded-xl text-xs font-semibold transition-all flex items-center space-x-1.5 {% if active_page == 'reports' %}bg-slate-900 text-white shadow-sm{% else %}text-slate-600 hover:text-slate-900 hover:bg-slate-100/80{% endif %}">
-                            <svg class="w-4 h-4 opacity-75" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 19v-6a2 2 0 00-2-2H5a2 2 0 00-2 2v6a2 2 0 002 2h2a2 2 0 002-2zm0 0V9a2 2 0 012-2h2a2 2 0 012 2v10m-6 0a2 2 0 002 2h2a2 2 0 002-2m0 0V5a2 2 0 012-2h2a2 2 0 012 2v14a2 2 0 01-2 2h-2a2 2 0 01-2-2z"/></svg>
-                            <span>Báo cáo</span>
-                        </a>
-
-                        <a href="/system-status" id="nav-system-status-link" class="hidden px-3.5 py-2 rounded-xl text-xs font-semibold transition-all relative flex items-center space-x-1.5 {% if active_page == 'system_status' %}bg-slate-900 text-white shadow-sm{% else %}text-slate-600 hover:text-slate-900 hover:bg-slate-100/80{% endif %}">
-                            <svg class="w-4 h-4 opacity-75" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M13 10V3L4 14h7v7l9-11h-7z"/></svg>
-                            <span>Hệ thống</span>
-                            <span id="nav-error-badge" class="hidden px-2 py-0.5 text-[10px] font-mono font-bold rounded-full bg-rose-500 text-white ml-1">0</span>
-                        </a>
-
-                        <a href="/admin/users" id="nav-users-link" class="hidden px-3.5 py-2 rounded-xl text-xs font-semibold transition-all flex items-center space-x-1.5 {% if active_page == 'users' %}bg-slate-900 text-white shadow-sm{% else %}text-slate-600 hover:text-slate-900 hover:bg-slate-100/80{% endif %}">
-                            <svg class="w-4 h-4 opacity-75" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 4.354a4 4 0 110 5.292M15 21H3v-1a6 6 0 0112 0v1zm0 0h6v-1a6 6 0 00-9-5.197M13 7a4 4 0 11-8 0 4 4 0 018 0z"/></svg>
-                            <span>Phân quyền</span>
-                        </a>
+                    <!-- Navigation Items (SSR SSOT) -->
+                    <nav id="desktop-main-nav" class="hidden md:flex items-center space-x-1">
+                        {% for page_key, href, label, req_cap, badge_kind, icon_d in _nav_items %}
+                            {% if _scope != 'UNASSIGNED' and _ssr_can(req_cap) %}
+                            <a href="{{ href }}" data-nav-cap="{{ req_cap }}" class="px-3 py-2 rounded-xl text-xs font-semibold transition-all relative flex items-center space-x-1.5 whitespace-nowrap {% if active_page == page_key %}bg-slate-900 text-white shadow-sm{% else %}text-slate-600 hover:text-slate-900 hover:bg-slate-100/80{% endif %}">
+                                <svg class="w-4 h-4 opacity-75 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="{{ icon_d }}"/></svg>
+                                <span>{{ label }}</span>
+                                {% if badge_kind == 'orders_badge' %}
+                                <span id="nav-pending-orders-badge" class="hidden px-2 py-0.5 text-[10px] font-mono font-bold rounded-full bg-amber-400 text-slate-950 ml-1">0</span>
+                                {% elif badge_kind == 'error_badge' %}
+                                <span id="nav-error-badge" class="hidden px-2 py-0.5 text-[10px] font-mono font-bold rounded-full bg-rose-500 text-white ml-1">0</span>
+                                {% endif %}
+                            </a>
+                            {% endif %}
+                        {% endfor %}
                     </nav>
                 </div>
 
                 <!-- Right: Status Indicator & User Profile Pill -->
-                <div class="flex items-center space-x-3">
+                <div class="flex items-center space-x-2.5 sm:space-x-3 shrink-0">
                     <!-- Live Server & ERP Indicator -->
-                    <div id="system-status-indicator" class="hidden sm:flex items-center space-x-2 px-3 py-1.5 rounded-xl bg-slate-100 border border-slate-200/80 text-xs font-semibold text-slate-700">
+                    {% if _scope != 'UNASSIGNED' %}
+                    <div id="system-status-indicator" class="hidden lg:flex items-center space-x-2 px-3 py-1.5 rounded-xl bg-slate-100 border border-slate-200/80 text-xs font-semibold text-slate-700">
                         <span class="w-2 h-2 rounded-full bg-emerald-500 animate-pulse"></span>
-                        <span id="system-status-text">5 Chi nhánh ERP</span>
+                        <span id="system-status-text">
+                            {% if _scope == 'ALL_STORES' %}Toàn chuỗi ERP{% elif _allowed_stores|length > 1 %}{{ _allowed_stores|length }} Chi nhánh{% elif _primary_store %}CN {{ _primary_store }}{% else %}ERP Portal{% endif %}
+                        </span>
                     </div>
+                    {% endif %}
 
-                    <!-- User Account / Profile Pill -->
-                    <div class="flex items-center space-x-2.5 pl-3 border-l border-slate-200">
-                        <div class="text-right hidden sm:block">
-                            <div id="user-display-name" class="text-xs font-bold text-slate-900 leading-tight">Quản trị viên</div>
-                            <div class="flex items-center space-x-1.5 justify-end mt-0.5">
-                                <span id="user-store-badge" class="hidden text-[10px] px-2 py-0.5 rounded-full bg-blue-50 text-blue-700 font-mono font-bold border border-blue-200">10001</span>
-                                <span id="user-role-badge" class="text-[10px] font-mono font-bold text-slate-500">SUPER_ADMIN</span>
+                    <!-- User Account / Profile Pill (Store Scope Badge ALWAYS visible including < 640px) -->
+                    <div class="flex items-center space-x-2 pl-2 sm:pl-3 border-l border-slate-200">
+                        <button type="button" onclick="openAccountSecurityModal()" class="text-right hover:opacity-85 transition-opacity focus:outline-none">
+                            <div id="user-display-name" class="hidden sm:block text-xs font-bold text-slate-900 leading-tight">{{ _full_name }}</div>
+                            <div class="flex items-center space-x-1.5 justify-end sm:mt-0.5">
+                                {% if _scope == 'ALL_STORES' %}
+                                <span id="user-store-badge" class="text-[10px] px-2 py-0.5 rounded-full bg-amber-50 text-amber-800 font-bold border border-amber-200 whitespace-nowrap">🌐 Toàn chuỗi (HQ)</span>
+                                {% elif _scope == 'SELECTED_STORES' and _allowed_stores|length > 1 %}
+                                <span id="user-store-badge" class="text-[10px] px-2 py-0.5 rounded-full bg-blue-50 text-blue-700 font-mono font-bold border border-blue-200 whitespace-nowrap">🏪 {{ _allowed_stores|length }} chi nhánh</span>
+                                {% elif _scope == 'SELECTED_STORES' and _primary_store %}
+                                <span id="user-store-badge" class="text-[10px] px-2 py-0.5 rounded-full bg-blue-50 text-blue-700 font-mono font-bold border border-blue-200 whitespace-nowrap">🏪 CN {{ _primary_store }}</span>
+                                {% else %}
+                                <span id="user-store-badge" class="text-[10px] px-2 py-0.5 rounded-full bg-rose-50 text-rose-700 font-bold border border-rose-200 whitespace-nowrap">⚠️ Chưa gán chi nhánh</span>
+                                {% endif %}
+                                <span id="user-role-badge" class="hidden sm:inline text-[10px] font-semibold text-slate-500 whitespace-nowrap">{{ _role_name_vi }}</span>
                             </div>
-                        </div>
+                        </button>
 
                         <!-- Logout Button -->
                         <button onclick="logoutAdmin()" title="Đăng xuất" class="p-2 rounded-xl text-slate-500 hover:text-rose-600 hover:bg-rose-50 transition-colors">
@@ -152,46 +174,61 @@
             </div>
         </div>
 
-        <!-- Mobile Navigation Drawer (< 768px) -->
+        <!-- Mobile Navigation Drawer (< 768px) — Identical SSR SSOT -->
         <div id="mobile-nav-drawer" class="hidden md:hidden border-t border-slate-200/80 bg-white/95 backdrop-blur-md">
             <nav class="max-w-7xl mx-auto px-4 py-3 space-y-1">
-                <a href="/admin" class="flex items-center space-x-2.5 px-3 py-2.5 rounded-xl text-xs font-semibold transition-all {% if active_page == 'dashboard' %}bg-slate-900 text-white shadow-sm{% else %}text-slate-600 hover:text-slate-900 hover:bg-slate-100{% endif %}">
-                    <svg class="w-4 h-4 opacity-75" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 6a2 2 0 012-2h2a2 2 0 012 2v2a2 2 0 01-2 2H6a2 2 0 01-2-2V6zM14 6a2 2 0 012-2h2a2 2 0 012 2v2a2 2 0 01-2 2h-2a2 2 0 01-2-2V6zM4 16a2 2 0 012-2h2a2 2 0 012 2v2a2 2 0 01-2 2H6a2 2 0 01-2-2v-2zM14 16a2 2 0 012-2h2a2 2 0 012 2v2a2 2 0 01-2 2h-2a2 2 0 01-2-2v-2z"/></svg>
-                    <span>Tổng quan</span>
-                </a>
-                <a href="/admin/orders" class="flex items-center justify-between px-3 py-2.5 rounded-xl text-xs font-semibold transition-all {% if active_page == 'orders' %}bg-slate-900 text-white shadow-sm{% else %}text-slate-600 hover:text-slate-900 hover:bg-slate-100{% endif %}">
-                    <span class="flex items-center space-x-2.5">
-                        <svg class="w-4 h-4 opacity-75" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M16 11V7a4 4 0 00-8 0v4M5 9h14l1 12H4L5 9z"/></svg>
-                        <span>Điều phối đơn</span>
-                    </span>
-                    <span id="mobile-nav-pending-orders-badge" class="hidden px-2 py-0.5 text-[10px] font-mono font-bold rounded-full bg-amber-400 text-slate-950">0</span>
-                </a>
-                <a href="/admin/inventory" class="flex items-center space-x-2.5 px-3 py-2.5 rounded-xl text-xs font-semibold transition-all {% if active_page == 'inventory' %}bg-slate-900 text-white shadow-sm{% else %}text-slate-600 hover:text-slate-900 hover:bg-slate-100{% endif %}">
-                    <svg class="w-4 h-4 opacity-75" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M20 7l-8-4-8 4m16 0l-8 4m8-4v10l-8 4m0-10L4 7m8 4v10M4 7v10l8 4"/></svg>
-                    <span>Kho & Tồn ERP</span>
-                </a>
-                <a href="/admin/promotions" id="mobile-nav-promotions-link" class="hidden flex items-center space-x-2.5 px-3 py-2.5 rounded-xl text-xs font-semibold transition-all {% if active_page == 'promotions' %}bg-slate-900 text-white shadow-sm{% else %}text-slate-600 hover:text-slate-900 hover:bg-slate-100{% endif %}">
-                    <svg class="w-4 h-4 opacity-75" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M7 7h.01M7 3h5c.512 0 1.024.195 1.414.586l7 7a2 2 0 010 2.828l-7 7a2 2 0 01-2.828 0l-7-7A1.994 1.994 0 013 12V7a4 4 0 014-4z"/></svg>
-                    <span>Khuyến mãi</span>
-                </a>
-                <a href="/admin/reports" class="flex items-center space-x-2.5 px-3 py-2.5 rounded-xl text-xs font-semibold transition-all {% if active_page == 'reports' %}bg-slate-900 text-white shadow-sm{% else %}text-slate-600 hover:text-slate-900 hover:bg-slate-100{% endif %}">
-                    <svg class="w-4 h-4 opacity-75" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 19v-6a2 2 0 00-2-2H5a2 2 0 00-2 2v6a2 2 0 002 2h2a2 2 0 002-2zm0 0V9a2 2 0 012-2h2a2 2 0 012 2v10m-6 0a2 2 0 002 2h2a2 2 0 002-2m0 0V5a2 2 0 012-2h2a2 2 0 012 2v14a2 2 0 01-2 2h-2a2 2 0 01-2-2z"/></svg>
-                    <span>Báo cáo</span>
-                </a>
-                <a href="/system-status" id="mobile-nav-system-status-link" class="hidden flex items-center justify-between px-3 py-2.5 rounded-xl text-xs font-semibold transition-all {% if active_page == 'system_status' %}bg-slate-900 text-white shadow-sm{% else %}text-slate-600 hover:text-slate-900 hover:bg-slate-100{% endif %}">
-                    <span class="flex items-center space-x-2.5">
-                        <svg class="w-4 h-4 opacity-75" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M13 10V3L4 14h7v7l9-11h-7z"/></svg>
-                        <span>Hệ thống</span>
-                    </span>
-                    <span id="mobile-nav-error-badge" class="hidden px-2 py-0.5 text-[10px] font-mono font-bold rounded-full bg-rose-500 text-white">0</span>
-                </a>
-                <a href="/admin/users" id="mobile-nav-users-link" class="hidden flex items-center space-x-2.5 px-3 py-2.5 rounded-xl text-xs font-semibold transition-all {% if active_page == 'users' %}bg-slate-900 text-white shadow-sm{% else %}text-slate-600 hover:text-slate-900 hover:bg-slate-100{% endif %}">
-                    <svg class="w-4 h-4 opacity-75" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 4.354a4 4 0 110 5.292M15 21H3v-1a6 6 0 0112 0v1zm0 0h6v-1a6 6 0 00-9-5.197M13 7a4 4 0 11-8 0 4 4 0 018 0z"/></svg>
-                    <span>Phân quyền</span>
-                </a>
+                <div class="px-3 py-2 mb-1 rounded-xl bg-slate-50 border border-slate-200/70 sm:hidden">
+                    <div class="text-xs font-bold text-slate-900">{{ _full_name }}</div>
+                    <div class="text-[11px] font-semibold text-slate-500 mt-0.5">{{ _role_name_vi }}</div>
+                </div>
+                {% for page_key, href, label, req_cap, badge_kind, icon_d in _nav_items %}
+                    {% if _scope != 'UNASSIGNED' and _ssr_can(req_cap) %}
+                    <a href="{{ href }}" data-nav-cap="{{ req_cap }}" class="flex items-center justify-between px-3 py-2.5 rounded-xl text-xs font-semibold transition-all {% if active_page == page_key %}bg-slate-900 text-white shadow-sm{% else %}text-slate-600 hover:text-slate-900 hover:bg-slate-100{% endif %}">
+                        <span class="flex items-center space-x-2.5">
+                            <svg class="w-4 h-4 opacity-75 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="{{ icon_d }}"/></svg>
+                            <span>{{ label }}</span>
+                        </span>
+                        {% if badge_kind == 'orders_badge' %}
+                        <span id="mobile-nav-pending-orders-badge" class="hidden px-2 py-0.5 text-[10px] font-mono font-bold rounded-full bg-amber-400 text-slate-950">0</span>
+                        {% elif badge_kind == 'error_badge' %}
+                        <span id="mobile-nav-error-badge" class="hidden px-2 py-0.5 text-[10px] font-mono font-bold rounded-full bg-rose-500 text-white">0</span>
+                        {% endif %}
+                    </a>
+                    {% endif %}
+                {% endfor %}
             </nav>
         </div>
     </header>
+
+    <!-- Account & Security Modal (Password management respects POPPIES_SYNCED vs LOCAL) -->
+    <div id="account-security-modal" class="hidden fixed inset-0 z-[10500] bg-slate-900/50 backdrop-blur-xs flex items-center justify-center p-4">
+        <div class="bg-white rounded-3xl border border-slate-200/80 shadow-apple-dropdown max-w-md w-full p-6">
+            <div class="flex items-center justify-between mb-4">
+                <div>
+                    <h3 class="text-base font-bold text-slate-900">Thông tin tài khoản</h3>
+                    <p id="acct-modal-subtitle" class="text-xs text-slate-500 mt-0.5">{{ _full_name }} • {{ _role_name_vi }}</p>
+                </div>
+                <button type="button" onclick="closeAccountSecurityModal()" class="p-1.5 rounded-xl text-slate-400 hover:text-slate-700 hover:bg-slate-100">✕</button>
+            </div>
+            <div id="acct-poppies-pw-notice" class="{% if _auth_source != 'POPPIES_SYNCED' %}hidden{% endif %} p-3.5 rounded-2xl bg-sky-50 border border-sky-200 text-xs text-sky-900 leading-relaxed">
+                <strong>Tài khoản đồng bộ từ Poppies ERP.</strong> Mật khẩu và hồ sơ nhân sự được quản lý tập trung trên Poppies ERP — không thể đổi mật khẩu trực tiếp tại Portal.
+            </div>
+            <form id="acct-change-pw-form" onsubmit="submitSelfPasswordChange(event)" class="{% if _auth_source == 'POPPIES_SYNCED' %}hidden{% endif %} space-y-3">
+                <div>
+                    <label class="block text-xs font-semibold text-slate-700 mb-1">Mật khẩu hiện tại</label>
+                    <input id="acct-current-pw" type="password" required class="w-full px-3 py-2 rounded-xl border border-slate-200 text-xs focus:outline-none focus:ring-2 focus:ring-emerald-500" />
+                </div>
+                <div>
+                    <label class="block text-xs font-semibold text-slate-700 mb-1">Mật khẩu mới (tối thiểu 8 ký tự)</label>
+                    <input id="acct-new-pw" type="password" minlength="8" required class="w-full px-3 py-2 rounded-xl border border-slate-200 text-xs focus:outline-none focus:ring-2 focus:ring-emerald-500" />
+                </div>
+                <div class="flex justify-end space-x-2 pt-2">
+                    <button type="button" onclick="closeAccountSecurityModal()" class="px-4 py-2 rounded-xl text-xs font-semibold text-slate-600 hover:bg-slate-100">Đóng</button>
+                    <button type="submit" class="px-4 py-2 rounded-xl text-xs font-bold bg-emerald-600 hover:bg-emerald-700 text-white">Đổi mật khẩu</button>
+                </div>
+            </form>
+        </div>
+    </div>
 
     <!-- Main Content Canvas -->
     <main class="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 lg:px-8 py-6">
@@ -201,8 +238,50 @@
     <!-- Modern Apple-style Toast Notification Container -->
     <div id="toast-container" class="fixed bottom-6 right-6 z-[11000] flex flex-col space-y-2 pointer-events-none"></div>
 
-    <!-- Global Client Scripts -->
+    <!-- Global Client Scripts (SSR AuthZ SSOT) -->
+    <script id="auth-ctx-json" type="application/json">{{ auth_ctx | default({}) | tojson }}</script>
     <script>
+        (function initAuthzContextFromSsr() {
+            let parsed = {};
+            try {
+                const el = document.getElementById('auth-ctx-json');
+                if (el && el.textContent) {
+                    parsed = JSON.parse(el.textContent) || {};
+                }
+            } catch (_) {
+                parsed = {};
+            }
+            window.__AUTH_CTX__ = (parsed && typeof parsed === 'object') ? parsed : {};
+        })();
+
+        window.isAuthCtxLoaded = function() {
+            return Boolean(window.__AUTH_CTX__ && Array.isArray(window.__AUTH_CTX__.permissions));
+        };
+        window.can = function(cap) {
+            if (!cap) return false;
+            const ctx = window.__AUTH_CTX__;
+            if (!ctx || !Array.isArray(ctx.permissions)) return false;
+            return ctx.permissions.includes(cap);
+        };
+        window.hasAnyCap = function(...caps) {
+            return caps.some((c) => window.can(c));
+        };
+        window.currentStoreScope = function() {
+            const ctx = window.__AUTH_CTX__ || {};
+            const stores = Array.isArray(ctx.allowed_stores) ? ctx.allowed_stores : [];
+            const mode = ctx.store_scope === 'ALL_STORES'
+                ? 'ALL_STORES'
+                : (stores.length > 1 ? 'MULTI_BOUNDED' : (stores.length === 1 || ctx.store_scope === 'SELECTED_STORES' ? 'SINGLE_LOCKED' : 'UNASSIGNED'));
+            return {
+                store_scope: ctx.store_scope || 'UNASSIGNED',
+                selector_mode: mode,
+                allowed_stores: stores,
+                allowed_store_codes: Array.isArray(ctx.allowed_store_codes) ? ctx.allowed_store_codes : [],
+                primary_store_id: ctx.primary_store_id || null,
+                primary_store_code: ctx.primary_store_code || null,
+            };
+        };
+
         window.escapeHtml = function(val) {
             if (val === null || val === undefined) return '';
             return String(val)
@@ -340,6 +419,49 @@
             }
         }
 
+        // Deduplicated live authz context refresh on X-Authz-Version mismatch
+        let _authzRefreshPromise = null;
+        async function _refreshAuthzContextAndBanner() {
+            if (_authzRefreshPromise) return _authzRefreshPromise;
+            _authzRefreshPromise = (async () => {
+                try {
+                    const meRes = await fetch('/api/v1/auth/me', {
+                        method: 'GET',
+                        credentials: 'same-origin',
+                        headers: { 'X-Requested-With': 'XMLHttpRequest' },
+                    });
+                    if (!meRes.ok) return;
+                    const json = await meRes.json();
+                    const userObj = json && json.data ? json.data : null;
+                    if (!userObj) return;
+                    if (userObj.auth_ctx && typeof userObj.auth_ctx === 'object') {
+                        window.__AUTH_CTX__ = userObj.auth_ctx;
+                    }
+                    TokenManager.setUser(userObj);
+                    renderHeaderUserInfo(userObj);
+                    const banner = document.getElementById('authz-updated-banner');
+                    if (banner) banner.classList.remove('hidden');
+                    window.dispatchEvent(new CustomEvent('authzVersionChanged', { detail: window.__AUTH_CTX__ }));
+                } catch (_) {}
+            })();
+            try {
+                return await _authzRefreshPromise;
+            } finally {
+                _authzRefreshPromise = null;
+            }
+        }
+
+        function _inspectAuthzVersionHeader(res, url) {
+            try {
+                if (!res || !res.headers || String(url || '').includes('/api/v1/auth/me')) return;
+                const serverVer = res.headers.get('X-Authz-Version');
+                const currentVer = window.__AUTH_CTX__ && window.__AUTH_CTX__.x_authz_version;
+                if (serverVer && currentVer && serverVer !== currentVer) {
+                    _refreshAuthzContextAndBanner();
+                }
+            } catch (_) {}
+        }
+
         // Authenticated Fetch wrapper (uses HttpOnly cookies via credentials: 'same-origin')
         async function authFetch(url, options = {}) {
             const fetchOptions = {
@@ -358,14 +480,18 @@
             if (res.status === 401) {
                 const refreshed = await _performTokenRefresh();
                 if (refreshed) {
-                    return await fetch(url, fetchOptions);
+                    res = await fetch(url, fetchOptions);
+                    _inspectAuthzVersionHeader(res, url);
+                    return res;
                 }
                 TokenManager.clear();
                 if (!window.location.pathname.includes('/login')) {
                     const currentPathAndQuery = window.location.pathname + (window.location.search || '');
                     window.location.href = '/admin/login?redirect=' + encodeURIComponent(currentPathAndQuery);
                 }
+                return res;
             }
+            _inspectAuthzVersionHeader(res, url);
             return res;
         }
 
@@ -386,48 +512,97 @@
             window.location.href = '/admin/login';
         }
 
+        function openAccountSecurityModal() {
+            const modal = document.getElementById('account-security-modal');
+            if (!modal) return;
+            const ctx = window.__AUTH_CTX__ || {};
+            const usr = TokenManager.getUser() || {};
+            const authSource = ctx.auth_source || usr.auth_source || 'LOCAL';
+            const sub = document.getElementById('acct-modal-subtitle');
+            if (sub) {
+                const name = ctx.full_name || usr.full_name || 'Tài khoản';
+                const roleLabel = ctx.role_name_vi || usr.role_name_vi || usr.role || '';
+                sub.textContent = roleLabel ? `${name} • ${roleLabel}` : name;
+            }
+            const notice = document.getElementById('acct-poppies-pw-notice');
+            const form = document.getElementById('acct-change-pw-form');
+            const isPoppies = authSource === 'POPPIES_SYNCED';
+            if (notice) notice.classList.toggle('hidden', !isPoppies);
+            if (form) form.classList.toggle('hidden', isPoppies);
+            modal.classList.remove('hidden');
+        }
+
+        function closeAccountSecurityModal() {
+            const modal = document.getElementById('account-security-modal');
+            if (modal) modal.classList.add('hidden');
+        }
+
+        async function submitSelfPasswordChange(event) {
+            event.preventDefault();
+            const currentPassword = document.getElementById('acct-current-pw')?.value || '';
+            const newPassword = document.getElementById('acct-new-pw')?.value || '';
+            try {
+                const res = await authFetch('/api/v1/auth/change-password', {
+                    method: 'POST',
+                    body: JSON.stringify({ current_password: currentPassword, new_password: newPassword }),
+                });
+                const json = await res.json();
+                if (!res.ok) {
+                    showToast(json?.error?.message || json?.detail || 'Không thể đổi mật khẩu.', 'error');
+                    return;
+                }
+                showToast('Đổi mật khẩu thành công. Vui lòng đăng nhập lại.', 'success');
+                closeAccountSecurityModal();
+                setTimeout(() => logoutAdmin(), 1000);
+            } catch (_) {
+                showToast('Lỗi kết nối khi đổi mật khẩu.', 'error');
+            }
+        }
+
         function renderHeaderUserInfo(user) {
-            if (!user) return;
+            const ctx = (user && user.auth_ctx) ? user.auth_ctx : (window.__AUTH_CTX__ || {});
+            const merged = { ...(user || {}), ...(ctx || {}) };
             const nameEl = document.getElementById('user-display-name');
             const roleEl = document.getElementById('user-role-badge');
             const storeEl = document.getElementById('user-store-badge');
-            const navUsersLink = document.getElementById('nav-users-link');
-            const navSystemStatusLink = document.getElementById('nav-system-status-link');
-            const navPromotionsLink = document.getElementById('nav-promotions-link');
-            const mobileNavUsersLink = document.getElementById('mobile-nav-users-link');
-            const mobileNavSystemStatusLink = document.getElementById('mobile-nav-system-status-link');
-            const mobileNavPromotionsLink = document.getElementById('mobile-nav-promotions-link');
 
-            if (nameEl && user.full_name) nameEl.textContent = user.full_name;
-            if (roleEl && user.role) roleEl.textContent = user.role;
+            const fullName = merged.full_name || (user && user.full_name);
+            const roleNameVi = merged.role_name_vi || merged.role_code || merged.role || '';
+            const storeScope = merged.store_scope || 'UNASSIGNED';
+            const allowedStores = Array.isArray(merged.allowed_stores) ? merged.allowed_stores : [];
+            const primaryStoreCode = merged.primary_store_code || (user && user.store_code) || null;
+
+            if (nameEl && fullName) nameEl.textContent = fullName;
+            if (roleEl && roleNameVi) roleEl.textContent = roleNameVi;
             if (storeEl) {
-                if (user.store_code) {
-                    storeEl.textContent = `CN ${user.store_code}`;
-                    storeEl.title = user.store_name ? `${user.store_name} (${user.store_code})` : user.store_code;
-                    storeEl.classList.remove('hidden');
+                storeEl.classList.remove('hidden');
+                if (storeScope === 'ALL_STORES') {
+                    storeEl.textContent = '🌐 Toàn chuỗi (HQ)';
+                    storeEl.title = 'Phạm vi toàn chuỗi (HQ)';
+                    storeEl.className = 'text-[10px] px-2 py-0.5 rounded-full bg-amber-50 text-amber-800 font-bold border border-amber-200 whitespace-nowrap';
+                } else if (storeScope === 'SELECTED_STORES' && allowedStores.length > 1) {
+                    const codes = allowedStores.map((s) => s.code).filter(Boolean).join(', ');
+                    storeEl.textContent = `🏪 ${allowedStores.length} chi nhánh`;
+                    storeEl.title = codes || `${allowedStores.length} chi nhánh`;
+                    storeEl.className = 'text-[10px] px-2 py-0.5 rounded-full bg-blue-50 text-blue-700 font-mono font-bold border border-blue-200 whitespace-nowrap';
+                } else if (storeScope === 'SELECTED_STORES' && primaryStoreCode) {
+                    storeEl.textContent = `🏪 CN ${primaryStoreCode}`;
+                    storeEl.title = `Chi nhánh ${primaryStoreCode}`;
+                    storeEl.className = 'text-[10px] px-2 py-0.5 rounded-full bg-blue-50 text-blue-700 font-mono font-bold border border-blue-200 whitespace-nowrap';
                 } else {
-                    storeEl.textContent = 'Toàn chuỗi';
-                    storeEl.classList.remove('hidden');
+                    storeEl.textContent = '⚠️ Chưa gán chi nhánh';
+                    storeEl.title = 'Tài khoản chưa được phân công chi nhánh';
+                    storeEl.className = 'text-[10px] px-2 py-0.5 rounded-full bg-rose-50 text-rose-700 font-bold border border-rose-200 whitespace-nowrap';
                 }
             }
-            const isSuperAdmin = user.role === 'SUPER_ADMIN' || Boolean(user.is_superuser);
-            const isPromoViewer = isSuperAdmin || user.role === 'STORE_MANAGER';
-            [navUsersLink, navSystemStatusLink, mobileNavUsersLink, mobileNavSystemStatusLink].forEach((el) => {
-                if (!el) return;
-                if (isSuperAdmin) {
-                    el.classList.remove('hidden');
-                } else {
-                    el.classList.add('hidden');
-                }
-            });
-            [navPromotionsLink, mobileNavPromotionsLink].forEach((el) => {
-                if (!el) return;
-                if (isPromoViewer) {
-                    el.classList.remove('hidden');
-                } else {
-                    el.classList.add('hidden');
-                }
-            });
+
+            if (Array.isArray(ctx.permissions)) {
+                document.querySelectorAll('[data-nav-cap]').forEach((el) => {
+                    const reqCap = el.getAttribute('data-nav-cap');
+                    const visible = storeScope !== 'UNASSIGNED' && window.can(reqCap);
+                    el.classList.toggle('hidden', !visible);
+                });
+            }
         }
 
         async function refreshNavOrdersBadge() {
@@ -497,7 +672,9 @@
             }
 
             let user = TokenManager.getUser();
-            if (user && user.username) {
+            if (window.isAuthCtxLoaded()) {
+                renderHeaderUserInfo(user);
+            } else if (user && user.username) {
                 renderHeaderUserInfo(user);
             }
             try {
@@ -511,12 +688,23 @@
                 if (res.ok) {
                     const data = await res.json();
                     if (data.success && data.data) {
+                        const prevVer = window.__AUTH_CTX__ && window.__AUTH_CTX__.x_authz_version;
+                        if (data.data.auth_ctx && typeof data.data.auth_ctx === 'object') {
+                            window.__AUTH_CTX__ = data.data.auth_ctx;
+                        }
+                        const newVer = window.__AUTH_CTX__ && window.__AUTH_CTX__.x_authz_version;
+                        if (prevVer && newVer && prevVer !== newVer) {
+                            const banner = document.getElementById('authz-updated-banner');
+                            if (banner) banner.classList.remove('hidden');
+                        }
                         TokenManager.setUser(data.data);
                         renderHeaderUserInfo(data.data);
                         window.dispatchEvent(new CustomEvent('currentUserLoaded', { detail: data.data }));
                     }
                 }
-                refreshNavOrdersBadge();
+                if (window.can('orders.view') && window.currentStoreScope().store_scope !== 'UNASSIGNED') {
+                    refreshNavOrdersBadge();
+                }
             } catch(e) {}
         });
     </script>

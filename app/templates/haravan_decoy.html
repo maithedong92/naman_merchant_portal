@@ -577,8 +577,11 @@
     });
 
     document.addEventListener("DOMContentLoaded", () => {
+        if (!window.can('system.admin')) return;
         refreshAll();
-        autoRefreshTimer = setInterval(refreshAll, 30000);
+        autoRefreshTimer = setInterval(() => {
+            if (window.can('system.admin')) refreshAll();
+        }, 30000);
     });
 })();
 </script>

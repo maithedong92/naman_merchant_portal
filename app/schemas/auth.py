@@ -1,7 +1,7 @@
-from typing import Optional
+from typing import List, Optional
 from pydantic import BaseModel, Field, field_validator
 
-from app.schemas.user import UserResponse, validate_password_policy
+from app.schemas.user import AllowedStoreItem, UserResponse, validate_password_policy
 
 
 class LoginRequest(BaseModel):
@@ -21,6 +21,26 @@ class LoginRequest(BaseModel):
         return cleaned
 
 
+class AuthContextResponse(BaseModel):
+    """Public RBAC v2 authorization context serialized for API & SSR/SPA clients."""
+    user_id: Optional[str] = None
+    username: Optional[str] = None
+    full_name: Optional[str] = None
+    role_code: str
+    role_name_vi: str
+    role_rank: int
+    permissions: List[str] = Field(default_factory=list)
+    store_scope: str
+    allowed_stores: List[AllowedStoreItem] = Field(default_factory=list)
+    allowed_store_codes: List[str] = Field(default_factory=list)
+    primary_store_code: Optional[str] = None
+    default_route: str = "/admin"
+    authz_version: int = 1
+    auth_source: str = "LOCAL"
+    needs_scope_review: bool = False
+    x_authz_version: Optional[str] = None
+
+
 class TokenResponse(BaseModel):
     """Schema for JWT access token and refresh token response."""
     access_token: str = Field(..., description="JWT Access Token để đính kèm vào Authorization header")
@@ -28,6 +48,16 @@ class TokenResponse(BaseModel):
     token_type: str = Field(default="bearer", description="Loại token")
     expires_in: int = Field(..., description="Thời gian hiệu lực của access token tính theo giây")
     user: UserResponse = Field(..., description="Thông tin tài khoản vừa đăng nhập")
+    auth_ctx: Optional[AuthContextResponse] = Field(
+        default=None, description="Ngữ cảnh phân quyền RBAC v2"
+    )
+
+
+class MeResponse(UserResponse):
+    """Extended `/api/v1/auth/me` response preserving UserResponse fields + auth_ctx."""
+    auth_ctx: Optional[AuthContextResponse] = Field(
+        default=None, description="Ngữ cảnh phân quyền RBAC v2 hiện tại"
+    )
 
 
 class RefreshTokenRequest(BaseModel):

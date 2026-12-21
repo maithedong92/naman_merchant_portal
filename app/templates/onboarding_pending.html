@@ -1,0 +1,119 @@
+{% extends "base.html" %}
+{% block title %}Chờ phân công chi nhánh | {{ app_name }}{% endblock %}
+
+{% block content %}
+{% set _auth = auth_ctx | default({}) %}
+{% set _uname = _auth.get('username') or (current_user.username if current_user is defined and current_user else '') %}
+{% set _fname = _auth.get('full_name') or (current_user.full_name if current_user is defined and current_user else 'Nhân viên') %}
+{% set _role_vi = _auth.get('role_name_vi') or 'Tài khoản mới' %}
+{% set _auth_src = _auth.get('auth_source', 'LOCAL') %}
+
+<div class="max-w-xl mx-auto py-8 sm:py-14">
+    <div class="bg-white rounded-3xl border border-slate-200/80 shadow-apple-card p-6 sm:p-8 space-y-6">
+        <div class="flex items-start space-x-4">
+            <div class="w-12 h-12 rounded-2xl bg-amber-50 border border-amber-200 text-amber-600 flex items-center justify-center shrink-0">
+                <svg class="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 8v4l3 3m6-3a9 9 0 11-18 0 9 9 0 0118 0z"/>
+                </svg>
+            </div>
+            <div class="min-w-0 flex-1">
+                <span class="inline-flex items-center px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-amber-50 text-amber-800 border border-amber-200">
+                    ⚠️ Chưa gán chi nhánh
+                </span>
+                <h1 class="text-xl font-extrabold text-slate-900 tracking-tight mt-2">
+                    Tài khoản đang chờ phân công chi nhánh
+                </h1>
+                <p class="text-xs sm:text-sm text-slate-600 mt-1.5 leading-relaxed">
+                    Bạn đã đăng nhập thành công vào Nam An Merchant Portal, nhưng tài khoản chưa được gán phạm vi chi nhánh (Store Scope) nên chưa thể truy cập đơn hàng hoặc tồn kho.
+                </p>
+            </div>
+        </div>
+
+        <div class="rounded-2xl bg-slate-50 border border-slate-200/80 p-4 space-y-3">
+            <div class="flex items-center justify-between text-xs">
+                <span class="text-slate-500 font-medium">Họ và tên</span>
+                <span class="font-bold text-slate-900">{{ _fname }}</span>
+            </div>
+            <div class="flex items-center justify-between text-xs">
+                <span class="text-slate-500 font-medium">Tên đăng nhập</span>
+                <div class="flex items-center space-x-2">
+                    <code id="onboarding-username-code" class="px-2 py-0.5 rounded-lg bg-white border border-slate-200 font-mono font-bold text-slate-900">@{{ _uname }}</code>
+                    <button type="button" onclick="copyOnboardingUsername()" class="px-2.5 py-1 rounded-lg bg-white hover:bg-emerald-50 border border-slate-200 hover:border-emerald-300 text-[11px] font-semibold text-slate-700 hover:text-emerald-700 transition-colors">
+                        Sao chép
+                    </button>
+                </div>
+            </div>
+            <div class="flex items-center justify-between text-xs">
+                <span class="text-slate-500 font-medium">Vai trò dự kiến</span>
+                <span class="font-semibold text-slate-800">{{ _role_vi }}</span>
+            </div>
+            <div class="flex items-center justify-between text-xs">
+                <span class="text-slate-500 font-medium">Nguồn tài khoản</span>
+                <span class="px-2 py-0.5 rounded-md font-mono text-[11px] font-semibold {{ 'bg-sky-50 text-sky-700 border border-sky-200' if _auth_src == 'POPPIES_SYNCED' else 'bg-slate-200/70 text-slate-700' }}">
+                    {{ 'Poppies ERP' if _auth_src == 'POPPIES_SYNCED' else 'Local Portal' }}
+                </span>
+            </div>
+        </div>
+
+        <div class="rounded-2xl bg-emerald-50/70 border border-emerald-200 p-4 text-xs text-emerald-950 space-y-1.5 leading-relaxed">
+            <div class="font-bold text-emerald-900">Hướng dẫn kích hoạt nhanh</div>
+            <p>
+                Vui lòng gửi mã đăng nhập <strong class="font-mono">@{{ _uname }}</strong> cho <strong>Quản lý tổng bộ (HQ)</strong> hoặc <strong>Quản trị viên IT</strong> qua Zalo để gán chi nhánh làm việc. Sau khi được gán, nhấn nút kiểm tra bên dưới.
+            </p>
+        </div>
+
+        <div class="flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-3 pt-1">
+            <button id="btn-recheck-access" type="button" onclick="recheckOnboardingAccess()" class="px-5 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs sm:text-sm font-bold shadow-sm transition-colors flex items-center justify-center space-x-2">
+                <span>🔄 Kiểm tra lại quyền truy cập</span>
+            </button>
+            <button type="button" onclick="logoutAdmin()" class="px-4 py-2.5 rounded-xl bg-slate-100 hover:bg-rose-50 text-slate-700 hover:text-rose-700 border border-slate-200 hover:border-rose-200 text-xs font-semibold transition-colors">
+                Đăng xuất
+            </button>
+        </div>
+    </div>
+</div>
+{% endblock %}
+
+{% block extra_scripts %}
+<script>
+    function copyOnboardingUsername() {
+        const raw = document.getElementById('onboarding-username-code')?.textContent?.trim() || '';
+        if (!raw) return;
+        if (navigator.clipboard && navigator.clipboard.writeText) {
+            navigator.clipboard.writeText(raw)
+                .then(() => showToast(`Đã sao chép ${raw}`, 'success'))
+                .catch(() => showToast(raw, 'info'));
+        } else {
+            showToast(raw, 'info');
+        }
+    }
+
+    async function recheckOnboardingAccess() {
+        const btn = document.getElementById('btn-recheck-access');
+        if (btn) btn.disabled = true;
+        try {
+            const res = await authFetch('/api/v1/auth/me');
+            if (!res.ok) {
+                showToast('Không thể kiểm tra trạng thái phân quyền lúc này.', 'error');
+                return;
+            }
+            const json = await res.json();
+            const userObj = json && json.data ? json.data : {};
+            const authCtx = userObj.auth_ctx || {};
+            if (authCtx.store_scope && authCtx.store_scope !== 'UNASSIGNED') {
+                window.__AUTH_CTX__ = authCtx;
+                TokenManager.setUser(userObj);
+                const dest = authCtx.default_route || '/admin/orders';
+                showToast('Tài khoản đã được gán chi nhánh! Đang chuyển hướng...', 'success');
+                window.location.href = dest;
+                return;
+            }
+            showToast('Tài khoản vẫn đang chờ gán chi nhánh. Vui lòng thử lại sau.', 'warning');
+        } catch (_) {
+            showToast('Lỗi kết nối khi kiểm tra quyền truy cập.', 'error');
+        } finally {
+            if (btn) btn.disabled = false;
+        }
+    }
+</script>
+{% endblock %}
