@@ -1,0 +1,207 @@
+{% extends "base.html" %}
+
+{% block title %}Hướng Dẫn Lấy Token Google Drive - Nam An Merchant Portal{% endblock %}
+
+{% block content %}
+<div class="space-y-6">
+
+    <!-- Header -->
+    <div class="bg-white rounded-2xl border border-slate-200/80 p-5 apple-shadow flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
+        <div>
+            <div class="flex items-center space-x-2 text-xs text-slate-500 mb-1">
+                <a href="/admin/backup-monitor" class="hover:text-slate-900 font-medium">Giám sát Backup</a>
+                <span>/</span>
+                <span class="text-slate-900 font-semibold">Hướng dẫn lấy Token Google Drive</span>
+            </div>
+            <h1 class="text-xl font-extrabold text-slate-900 tracking-tight">
+                Hướng Dẫn Lấy OAuth Refresh Token Google Drive (Tầng 2 — UMP)
+            </h1>
+            <p class="text-xs text-slate-500 mt-1 max-w-3xl leading-relaxed">
+                Hệ thống tự nhận diện cả 2 định dạng: chuỗi <span class="font-mono font-semibold text-slate-800">Refresh Token (1//...)</span> lấy trực tiếp trên trình duyệt hoặc khối <span class="font-mono font-semibold text-slate-800">JSON Token</span> từ lệnh <span class="font-mono">rclone authorize</span>.
+            </p>
+        </div>
+        <a href="/admin/backup-monitor" class="px-4 py-2 rounded-xl text-xs font-bold bg-emerald-600 text-white hover:bg-emerald-700 transition-colors shrink-0 inline-flex items-center space-x-1.5 shadow-sm">
+            <span>&larr;</span>
+            <span>Quay lại Giám sát Backup để dán Token</span>
+        </a>
+    </div>
+
+    <!-- Method Selector -->
+    <div class="bg-white rounded-2xl border border-slate-200/80 border-l-4 p-4 apple-shadow flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3" style="border-left-color: #059669;">
+        <div>
+            <h2 class="text-sm font-extrabold text-emerald-800">Chọn cách lấy Token phù hợp</h2>
+            <p class="text-xs text-slate-600 mt-0.5">
+                Khuyên dùng <strong>Cách 1 (Trình duyệt)</strong> — không cần cài rclone trên máy tính cá nhân hay VPS.
+            </p>
+        </div>
+        <div class="flex flex-wrap items-center gap-2 shrink-0">
+            <button id="guide-tab-playground" type="button" onclick="switchGuideMethod('playground')" class="px-3.5 py-2 rounded-xl text-xs font-bold bg-emerald-600 text-white shadow-sm">
+                Cách 1: Google OAuth Playground (Khuyên dùng)
+            </button>
+            <button id="guide-tab-rclone" type="button" onclick="switchGuideMethod('rclone')" class="px-3.5 py-2 rounded-xl text-xs font-semibold bg-slate-100 text-slate-700 hover:bg-slate-200">
+                Cách 2: Lệnh rclone authorize
+            </button>
+        </div>
+    </div>
+
+    <!-- Method 1: OAuth 2.0 Playground -->
+    <div id="guide-panel-playground" class="grid grid-cols-1 md:grid-cols-2 gap-4">
+
+        <!-- Step 1 -->
+        <div class="bg-white rounded-2xl border border-slate-200/80 p-5 apple-shadow space-y-3">
+            <div class="flex items-center space-x-2.5">
+                <span class="w-7 h-7 rounded-full bg-emerald-600 text-white text-xs font-extrabold inline-flex items-center justify-center shrink-0">1</span>
+                <h3 class="text-sm font-extrabold text-slate-900">Tạo OAuth Client ID trên Google Cloud Console</h3>
+            </div>
+            <ol class="text-xs text-slate-600 space-y-1.5 leading-relaxed" style="list-style: decimal inside;">
+                <li>Mở <a href="https://console.cloud.google.com/apis/credentials" target="_blank" rel="noopener noreferrer" class="text-blue-700 font-semibold hover:underline">Google Cloud Console &rarr; APIs &amp; Services</a> và bật <strong>Google Drive API</strong> trong Library.</li>
+                <li>Vào <strong>OAuth consent screen</strong> &rarr; cấu hình ứng dụng External/Internal &rarr; bấm <strong>PUBLISH APP (In Production)</strong>.</li>
+                <li>Vào <strong>Credentials &rarr; Create Credentials &rarr; OAuth client ID &rarr; Web application</strong>.</li>
+                <li>Thêm chính xác Redirect URI bên dưới vào mục <strong>Authorized redirect URIs</strong> rồi lưu lại <strong>Client ID</strong> và <strong>Client Secret</strong>:</li>
+            </ol>
+            <div class="bg-slate-50 border border-slate-200 rounded-xl p-3 flex items-center justify-between gap-2">
+                <div class="flex-1" style="min-width: 0;">
+                    <div class="text-[10px] font-bold text-slate-500 uppercase">Authorized Redirect URI</div>
+                    <code class="text-xs font-mono font-semibold text-emerald-700 break-all">https://developers.google.com/oauthplayground</code>
+                </div>
+                <button type="button" onclick="copyText('https://developers.google.com/oauthplayground')" class="px-2.5 py-1.5 rounded-lg bg-white border border-slate-300 text-xs font-semibold text-slate-700 hover:bg-slate-50 shrink-0">
+                    Copy
+                </button>
+            </div>
+            <div class="bg-amber-50 border border-amber-200 rounded-xl p-3 text-xs text-amber-900 leading-relaxed">
+                <strong>Lưu ý quan trọng:</strong> Nếu để OAuth Consent Screen ở trạng thái <em>Testing</em>, Google sẽ tự thu hồi Refresh Token sau đúng <strong>7 ngày</strong> (<span class="font-mono">invalid_grant</span>). Bắt buộc bấm <strong>Publish App</strong> để backup chạy vĩnh viễn!
+            </div>
+        </div>
+
+        <!-- Step 2 -->
+        <div class="bg-white rounded-2xl border border-slate-200/80 p-5 apple-shadow space-y-3">
+            <div class="flex items-center space-x-2.5">
+                <span class="w-7 h-7 rounded-full bg-emerald-600 text-white text-xs font-extrabold inline-flex items-center justify-center shrink-0">2</span>
+                <h3 class="text-sm font-extrabold text-slate-900">Gắn Client ID &amp; Secret vào OAuth 2.0 Playground</h3>
+            </div>
+            <ol class="text-xs text-slate-600 space-y-1.5 leading-relaxed" style="list-style: decimal inside;">
+                <li>Mở <a href="https://developers.google.com/oauthplayground" target="_blank" rel="noopener noreferrer" class="text-blue-700 font-semibold hover:underline">Google OAuth 2.0 Playground</a>.</li>
+                <li>Bấm biểu tượng <strong>bánh răng (OAuth 2.0 configuration)</strong> ở góc trên bên phải.</li>
+                <li>Tick chọn <strong>Use your own OAuth credentials</strong>.</li>
+                <li>Dán <strong>OAuth Client ID</strong> và <strong>OAuth Client Secret</strong> vừa tạo ở Bước 1.</li>
+                <li>Đảm bảo <strong>Access type</strong> chọn là <strong>Offline</strong> và <strong>Force prompt</strong> là <strong>Consent Screen</strong> để Google chắc chắn cấp Refresh Token.</li>
+            </ol>
+        </div>
+
+        <!-- Step 3 -->
+        <div class="bg-white rounded-2xl border border-slate-200/80 p-5 apple-shadow space-y-3">
+            <div class="flex items-center space-x-2.5">
+                <span class="w-7 h-7 rounded-full bg-emerald-600 text-white text-xs font-extrabold inline-flex items-center justify-center shrink-0">3</span>
+                <h3 class="text-sm font-extrabold text-slate-900">Cấp quyền Scope Google Drive API v3</h3>
+            </div>
+            <ol class="text-xs text-slate-600 space-y-1.5 leading-relaxed" style="list-style: decimal inside;">
+                <li>Tại cột trái <strong>Step 1: Select &amp; authorize APIs</strong>, dán scope bên dưới vào ô <em>Input your own scopes</em>:</li>
+                <li>Bấm <strong>Authorize APIs</strong> &rarr; đăng nhập bằng tài khoản Google Drive chuyên dùng lưu backup Nam An Market.</li>
+                <li>Nếu xuất hiện cảnh báo <em>Google hasn't verified this app</em>, bấm <strong>Advanced &rarr; Go to ... (unsafe) &rarr; Allow</strong>.</li>
+            </ol>
+            <div class="bg-slate-50 border border-slate-200 rounded-xl p-3 flex items-center justify-between gap-2">
+                <div class="flex-1" style="min-width: 0;">
+                    <div class="text-[10px] font-bold text-slate-500 uppercase">Google Drive Scope</div>
+                    <code class="text-xs font-mono font-semibold text-emerald-700 break-all">https://www.googleapis.com/auth/drive</code>
+                </div>
+                <button type="button" onclick="copyText('https://www.googleapis.com/auth/drive')" class="px-2.5 py-1.5 rounded-lg bg-white border border-slate-300 text-xs font-semibold text-slate-700 hover:bg-slate-50 shrink-0">
+                    Copy
+                </button>
+            </div>
+        </div>
+
+        <!-- Step 4 -->
+        <div class="bg-white rounded-2xl border border-slate-200/80 p-5 apple-shadow space-y-3">
+            <div class="flex items-center space-x-2.5">
+                <span class="w-7 h-7 rounded-full bg-emerald-600 text-white text-xs font-extrabold inline-flex items-center justify-center shrink-0">4</span>
+                <h3 class="text-sm font-extrabold text-slate-900">Đổi Authorization Code lấy Refresh Token &amp; Dán vào UMP</h3>
+            </div>
+            <ol class="text-xs text-slate-600 space-y-1.5 leading-relaxed" style="list-style: decimal inside;">
+                <li>Ở <strong>Step 2: Exchange authorization code for tokens</strong>, bấm <strong>Exchange authorization code for tokens</strong>.</li>
+                <li>Copy giá trị trường <strong class="font-mono text-emerald-700">Refresh token</strong> (bắt đầu bằng <span class="font-mono font-bold">1//...</span>) — <strong>KHÔNG</strong> copy <em>Access token</em> (<span class="font-mono text-rose-600">ya29...</span>).</li>
+                <li>Quay lại trang <a href="/admin/backup-monitor" class="text-blue-700 font-semibold hover:underline">Giám sát Backup</a>, dán <strong>Client ID</strong>, <strong>Client Secret</strong>, <strong>Refresh Token</strong>, đặt thư mục đích <span class="font-mono">/BACKUP/NAMAN_UMP/postgresql</span>.</li>
+                <li>Bấm <strong>Kiểm tra kết nối &amp; dung lượng</strong> &rarr; thấy xanh OK thì bật công tắc và bấm <strong>Lưu cấu hình Google Drive</strong>.</li>
+            </ol>
+        </div>
+    </div>
+
+    <!-- Method 2: rclone authorize -->
+    <div id="guide-panel-rclone" class="hidden space-y-4">
+        <div class="bg-white rounded-2xl border border-slate-200/80 p-5 apple-shadow space-y-3">
+            <h3 class="text-sm font-extrabold text-slate-900">Lấy JSON Token bằng rclone trên máy tính cá nhân (chỉ cần chạy 1 lần)</h3>
+            <p class="text-xs text-slate-600 leading-relaxed">
+                Máy chủ VPS <strong>không cần cài rclone</strong>. Bạn chỉ chạy lệnh này trên máy cá nhân có trình duyệt để lấy nguyên khối JSON <span class="font-mono">{"access_token":...,"refresh_token":"1//..."}</span> rồi dán vào UMP:
+            </p>
+            <div class="bg-slate-50 border border-slate-200 rounded-xl p-3 flex items-center justify-between gap-2">
+                <div class="flex-1" style="min-width: 0;">
+                    <div class="text-[10px] font-bold text-slate-500 uppercase">Lệnh rclone (kèm Client ID &amp; Secret riêng)</div>
+                    <code class="text-xs font-mono font-semibold text-emerald-700 break-all">rclone authorize "drive" "&lt;CLIENT_ID&gt;" "&lt;CLIENT_SECRET&gt;"</code>
+                </div>
+                <button type="button" onclick="copyText('rclone authorize &quot;drive&quot;')" class="px-2.5 py-1.5 rounded-lg bg-white border border-slate-300 text-xs font-semibold text-slate-700 hover:bg-slate-50 shrink-0">
+                    Copy
+                </button>
+            </div>
+            <p class="text-xs text-slate-600 leading-relaxed">
+                Sau khi đăng nhập Google trên trình duyệt, copy nguyên đoạn giữa <span class="font-mono">Paste the following ---&gt;</span> và <span class="font-mono">&lt;--- End paste</span>, dán thẳng vào ô <strong>Google Drive Token</strong> trên trang Giám sát Backup (Smart Parser sẽ tự tách lấy <span class="font-mono">refresh_token</span>).
+            </p>
+        </div>
+    </div>
+
+    <!-- 4 Common Troubleshooting Cards -->
+    <div class="space-y-2.5">
+        <h2 class="text-sm font-extrabold text-slate-900">Xử Lý 4 Lỗi Thường Gặp Khi Cấu Hình Google Drive OAuth</h2>
+        <div class="grid grid-cols-1 md:grid-cols-2 gap-3">
+            <div class="bg-white rounded-2xl border border-slate-200/80 p-4 apple-shadow space-y-1">
+                <div class="text-xs font-extrabold font-mono text-rose-700">1. access_denied (403)</div>
+                <p class="text-xs text-slate-600 leading-relaxed">
+                    Ứng dụng OAuth đang ở chế độ <strong>Testing</strong> nhưng email bạn đăng nhập chưa được thêm vào <em>Test users</em>. Khắc phục: vào OAuth Consent Screen bấm <strong>Publish App</strong> hoặc thêm email vào Test users.
+                </p>
+            </div>
+            <div class="bg-white rounded-2xl border border-slate-200/80 p-4 apple-shadow space-y-1">
+                <div class="text-xs font-extrabold font-mono text-rose-700">2. redirect_uri_mismatch (400)</div>
+                <p class="text-xs text-slate-600 leading-relaxed">
+                    Thiếu hoặc sai chính tả URI <span class="font-mono">https://developers.google.com/oauthplayground</span> (không có dấu <span class="font-mono">/</span> ở cuối) trong mục <em>Authorized redirect URIs</em> của OAuth Client ID.
+                </p>
+            </div>
+            <div class="bg-white rounded-2xl border border-slate-200/80 p-4 apple-shadow space-y-1">
+                <div class="text-xs font-extrabold font-mono text-amber-700">3. invalid_grant</div>
+                <p class="text-xs text-slate-600 leading-relaxed">
+                    Refresh Token đã hết hạn sau 7 ngày (do app chưa Publish Production), bị thu hồi, hoặc Client ID/Secret không khớp với app tạo ra token. Hãy Publish App rồi lấy lại Refresh Token mới.
+                </p>
+            </div>
+            <div class="bg-white rounded-2xl border border-slate-200/80 p-4 apple-shadow space-y-1">
+                <div class="text-xs font-extrabold font-mono text-amber-700">4. storageQuotaExceeded</div>
+                <p class="text-xs text-slate-600 leading-relaxed">
+                    Tài khoản Google Drive đã hết dung lượng (&lt; 0.5 GB trống). Dọn thùng rác (Trash) trên Google Drive hoặc dùng tài khoản Google Workspace có quota cao hơn.
+                </p>
+            </div>
+        </div>
+    </div>
+
+</div>
+{% endblock %}
+
+{% block extra_scripts %}
+<script>
+    function switchGuideMethod(method) {
+        const isPg = method === 'playground';
+        document.getElementById('guide-panel-playground').classList.toggle('hidden', !isPg);
+        document.getElementById('guide-panel-rclone').classList.toggle('hidden', isPg);
+        document.getElementById('guide-tab-playground').className = isPg
+            ? 'px-3.5 py-2 rounded-xl text-xs font-bold bg-emerald-600 text-white shadow-sm'
+            : 'px-3.5 py-2 rounded-xl text-xs font-semibold bg-slate-100 text-slate-700 hover:bg-slate-200';
+        document.getElementById('guide-tab-rclone').className = !isPg
+            ? 'px-3.5 py-2 rounded-xl text-xs font-bold bg-emerald-600 text-white shadow-sm'
+            : 'px-3.5 py-2 rounded-xl text-xs font-semibold bg-slate-100 text-slate-700 hover:bg-slate-200';
+    }
+
+    async function copyText(val) {
+        try {
+            await navigator.clipboard.writeText(val);
+            showToast('Đã sao chép vào clipboard.', 'success');
+        } catch (_) {
+            showToast('Không thể sao chép tự động.', 'warning');
+        }
+    }
+</script>
+{% endblock %}

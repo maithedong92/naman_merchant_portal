@@ -134,15 +134,20 @@ async def lifespan(app: FastAPI):
         else:
             async with engine.connect() as conn:
                 await conn.execute(text("SELECT 1"))
-            # Ensure newly introduced Shopee Mall tables & columns exist idempotently in production
+            # Ensure newly introduced Shopee Mall & Backup tables/columns exist idempotently in production
             try:
+                from app.models.backup import BackupConfig
                 from app.models.shopee_mapping import ShopeeItemMapping, ShopeeSyncSetting
 
                 async with engine.begin() as conn:
                     await conn.run_sync(
                         lambda sync_conn: Base.metadata.create_all(
                             sync_conn,
-                            tables=[ShopeeSyncSetting.__table__, ShopeeItemMapping.__table__],
+                            tables=[
+                                ShopeeSyncSetting.__table__,
+                                ShopeeItemMapping.__table__,
+                                BackupConfig.__table__,
+                            ],
                             checkfirst=True,
                         )
                     )
@@ -199,6 +204,7 @@ async def lifespan(app: FastAPI):
     from app.modules.haravan.inventory_worker import haravan_inventory_sync_worker
     from app.modules.haravan.sync_worker import haravan_sync_worker
     from app.services.arito_service import arito_service
+    from app.services.backup_gdrive_worker import backup_gdrive_worker
     from app.services.daily_audit_worker import daily_audit_worker
     from app.services.file_service import file_service
     from app.services.grabmart_sync_worker import grabmart_sync_worker
@@ -218,10 +224,12 @@ async def lifespan(app: FastAPI):
     grabmart_sync_worker.start_background_worker()
     daily_audit_worker.start_background_worker()
     promotion_sync_worker.start_background_worker()
+    backup_gdrive_worker.start_background_worker()
 
     yield
     
     logger.info("=== Đang tắt hệ thống Nam An Merchant Portal ===")
+    await _stop_worker(backup_gdrive_worker)
     await _stop_worker(promotion_sync_worker)
     await _stop_worker(daily_audit_worker)
     await _stop_worker(grabmart_sync_worker)

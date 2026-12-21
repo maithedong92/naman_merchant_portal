@@ -143,6 +143,36 @@ async def system_status_page(
     return _render_protected_page(request, "system_status.html", "system_status")
 
 
+@web_router.get("/backup-monitor", response_class=HTMLResponse)
+@web_router.get("/admin/backup-monitor", response_class=HTMLResponse)
+async def backup_monitor_page(
+    request: Request,
+    db: Optional[AsyncSession] = Depends(get_optional_db),
+):
+    """Serve 2-Tier Backup & Disaster Recovery Monitor page (SUPER_ADMIN only)."""
+    user = await _get_authenticated_web_user(request, db)
+    if not user:
+        return _login_redirect(request)
+    if not _is_super_admin(user):
+        return RedirectResponse(url="/admin/orders", status_code=302, headers=NO_STORE_HEADERS)
+    return _render_protected_page(request, "backup_monitor.html", "backup_monitor")
+
+
+@web_router.get("/backup-monitor/gdrive-guide", response_class=HTMLResponse)
+@web_router.get("/admin/backup-monitor/gdrive-guide", response_class=HTMLResponse)
+async def backup_gdrive_guide_page(
+    request: Request,
+    db: Optional[AsyncSession] = Depends(get_optional_db),
+):
+    """Serve Google Drive OAuth Token Setup Guide page (SUPER_ADMIN only)."""
+    user = await _get_authenticated_web_user(request, db)
+    if not user:
+        return _login_redirect(request)
+    if not _is_super_admin(user):
+        return RedirectResponse(url="/admin/orders", status_code=302, headers=NO_STORE_HEADERS)
+    return _render_protected_page(request, "backup_gdrive_guide.html", "backup_monitor")
+
+
 @web_router.get("/orders", response_class=HTMLResponse)
 @web_router.get("/admin/orders", response_class=HTMLResponse)
 async def orders_dispatch_page(

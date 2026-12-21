@@ -105,6 +105,11 @@
                             <span id="nav-error-badge" class="hidden px-2 py-0.5 text-[10px] font-mono font-bold rounded-full bg-rose-500 text-white ml-1">0</span>
                         </a>
 
+                        <a href="/admin/backup-monitor" id="nav-backup-monitor-link" class="hidden px-3.5 py-2 rounded-xl text-xs font-semibold transition-all flex items-center space-x-1.5 {% if active_page == 'backup_monitor' %}bg-slate-900 text-white shadow-sm{% else %}text-slate-600 hover:text-slate-900 hover:bg-slate-100/80{% endif %}">
+                            <svg class="w-4 h-4 opacity-75" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 7v10c0 2.21 3.582 4 8 4s8-1.79 8-4V7M4 7c0 2.21 3.582 4 8 4s8-1.79 8-4M4 7c0-2.21 3.582-4 8-4s8 1.79 8 4m0 5c0 2.21-3.582 4-8 4s-8-1.79-8-4"/></svg>
+                            <span>Backup</span>
+                        </a>
+
                         <a href="/admin/users" id="nav-users-link" class="hidden px-3.5 py-2 rounded-xl text-xs font-semibold transition-all flex items-center space-x-1.5 {% if active_page == 'users' %}bg-slate-900 text-white shadow-sm{% else %}text-slate-600 hover:text-slate-900 hover:bg-slate-100/80{% endif %}">
                             <svg class="w-4 h-4 opacity-75" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 4.354a4 4 0 110 5.292M15 21H3v-1a6 6 0 0112 0v1zm0 0h6v-1a6 6 0 00-9-5.197M13 7a4 4 0 11-8 0 4 4 0 018 0z"/></svg>
                             <span>Phân quyền</span>
@@ -184,6 +189,10 @@
                         <span>Hệ thống</span>
                     </span>
                     <span id="mobile-nav-error-badge" class="hidden px-2 py-0.5 text-[10px] font-mono font-bold rounded-full bg-rose-500 text-white">0</span>
+                </a>
+                <a href="/admin/backup-monitor" id="mobile-nav-backup-monitor-link" class="hidden flex items-center space-x-2.5 px-3 py-2.5 rounded-xl text-xs font-semibold transition-all {% if active_page == 'backup_monitor' %}bg-slate-900 text-white shadow-sm{% else %}text-slate-600 hover:text-slate-900 hover:bg-slate-100{% endif %}">
+                    <svg class="w-4 h-4 opacity-75" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 7v10c0 2.21 3.582 4 8 4s8-1.79 8-4V7M4 7c0 2.21 3.582 4 8 4s8-1.79 8-4M4 7c0-2.21 3.582-4 8-4s8 1.79 8 4m0 5c0 2.21-3.582 4-8 4s-8-1.79-8-4"/></svg>
+                    <span>Giám sát Backup</span>
                 </a>
                 <a href="/admin/users" id="mobile-nav-users-link" class="hidden flex items-center space-x-2.5 px-3 py-2.5 rounded-xl text-xs font-semibold transition-all {% if active_page == 'users' %}bg-slate-900 text-white shadow-sm{% else %}text-slate-600 hover:text-slate-900 hover:bg-slate-100{% endif %}">
                     <svg class="w-4 h-4 opacity-75" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 4.354a4 4 0 110 5.292M15 21H3v-1a6 6 0 0112 0v1zm0 0h6v-1a6 6 0 00-9-5.197M13 7a4 4 0 11-8 0 4 4 0 018 0z"/></svg>
@@ -393,9 +402,11 @@
             const storeEl = document.getElementById('user-store-badge');
             const navUsersLink = document.getElementById('nav-users-link');
             const navSystemStatusLink = document.getElementById('nav-system-status-link');
+            const navBackupMonitorLink = document.getElementById('nav-backup-monitor-link');
             const navPromotionsLink = document.getElementById('nav-promotions-link');
             const mobileNavUsersLink = document.getElementById('mobile-nav-users-link');
             const mobileNavSystemStatusLink = document.getElementById('mobile-nav-system-status-link');
+            const mobileNavBackupMonitorLink = document.getElementById('mobile-nav-backup-monitor-link');
             const mobileNavPromotionsLink = document.getElementById('mobile-nav-promotions-link');
 
             if (nameEl && user.full_name) nameEl.textContent = user.full_name;
@@ -412,7 +423,7 @@
             }
             const isSuperAdmin = user.role === 'SUPER_ADMIN' || Boolean(user.is_superuser);
             const isPromoViewer = isSuperAdmin || user.role === 'STORE_MANAGER';
-            [navUsersLink, navSystemStatusLink, mobileNavUsersLink, mobileNavSystemStatusLink].forEach((el) => {
+            [navUsersLink, navSystemStatusLink, navBackupMonitorLink, mobileNavUsersLink, mobileNavSystemStatusLink, mobileNavBackupMonitorLink].forEach((el) => {
                 if (!el) return;
                 if (isSuperAdmin) {
                     el.classList.remove('hidden');
