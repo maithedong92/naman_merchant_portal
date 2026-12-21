@@ -1,0 +1,924 @@
+{% extends "base.html" %}
+
+{% block title %}Giám Sát Backup & Khôi Phục Dữ Liệu - Nam An Merchant Portal{% endblock %}
+
+{% block content %}
+<div class="space-y-6">
+
+    <!-- Header & Primary Actions -->
+    <div class="bg-white rounded-2xl border border-slate-200/80 p-5 apple-shadow">
+        <div class="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4">
+            <div class="space-y-1">
+                <div class="flex flex-wrap items-center gap-2 text-xs text-slate-500">
+                    <a href="/system-status" class="hover:text-slate-900 font-medium transition-colors">Giám sát hạ tầng</a>
+                    <span>/</span>
+                    <span class="text-slate-900 font-semibold">Giám sát Backup 2 Tầng</span>
+                    <span id="bk-overall-badge" class="inline-flex items-center px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-slate-100 text-slate-600 border border-slate-200">
+                        Đang tải...
+                    </span>
+                    <span id="bk-stale-badge" class="hidden inline-flex items-center px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-amber-50 text-amber-700 border border-amber-200">
+                        Watcher host trễ &gt;15 phút
+                    </span>
+                </div>
+                <h1 class="text-xl sm:text-2xl font-extrabold text-slate-900 tracking-tight">
+                    Giám Sát Backup PostgreSQL &amp; Offsite Google Drive
+                </h1>
+                <p class="text-xs text-slate-500 leading-relaxed max-w-3xl">
+                    Tầng 1 sao lưu định kỳ trên máy chủ host (<span class="font-mono font-semibold text-slate-700">pg_dump -Fc -Z 6</span> + xác minh <span class="font-mono font-semibold text-slate-700">pg_restore --list</span> &amp; SHA-256).
+                    Tầng 2 đẩy trực tiếp lên Google Drive API v3 (mã hóa Fernet <span class="font-mono font-semibold text-slate-700">enc:v1</span> trong DB, không dùng rclone).
+                </p>
+                <div class="flex flex-wrap items-center gap-3 text-[11px] text-slate-500 pt-1">
+                    <span>Host: <strong id="bk-host-name" class="font-mono text-slate-700">--</strong></span>
+                    <span>•</span>
+                    <span>Cập nhật telemetry: <strong id="bk-collected-at" class="font-mono text-slate-700">--</strong></span>
+                </div>
+            </div>
+
+            <div class="flex flex-wrap items-center gap-2 shrink-0">
+                <div class="flex items-center space-x-1.5 bg-slate-50 px-3 py-2 rounded-xl border border-slate-200 text-xs text-slate-600">
+                    <span>Tự động:</span>
+                    <select id="bk-auto-refresh" onchange="changeBackupAutoRefresh(this.value)" class="bg-transparent font-semibold text-slate-900 focus:outline-none cursor-pointer text-xs">
+                        <option value="15">15s</option>
+                        <option value="30" selected>30s</option>
+                        <option value="60">60s</option>
+                        <option value="0">Tắt</option>
+                    </select>
+                </div>
+
+                <button type="button" onclick="loadBackupAll(true)" class="px-3.5 py-2 rounded-xl text-xs font-semibold bg-white border border-slate-200 text-slate-700 hover:bg-slate-50 transition-colors inline-flex items-center space-x-1.5">
+                    <svg id="bk-refresh-icon" class="w-4 h-4 text-slate-500" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                        <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15"/>
+                    </svg>
+                    <span>Làm mới</span>
+                </button>
+
+                <button id="btn-trigger-local" type="button" onclick="openConfirmModal('local')" class="px-4 py-2 rounded-xl text-xs font-bold bg-slate-900 text-white hover:bg-slate-800 transition-colors inline-flex items-center space-x-1.5 shadow-sm">
+                    <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                        <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 7v10c0 2.21 3.582 4 8 4s8-1.79 8-4V7M4 7c0 2.21 3.582 4 8 4s8-1.79 8-4M4 7c0-2.21 3.582-4 8-4s8 1.79 8 4"/>
+                    </svg>
+                    <span>Chạy Backup Local ngay</span>
+                </button>
+            </div>
+        </div>
+    </div>
+
+    <!-- Tier 1 (Local PG) & Tier 2 (Google Drive) Summary Cards -->
+    <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
+
+        <!-- Tier 1: Local PostgreSQL -->
+        <div class="bg-white rounded-2xl border border-slate-200/80 p-5 apple-shadow flex flex-col justify-between space-y-4">
+            <div class="space-y-4">
+                <div class="flex items-start justify-between gap-3">
+                    <div>
+                        <span class="text-[11px] font-bold uppercase tracking-wider text-emerald-700">Tầng 1 • Local Host</span>
+                        <h2 class="text-base font-extrabold text-slate-900 mt-0.5">PostgreSQL Native Backup</h2>
+                        <p id="bk-local-pg-version" class="text-xs text-slate-500 font-mono mt-0.5">PostgreSQL</p>
+                    </div>
+                    <span id="bk-local-badge" class="px-2.5 py-1 rounded-full text-[11px] font-bold bg-slate-100 text-slate-600 border border-slate-200">--</span>
+                </div>
+
+                <div class="grid grid-cols-3 gap-2.5">
+                    <div class="bg-slate-50 rounded-xl p-3 border border-slate-200/70">
+                        <div class="text-[11px] text-slate-500 font-medium">Dung lượng DB</div>
+                        <div id="bk-local-db-size" class="text-base font-extrabold text-slate-900 font-mono mt-1">--</div>
+                    </div>
+                    <div class="bg-slate-50 rounded-xl p-3 border border-slate-200/70">
+                        <div class="text-[11px] text-slate-500 font-medium">Tổng bản lưu</div>
+                        <div id="bk-local-total" class="text-base font-extrabold text-slate-900 font-mono mt-1">0</div>
+                        <div id="bk-local-breakdown" class="text-[10px] text-slate-500 mt-0.5">0h / 0d / 0m</div>
+                    </div>
+                    <div class="bg-slate-50 rounded-xl p-3 border border-slate-200/70">
+                        <div class="text-[11px] text-slate-500 font-medium">Bản mới nhất</div>
+                        <div id="bk-local-age" class="text-base font-extrabold text-slate-900 font-mono mt-1">--</div>
+                        <div id="bk-local-latest-size" class="text-[10px] text-slate-500 mt-0.5">--</div>
+                    </div>
+                </div>
+
+                <div class="space-y-1.5 text-xs text-slate-600 bg-slate-50/70 rounded-xl p-3 border border-slate-200/60">
+                    <div class="flex items-center justify-between gap-2">
+                        <span class="text-slate-500">File gần nhất:</span>
+                        <span id="bk-local-latest-name" class="font-mono font-semibold text-slate-900 truncate">--</span>
+                    </div>
+                    <div class="flex items-center justify-between gap-2">
+                        <span class="text-slate-500">Thành công gần nhất:</span>
+                        <span id="bk-local-last-success" class="font-mono text-slate-800">--</span>
+                    </div>
+                    <div class="flex items-center justify-between gap-2">
+                        <span class="text-slate-500">Chính sách giữ bản:</span>
+                        <span class="font-mono text-slate-700">24 giờ • 14 ngày • 10 thủ công</span>
+                    </div>
+                </div>
+
+                <div id="bk-local-state-banner" class="hidden px-3 py-2 rounded-xl text-xs font-semibold bg-blue-50 text-blue-800 border border-blue-200"></div>
+                <div id="bk-local-error-box" class="hidden px-3 py-2 rounded-xl text-xs font-medium bg-rose-50 text-rose-800 border border-rose-200 break-all"></div>
+            </div>
+        </div>
+
+        <!-- Tier 2: Offsite Google Drive -->
+        <div class="bg-white rounded-2xl border border-slate-200/80 p-5 apple-shadow flex flex-col justify-between space-y-4">
+            <div class="space-y-4">
+                <div class="flex items-start justify-between gap-3">
+                    <div>
+                        <span class="text-[11px] font-bold uppercase tracking-wider text-blue-700">Tầng 2 • Offsite Cloud</span>
+                        <h2 class="text-base font-extrabold text-slate-900 mt-0.5">Google Drive API v3 (Fernet)</h2>
+                        <p id="bk-gdrive-folder-label" class="text-xs text-slate-500 font-mono mt-0.5">/BACKUP/NAMAN_UMP/postgresql</p>
+                    </div>
+                    <span id="bk-gdrive-badge" class="px-2.5 py-1 rounded-full text-[11px] font-bold bg-slate-100 text-slate-600 border border-slate-200">--</span>
+                </div>
+
+                <div class="grid grid-cols-3 gap-2.5">
+                    <div class="bg-slate-50 rounded-xl p-3 border border-slate-200/70">
+                        <div class="text-[11px] text-slate-500 font-medium">Tài khoản Drive</div>
+                        <div id="bk-gdrive-email" class="text-xs font-bold text-slate-900 mt-1 truncate" title="">Chưa kết nối</div>
+                        <div id="bk-gdrive-enabled-text" class="text-[10px] text-slate-500 mt-0.5">Đang tắt</div>
+                    </div>
+                    <div class="bg-slate-50 rounded-xl p-3 border border-slate-200/70">
+                        <div class="text-[11px] text-slate-500 font-medium">Dung lượng trống</div>
+                        <div id="bk-gdrive-quota-free" class="text-base font-extrabold text-slate-900 font-mono mt-1">--</div>
+                        <div id="bk-gdrive-quota-detail" class="text-[10px] text-slate-500 mt-0.5">--</div>
+                    </div>
+                    <div class="bg-slate-50 rounded-xl p-3 border border-slate-200/70">
+                        <div class="text-[11px] text-slate-500 font-medium">Lần upload cuối</div>
+                        <div id="bk-gdrive-age" class="text-base font-extrabold text-slate-900 font-mono mt-1">--</div>
+                        <div id="bk-gdrive-count" class="text-[10px] text-slate-500 mt-0.5">0 lượt đã tải</div>
+                    </div>
+                </div>
+
+                <div class="space-y-1.5 text-xs text-slate-600 bg-slate-50/70 rounded-xl p-3 border border-slate-200/60">
+                    <div class="flex items-center justify-between gap-2">
+                        <span class="text-slate-500">File upload gần nhất:</span>
+                        <span id="bk-gdrive-last-file" class="font-mono font-semibold text-slate-900 truncate">--</span>
+                    </div>
+                    <div class="flex items-center justify-between gap-2">
+                        <span class="text-slate-500">Lịch tự động &amp; giữ bản:</span>
+                        <span class="font-mono text-slate-700">6h (7d) • 02h (30d) • Tay (14d)</span>
+                    </div>
+                </div>
+
+                <div id="bk-gdrive-running-banner" class="hidden px-3 py-2 rounded-xl text-xs font-semibold bg-blue-50 text-blue-800 border border-blue-200">
+                    Đang tải bản sao lưu lên Google Drive...
+                </div>
+                <div id="bk-gdrive-error-box" class="hidden px-3 py-2 rounded-xl text-xs font-medium bg-rose-50 text-rose-800 border border-rose-200 break-all"></div>
+            </div>
+
+            <!-- 3 Quick Action Buttons -->
+            <div class="flex flex-wrap items-center gap-2 pt-2 border-t border-slate-100">
+                <button type="button" onclick="scrollToGdriveConfig()" class="px-3 py-1.5 rounded-xl text-xs font-semibold bg-slate-100 text-slate-800 hover:bg-slate-200 transition-colors">
+                    Dán Token Drive
+                </button>
+                <a href="/admin/backup-monitor/gdrive-guide" class="px-3 py-1.5 rounded-xl text-xs font-semibold bg-blue-50 text-blue-700 border border-blue-200 hover:bg-blue-100 transition-colors">
+                    Hướng dẫn lấy Token
+                </a>
+                <button id="btn-trigger-gdrive" type="button" onclick="openConfirmModal('gdrive')" class="px-3.5 py-1.5 rounded-xl text-xs font-bold bg-emerald-600 text-white hover:bg-emerald-700 transition-colors ml-auto">
+                    Backup Drive ngay
+                </button>
+            </div>
+        </div>
+    </div>
+
+    <!-- Host Disk Usage Bar -->
+    <div class="bg-white rounded-2xl border border-slate-200/80 p-4 apple-shadow">
+        <div class="flex flex-wrap items-center justify-between gap-2 mb-2">
+            <div class="flex items-center space-x-2">
+                <span class="text-xs font-bold text-slate-900">Dung lượng ổ đĩa máy chủ Host</span>
+                <span id="bk-disk-mount" class="text-[11px] font-mono font-semibold px-2 py-0.5 rounded bg-slate-100 text-slate-700">C:\</span>
+            </div>
+            <div id="bk-disk-summary" class="text-xs font-mono font-semibold text-slate-700">--</div>
+        </div>
+        <div class="w-full h-2.5 bg-slate-100 rounded-full overflow-hidden border border-slate-200/70">
+            <div id="bk-disk-bar" class="h-full bg-emerald-500 transition-all duration-300" style="width: 0%;"></div>
+        </div>
+        <div class="flex items-center justify-between text-[11px] text-slate-500 mt-1.5">
+            <span>Cảnh báo vàng ở mức &ge; 80%, cảnh báo đỏ ở mức &ge; 90%.</span>
+            <span id="bk-disk-pct" class="font-mono font-bold text-slate-700">0%</span>
+        </div>
+    </div>
+
+    <!-- Google Drive OAuth Settings Panel -->
+    <div id="gdrive-config-section" class="bg-white rounded-2xl border border-slate-200/80 p-5 apple-shadow space-y-4">
+        <div class="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 pb-3 border-b border-slate-100">
+            <div>
+                <h2 class="text-base font-extrabold text-slate-900">Cấu Hình Google Drive Offsite (Tầng 2)</h2>
+                <p class="text-xs text-slate-500 mt-0.5">
+                    Client Secret &amp; Refresh Token được mã hóa Fernet (<span class="font-mono">enc:v1:...</span>) trong PostgreSQL — không bao giờ ghi plaintext ra ổ đĩa.
+                </p>
+            </div>
+            <label class="inline-flex items-center space-x-2.5 cursor-pointer select-none bg-slate-50 px-3.5 py-2 rounded-xl border border-slate-200">
+                <input id="gd-enabled" type="checkbox" class="w-4 h-4 rounded border-slate-300 text-emerald-600 focus:ring-emerald-500">
+                <span class="text-xs font-bold text-slate-800">Bật sao lưu Google Drive tự động</span>
+            </label>
+        </div>
+
+        <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
+            <!-- OAuth Client ID -->
+            <div class="space-y-1.5">
+                <label for="gd-client-id" class="block text-xs font-bold text-slate-700">OAuth Client ID</label>
+                <input id="gd-client-id" type="text" autocomplete="off" placeholder="xxxx.apps.googleusercontent.com"
+                       class="w-full px-3.5 py-2 rounded-xl border border-slate-200 text-xs font-mono text-slate-900 bg-white focus:outline-none focus:border-slate-900">
+            </div>
+
+            <!-- OAuth Client Secret -->
+            <div class="space-y-1.5">
+                <div class="flex items-center justify-between gap-2">
+                    <label for="gd-client-secret" class="block text-xs font-bold text-slate-700">OAuth Client Secret</label>
+                    <span id="gd-secret-saved-badge" class="hidden text-[10px] font-mono font-bold px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200"></span>
+                </div>
+                <div class="flex items-center gap-2">
+                    <input id="gd-client-secret" type="password" autocomplete="new-password" placeholder="Nhập mới để cập nhật (để trống nếu giữ nguyên)"
+                           class="w-full px-3.5 py-2 rounded-xl border border-slate-200 text-xs font-mono text-slate-900 bg-white focus:outline-none focus:border-slate-900">
+                    <button type="button" onclick="toggleSecretVisibility()" class="px-3 py-2 rounded-xl border border-slate-200 text-xs font-semibold text-slate-600 hover:bg-slate-50 shrink-0" id="btn-toggle-secret">
+                        Hiện
+                    </button>
+                </div>
+                <label class="inline-flex items-center space-x-1.5 text-[11px] text-slate-500 cursor-pointer">
+                    <input id="gd-clear-secret" type="checkbox" class="rounded border-slate-300">
+                    <span>Xóa Client Secret đã lưu</span>
+                </label>
+            </div>
+
+            <!-- Remote Folder -->
+            <div class="space-y-1.5">
+                <label for="gd-remote-folder" class="block text-xs font-bold text-slate-700">Thư mục đích trên Google Drive</label>
+                <input id="gd-remote-folder" type="text" value="/BACKUP/NAMAN_UMP/postgresql" placeholder="/BACKUP/NAMAN_UMP/postgresql"
+                       class="w-full px-3.5 py-2 rounded-xl border border-slate-200 text-xs font-mono text-slate-900 bg-white focus:outline-none focus:border-slate-900">
+                <p class="text-[11px] text-slate-500">Tự động tạo thư mục con <span class="font-mono">/intraday</span>, <span class="font-mono">/daily</span>, <span class="font-mono">/manual</span>.</p>
+            </div>
+
+            <!-- Root Folder ID (Optional) -->
+            <div class="space-y-1.5">
+                <label for="gd-root-folder-id" class="block text-xs font-bold text-slate-700">Root Folder ID (tùy chọn)</label>
+                <input id="gd-root-folder-id" type="text" autocomplete="off" placeholder="Để trống = tạo từ My Drive (root)"
+                       class="w-full px-3.5 py-2 rounded-xl border border-slate-200 text-xs font-mono text-slate-900 bg-white focus:outline-none focus:border-slate-900">
+                <p class="text-[11px] text-slate-500">ID thư mục gốc trên URL Google Drive (8–128 ký tự) nếu muốn gom vào 1 thư mục chia sẻ.</p>
+            </div>
+        </div>
+
+        <!-- Google Drive Token (Password <-> Textarea smart toggle) -->
+        <div class="space-y-1.5">
+            <div class="flex flex-wrap items-center justify-between gap-2">
+                <label class="block text-xs font-bold text-slate-700">Google Drive Token (Refresh Token <span class="font-mono">1//...</span> hoặc JSON từ rclone)</label>
+                <div class="flex items-center gap-2">
+                    <span id="gd-token-saved-badge" class="hidden text-[10px] font-mono font-bold px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200"></span>
+                    <button type="button" onclick="toggleTokenVisibility()" id="btn-toggle-token" class="px-2.5 py-1 rounded-lg border border-slate-200 text-[11px] font-semibold text-slate-600 hover:bg-slate-50">
+                        Hiện / Dán JSON
+                    </button>
+                </div>
+            </div>
+            <input id="gd-token-password" type="password" autocomplete="new-password" placeholder="Dán Refresh Token (1//...) hoặc bấm 'Hiện / Dán JSON' để dán nguyên khối JSON"
+                   oninput="syncTokenInputs('password')"
+                   class="w-full px-3.5 py-2 rounded-xl border border-slate-200 text-xs font-mono text-slate-900 bg-white focus:outline-none focus:border-slate-900">
+            <textarea id="gd-token-textarea" rows="3" placeholder='Dán Refresh Token (1//...) hoặc nguyên khối JSON {"access_token":...,"refresh_token":"1//..."}'
+                      oninput="syncTokenInputs('textarea')"
+                      class="hidden w-full px-3.5 py-2 rounded-xl border border-slate-200 text-xs font-mono text-slate-900 bg-white focus:outline-none focus:border-slate-900"></textarea>
+            <div class="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-500">
+                <label class="inline-flex items-center space-x-1.5 cursor-pointer">
+                    <input id="gd-clear-token" type="checkbox" class="rounded border-slate-300">
+                    <span>Xóa Token đã lưu</span>
+                </label>
+                <span>Từ chối Access Token ngắn hạn (<span class="font-mono text-rose-600">ya29.</span>) để tránh hết hạn sau 1 giờ.</span>
+            </div>
+        </div>
+
+        <!-- Live Connection Test Box -->
+        <div id="gd-test-result-box" class="hidden rounded-xl p-3.5 border text-xs space-y-1"></div>
+
+        <!-- Form Actions -->
+        <div class="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-slate-100">
+            <a href="/admin/backup-monitor/gdrive-guide" class="text-xs font-semibold text-blue-700 hover:underline">
+                Xem hướng dẫn chi tiết cách lấy OAuth Token &rarr;
+            </a>
+            <div class="flex flex-wrap items-center gap-2">
+                <button id="btn-test-gdrive" type="button" onclick="testGdriveConnection()" class="px-4 py-2 rounded-xl text-xs font-bold bg-white border border-slate-300 text-slate-800 hover:bg-slate-50 transition-colors">
+                    Kiểm tra kết nối &amp; dung lượng
+                </button>
+                <button id="btn-save-gdrive" type="button" onclick="saveGdriveSettings()" class="px-4 py-2 rounded-xl text-xs font-bold bg-emerald-600 text-white hover:bg-emerald-700 transition-colors shadow-sm">
+                    Lưu cấu hình Google Drive
+                </button>
+            </div>
+        </div>
+    </div>
+
+    <!-- Local Backup Files History Table -->
+    <div class="bg-white rounded-2xl border border-slate-200/80 p-5 apple-shadow space-y-4">
+        <div class="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+            <div>
+                <h2 class="text-base font-extrabold text-slate-900">Lịch Sử File Backup Local (.dump)</h2>
+                <p class="text-xs text-slate-500 mt-0.5">Tối đa 50 bản gần nhất từ thư mục <span class="font-mono">data/backups/local/</span> (đã xác minh TOC &amp; SHA-256).</p>
+            </div>
+            <div class="flex flex-wrap items-center gap-1.5" id="bk-file-filter-tabs">
+                <button type="button" data-filter="all" onclick="setFileFilter('all')" class="px-3 py-1.5 rounded-xl text-xs font-bold bg-slate-900 text-white">Tất cả</button>
+                <button type="button" data-filter="hourly" onclick="setFileFilter('hourly')" class="px-3 py-1.5 rounded-xl text-xs font-semibold bg-slate-100 text-slate-700 hover:bg-slate-200">Hourly</button>
+                <button type="button" data-filter="daily" onclick="setFileFilter('daily')" class="px-3 py-1.5 rounded-xl text-xs font-semibold bg-slate-100 text-slate-700 hover:bg-slate-200">Daily</button>
+                <button type="button" data-filter="manual" onclick="setFileFilter('manual')" class="px-3 py-1.5 rounded-xl text-xs font-semibold bg-slate-100 text-slate-700 hover:bg-slate-200">Manual</button>
+            </div>
+        </div>
+
+        <div class="overflow-x-auto">
+            <table class="w-full text-left text-xs">
+                <thead>
+                    <tr class="text-[11px] font-bold text-slate-500 uppercase border-b border-slate-200">
+                        <th class="py-2.5 pr-3">Tên File Backup</th>
+                        <th class="py-2.5 px-3">Loại</th>
+                        <th class="py-2.5 px-3">Dung Lượng</th>
+                        <th class="py-2.5 px-3">Thời Điểm Tạo</th>
+                        <th class="py-2.5 pl-3 text-right">Toàn Vẹn SHA-256</th>
+                    </tr>
+                </thead>
+                <tbody id="bk-files-tbody" class="divide-y divide-slate-100">
+                    <tr>
+                        <td colspan="5" class="py-6 text-center text-slate-400">Đang tải danh sách bản sao lưu...</td>
+                    </tr>
+                </tbody>
+            </table>
+        </div>
+    </div>
+
+    <!-- Live Log Viewer (Local & Google Drive) -->
+    <div class="bg-white rounded-2xl border border-slate-200/80 p-5 apple-shadow space-y-3">
+        <div class="flex flex-wrap items-center justify-between gap-3">
+            <div class="flex items-center gap-2">
+                <button id="tab-log-local" type="button" onclick="switchLogTab('local')" class="px-3.5 py-1.5 rounded-xl text-xs font-bold bg-slate-900 text-white">
+                    Log Backup Local
+                </button>
+                <button id="tab-log-gdrive" type="button" onclick="switchLogTab('gdrive')" class="px-3.5 py-1.5 rounded-xl text-xs font-semibold bg-slate-100 text-slate-700 hover:bg-slate-200">
+                    Log Google Drive
+                </button>
+            </div>
+            <button type="button" onclick="copyCurrentLog()" class="px-3 py-1.5 rounded-xl text-xs font-semibold bg-slate-100 text-slate-700 hover:bg-slate-200 transition-colors">
+                Copy log
+            </button>
+        </div>
+        <div id="bk-log-viewer" class="bg-slate-900 text-slate-200 rounded-xl p-4 font-mono text-[11px] leading-relaxed overflow-x-auto overflow-y-auto space-y-0.5" style="max-height: 20rem;">
+            <div class="text-slate-400">Chưa có log...</div>
+        </div>
+    </div>
+
+    <!-- Host Restore SOP Summary -->
+    <div class="bg-slate-900 text-slate-200 rounded-2xl p-5 space-y-2.5">
+        <div class="flex items-center justify-between gap-2">
+            <h3 class="text-sm font-extrabold text-white">Quy Trình Khôi Phục Dữ Liệu (Restore SOP — Thực hiện trực tiếp trên Host VPS)</h3>
+            <span class="text-[10px] font-mono px-2 py-0.5 rounded bg-slate-800 text-amber-400 border border-slate-700">KHÔNG MỞ 1-CLICK TRÊN WEB</span>
+        </div>
+        <p class="text-xs text-slate-300">
+            Tránh ghi đè nhầm DB production: luôn kiểm tra SHA-256 &amp; TOC bằng <span class="font-mono text-emerald-300">pg_restore --list</span> trước, test thử vào DB staging rồi mới dừng container app để restore production.
+        </p>
+        <pre class="bg-slate-950 rounded-xl p-3 text-[11px] font-mono text-emerald-300 overflow-x-auto leading-relaxed">Get-FileHash .\naman_ump_daily_YYYYMMDD_HHMMSS.dump -Algorithm SHA256
+&amp; "C:\Program Files\PostgreSQL\18\bin\pg_restore.exe" --list .\naman_ump_daily_YYYYMMDD_HHMMSS.dump | Measure-Object -Line
+$env:PGPASSWORD = "&lt;DB_PASSWORD&gt;"
+&amp; "C:\Program Files\PostgreSQL\18\bin\pg_restore.exe" -h 127.0.0.1 -p 5432 -U &lt;DB_USER&gt; -d &lt;DB_NAME&gt; --clean --if-exists --no-owner .\naman_ump_daily_YYYYMMDD_HHMMSS.dump</pre>
+    </div>
+
+</div>
+
+<!-- Confirmation Modal for Manual Local / Google Drive Trigger -->
+<div id="bk-confirm-modal" class="hidden fixed inset-0 z-50 bg-black/40 backdrop-blur-xs flex items-center justify-center p-4">
+    <div class="bg-white rounded-2xl border border-slate-200 max-w-md w-full p-5 apple-shadow space-y-4">
+        <div>
+            <h3 id="bk-confirm-title" class="text-base font-extrabold text-slate-900">Xác nhận chạy Backup</h3>
+            <p id="bk-confirm-desc" class="text-xs text-slate-600 mt-1.5 leading-relaxed"></p>
+        </div>
+        <div class="flex items-center justify-end gap-2 pt-2 border-t border-slate-100">
+            <button type="button" onclick="closeConfirmModal()" class="px-3.5 py-2 rounded-xl text-xs font-semibold bg-slate-100 text-slate-700 hover:bg-slate-200">
+                Hủy bỏ
+            </button>
+            <button id="bk-confirm-submit" type="button" onclick="executeConfirmedTrigger()" class="px-4 py-2 rounded-xl text-xs font-bold bg-slate-900 text-white hover:bg-slate-800">
+                Xác nhận chạy
+            </button>
+        </div>
+    </div>
+</div>
+{% endblock %}
+
+{% block extra_scripts %}
+<script>
+    let _bkOverview = null;
+    let _bkGdriveSettings = null;
+    let _bkFileFilter = 'all';
+    let _bkLogTab = 'local';
+    let _bkRefreshTimer = null;
+    let _bkPendingTrigger = null;
+    let _tokenRevealed = false;
+    let _secretRevealed = false;
+
+    function formatBytes(bytes) {
+        const n = Number(bytes || 0);
+        if (!n) return '0 B';
+        const units = ['B', 'KB', 'MB', 'GB', 'TB'];
+        let idx = 0;
+        let val = n;
+        while (val >= 1024 && idx < units.length - 1) {
+            val /= 1024;
+            idx += 1;
+        }
+        return `${val.toFixed(idx === 0 ? 0 : 2)} ${units[idx]}`;
+    }
+
+    function formatDateTime(iso) {
+        if (!iso) return '--';
+        try {
+            const d = new Date(iso);
+            if (isNaN(d.getTime())) return String(iso);
+            return d.toLocaleString('vi-VN', { hour12: false });
+        } catch (_) {
+            return String(iso);
+        }
+    }
+
+    function applyStatusBadge(el, statusKey) {
+        if (!el) return;
+        const map = {
+            healthy: { label: 'Khỏe mạnh', cls: 'bg-emerald-50 text-emerald-700 border-emerald-200' },
+            warning: { label: 'Cảnh báo', cls: 'bg-amber-50 text-amber-800 border-amber-200' },
+            critical: { label: 'Nghiêm trọng', cls: 'bg-rose-50 text-rose-700 border-rose-200' },
+            unknown: { label: 'Chưa cấu hình / Chờ', cls: 'bg-slate-100 text-slate-600 border-slate-200' },
+        };
+        const cfg = map[statusKey] || map.unknown;
+        el.textContent = cfg.label;
+        el.className = `inline-flex items-center px-2.5 py-0.5 rounded-full text-[11px] font-bold border ${cfg.cls}`;
+    }
+
+    function renderOverview(data) {
+        _bkOverview = data;
+        applyStatusBadge(document.getElementById('bk-overall-badge'), data.overall_status);
+
+        const staleBadge = document.getElementById('bk-stale-badge');
+        if (staleBadge) staleBadge.classList.toggle('hidden', !data.telemetry_stale);
+
+        document.getElementById('bk-host-name').textContent = data.host || 'naman-vps';
+        document.getElementById('bk-collected-at').textContent = formatDateTime(data.collected_at);
+
+        // Local tier
+        const loc = data.local || {};
+        applyStatusBadge(document.getElementById('bk-local-badge'), loc.status);
+        document.getElementById('bk-local-pg-version').textContent = loc.pg_version || 'PostgreSQL';
+        document.getElementById('bk-local-db-size').textContent = loc.db_size_pretty || 'N/A';
+        document.getElementById('bk-local-total').textContent = String(loc.total_files || 0);
+        document.getElementById('bk-local-breakdown').textContent =
+            `${loc.hourly_count || 0}h / ${loc.daily_count || 0}d / ${loc.manual_count || 0}m`;
+
+        const latest = loc.latest_file;
+        document.getElementById('bk-local-age').textContent =
+            loc.latest_age_minutes !== null && loc.latest_age_minutes !== undefined
+                ? `${loc.latest_age_minutes}p`
+                : '--';
+        document.getElementById('bk-local-latest-size').textContent = latest ? formatBytes(latest.size_bytes) : 'Chưa có file';
+        document.getElementById('bk-local-latest-name').textContent = latest ? latest.name : '--';
+        document.getElementById('bk-local-last-success').textContent = formatDateTime(loc.last_success_at);
+
+        const locBanner = document.getElementById('bk-local-state-banner');
+        if (loc.running) {
+            locBanner.textContent = 'Đang chạy pg_dump trên máy chủ host...';
+            locBanner.classList.remove('hidden');
+        } else if (loc.trigger_pending) {
+            locBanner.textContent = 'Đã gửi lệnh vào hàng đợi trigger_request.json — host watcher sẽ thực thi trong vòng 60 giây.';
+            locBanner.classList.remove('hidden');
+        } else {
+            locBanner.classList.add('hidden');
+        }
+
+        const locErr = document.getElementById('bk-local-error-box');
+        if (loc.last_error) {
+            locErr.textContent = `Lỗi Local gần nhất: ${loc.last_error}`;
+            locErr.classList.remove('hidden');
+        } else {
+            locErr.classList.add('hidden');
+        }
+
+        // Google Drive tier
+        const gd = data.gdrive || {};
+        applyStatusBadge(document.getElementById('bk-gdrive-badge'), gd.status);
+        document.getElementById('bk-gdrive-folder-label').textContent = gd.remote_folder || '/BACKUP/NAMAN_UMP/postgresql';
+        const emailEl = document.getElementById('bk-gdrive-email');
+        emailEl.textContent = gd.account_email || (gd.configured ? 'Đã có Token (chưa test)' : 'Chưa kết nối');
+        emailEl.title = gd.account_email || '';
+        document.getElementById('bk-gdrive-enabled-text').textContent = gd.enabled ? 'Đang bật tự động' : 'Đang tắt';
+
+        if (gd.quota_free_gb !== null && gd.quota_free_gb !== undefined) {
+            document.getElementById('bk-gdrive-quota-free').textContent = `${gd.quota_free_gb} GB`;
+            document.getElementById('bk-gdrive-quota-detail').textContent =
+                `Dùng ${gd.quota_used_gb ?? 0} / ${gd.quota_limit_gb ?? '?'} GB`;
+        } else if (gd.quota_used_gb !== null && gd.quota_used_gb !== undefined) {
+            document.getElementById('bk-gdrive-quota-free').textContent = 'Unlimited';
+            document.getElementById('bk-gdrive-quota-detail').textContent = `Đã dùng ${gd.quota_used_gb} GB`;
+        } else {
+            document.getElementById('bk-gdrive-quota-free').textContent = '--';
+            document.getElementById('bk-gdrive-quota-detail').textContent = 'Chưa kiểm tra quota';
+        }
+
+        document.getElementById('bk-gdrive-age').textContent =
+            gd.last_age_hours !== null && gd.last_age_hours !== undefined ? `${gd.last_age_hours}h` : '--';
+        document.getElementById('bk-gdrive-count').textContent = `${gd.total_uploaded_count || 0} lượt đã tải`;
+        document.getElementById('bk-gdrive-last-file').textContent = gd.last_file_name || '--';
+        document.getElementById('bk-gdrive-running-banner').classList.toggle('hidden', !gd.running);
+
+        const gdErr = document.getElementById('bk-gdrive-error-box');
+        if (gd.last_error) {
+            gdErr.textContent = `Lỗi Google Drive gần nhất: ${gd.last_error}`;
+            gdErr.classList.remove('hidden');
+        } else {
+            gdErr.classList.add('hidden');
+        }
+
+        // Disk usage
+        const disk = data.disk || {};
+        const pct = Math.min(100, Math.max(0, Number(disk.percent_used || 0)));
+        document.getElementById('bk-disk-mount').textContent = disk.mount || 'C:\\';
+        document.getElementById('bk-disk-summary').textContent =
+            `Đã dùng ${disk.used_gb ?? 0} GB / ${disk.total_gb ?? 0} GB (Còn trống ${disk.free_gb ?? 0} GB)`;
+        document.getElementById('bk-disk-pct').textContent = `${pct}%`;
+        const bar = document.getElementById('bk-disk-bar');
+        bar.style.width = `${pct}%`;
+        bar.className = `h-full transition-all duration-300 ${
+            pct >= 90 ? 'bg-rose-500' : (pct >= 80 ? 'bg-amber-500' : 'bg-emerald-500')
+        }`;
+
+        renderFilesTable();
+        renderLogViewer();
+    }
+
+    function renderGdriveForm(cfg) {
+        _bkGdriveSettings = cfg;
+        document.getElementById('gd-enabled').checked = Boolean(cfg.enabled);
+        document.getElementById('gd-client-id').value = cfg.client_id || '';
+        document.getElementById('gd-remote-folder').value = cfg.remote_folder || '/BACKUP/NAMAN_UMP/postgresql';
+        document.getElementById('gd-root-folder-id').value = cfg.root_folder_id || '';
+
+        const secBadge = document.getElementById('gd-secret-saved-badge');
+        if (cfg.has_client_secret && cfg.client_secret_masked) {
+            secBadge.textContent = `Đã lưu: ${cfg.client_secret_masked}`;
+            secBadge.classList.remove('hidden');
+        } else {
+            secBadge.classList.add('hidden');
+        }
+
+        const tokBadge = document.getElementById('gd-token-saved-badge');
+        if (cfg.has_token && cfg.token_masked) {
+            tokBadge.textContent = `Đã lưu: ${cfg.token_masked}`;
+            tokBadge.classList.remove('hidden');
+        } else {
+            tokBadge.classList.add('hidden');
+        }
+
+        if (cfg.last_test_message) {
+            renderTestResultBox({
+                ok: cfg.last_test_ok,
+                message: cfg.last_test_message,
+                account_email: cfg.account_email,
+                quota_free_gb: cfg.quota_free_gb,
+                quota_limit_gb: cfg.quota_limit_gb,
+                tested_at: cfg.last_test_at,
+            });
+        }
+    }
+
+    function renderTestResultBox(res) {
+        const box = document.getElementById('gd-test-result-box');
+        if (!box) return;
+        const ok = Boolean(res.ok);
+        box.className = `rounded-xl p-3.5 border text-xs space-y-1 ${
+            ok
+                ? 'bg-emerald-50 border-emerald-200 text-emerald-900'
+                : 'bg-rose-50 border-rose-200 text-rose-900'
+        }`;
+        const metaParts = [];
+        if (res.account_email) metaParts.push(`Email: ${res.account_email}`);
+        if (res.quota_free_gb !== null && res.quota_free_gb !== undefined) {
+            metaParts.push(`Trống: ${res.quota_free_gb} GB${res.quota_limit_gb ? ` / ${res.quota_limit_gb} GB` : ''}`);
+        }
+        if (res.tested_at) metaParts.push(`Lúc: ${formatDateTime(res.tested_at)}`);
+
+        box.innerHTML = `
+            <div class="font-bold">${ok ? '✓ Kiểm tra kết nối thành công' : '✕ Kiểm tra kết nối thất bại'}</div>
+            <div>${window.escapeHtml(res.message || '')}</div>
+            ${metaParts.length ? `<div class="text-[11px] opacity-80 font-mono">${window.escapeHtml(metaParts.join(' • '))}</div>` : ''}
+        `;
+        box.classList.remove('hidden');
+    }
+
+    function setFileFilter(kind) {
+        _bkFileFilter = kind;
+        document.querySelectorAll('#bk-file-filter-tabs button').forEach((btn) => {
+            const active = btn.getAttribute('data-filter') === kind;
+            btn.className = active
+                ? 'px-3 py-1.5 rounded-xl text-xs font-bold bg-slate-900 text-white'
+                : 'px-3 py-1.5 rounded-xl text-xs font-semibold bg-slate-100 text-slate-700 hover:bg-slate-200';
+        });
+        renderFilesTable();
+    }
+
+    function renderFilesTable() {
+        const tbody = document.getElementById('bk-files-tbody');
+        if (!tbody) return;
+        const allFiles = (_bkOverview && _bkOverview.recent_files) || [];
+        const filtered = _bkFileFilter === 'all' ? allFiles : allFiles.filter((f) => f.type === _bkFileFilter);
+        if (!filtered.length) {
+            tbody.innerHTML = '<tr><td colspan="5" class="py-6 text-center text-slate-400">Chưa có file backup local nào trong nhóm này.</td></tr>';
+            return;
+        }
+        const typeColors = {
+            hourly: 'bg-blue-50 text-blue-700 border-blue-200',
+            daily: 'bg-emerald-50 text-emerald-700 border-emerald-200',
+            manual: 'bg-amber-50 text-amber-800 border-amber-200',
+        };
+        tbody.innerHTML = filtered.map((f) => {
+            const badgeCls = typeColors[f.type] || 'bg-slate-100 text-slate-700 border-slate-200';
+            const shaHtml = f.has_checksum
+                ? '<span class="inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-50 text-emerald-700 border border-emerald-200">✓ SHA-256</span>'
+                : '<span class="inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-50 text-amber-700 border border-amber-200">Thiếu .sha256</span>';
+            return `
+                <tr class="hover:bg-slate-50/80">
+                    <td class="py-2.5 pr-3 font-mono font-semibold text-slate-900">${window.escapeHtml(f.name)}</td>
+                    <td class="py-2.5 px-3">
+                        <span class="inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-bold border uppercase ${badgeCls}">${window.escapeHtml(f.type)}</span>
+                    </td>
+                    <td class="py-2.5 px-3 font-mono text-slate-700">${window.escapeHtml(formatBytes(f.size_bytes))}</td>
+                    <td class="py-2.5 px-3 font-mono text-slate-600">${window.escapeHtml(formatDateTime(f.created_at))}</td>
+                    <td class="py-2.5 pl-3 text-right">${shaHtml}</td>
+                </tr>
+            `;
+        }).join('');
+    }
+
+    function switchLogTab(tab) {
+        _bkLogTab = tab;
+        const locBtn = document.getElementById('tab-log-local');
+        const gdBtn = document.getElementById('tab-log-gdrive');
+        locBtn.className = tab === 'local'
+            ? 'px-3.5 py-1.5 rounded-xl text-xs font-bold bg-slate-900 text-white'
+            : 'px-3.5 py-1.5 rounded-xl text-xs font-semibold bg-slate-100 text-slate-700 hover:bg-slate-200';
+        gdBtn.className = tab === 'gdrive'
+            ? 'px-3.5 py-1.5 rounded-xl text-xs font-bold bg-slate-900 text-white'
+            : 'px-3.5 py-1.5 rounded-xl text-xs font-semibold bg-slate-100 text-slate-700 hover:bg-slate-200';
+        renderLogViewer();
+    }
+
+    function renderLogViewer() {
+        const viewer = document.getElementById('bk-log-viewer');
+        if (!viewer) return;
+        const raw = (_bkOverview && _bkOverview.logs && _bkOverview.logs[_bkLogTab]) || '';
+        if (!raw.trim()) {
+            viewer.innerHTML = '<div class="text-slate-400">Chưa có dòng log nào cho phân hệ này.</div>';
+            return;
+        }
+        const lines = raw.split('\n');
+        viewer.innerHTML = lines.map((line) => {
+            let cls = 'text-slate-200';
+            let st = '';
+            if (line.includes('[ERROR]')) { cls = 'font-semibold'; st = 'color:#FDA4AF;'; }
+            else if (line.includes('[SUCCESS]')) cls = 'text-emerald-400 font-semibold';
+            else if (line.includes('[START]') || line.includes('[TRIGGER]')) cls = 'text-amber-400';
+            return `<div class="${cls} whitespace-pre-wrap break-all" style="${st}">${window.escapeHtml(line)}</div>`;
+        }).join('');
+        viewer.scrollTop = viewer.scrollHeight;
+    }
+
+    async function copyCurrentLog() {
+        const raw = (_bkOverview && _bkOverview.logs && _bkOverview.logs[_bkLogTab]) || '';
+        if (!raw) {
+            showToast('Chưa có log để sao chép.', 'warning');
+            return;
+        }
+        try {
+            await navigator.clipboard.writeText(raw);
+            showToast('Đã sao chép log vào clipboard.', 'success');
+        } catch (_) {
+            showToast('Không thể truy cập clipboard trình duyệt.', 'error');
+        }
+    }
+
+    function scrollToGdriveConfig() {
+        const el = document.getElementById('gdrive-config-section');
+        if (el) el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }
+
+    function toggleSecretVisibility() {
+        _secretRevealed = !_secretRevealed;
+        const inp = document.getElementById('gd-client-secret');
+        const btn = document.getElementById('btn-toggle-secret');
+        inp.type = _secretRevealed ? 'text' : 'password';
+        btn.textContent = _secretRevealed ? 'Ẩn' : 'Hiện';
+    }
+
+    function syncTokenInputs(source) {
+        const pwd = document.getElementById('gd-token-password');
+        const ta = document.getElementById('gd-token-textarea');
+        if (source === 'password') ta.value = pwd.value;
+        else pwd.value = ta.value;
+    }
+
+    function toggleTokenVisibility() {
+        _tokenRevealed = !_tokenRevealed;
+        const pwd = document.getElementById('gd-token-password');
+        const ta = document.getElementById('gd-token-textarea');
+        const btn = document.getElementById('btn-toggle-token');
+        if (_tokenRevealed) {
+            ta.value = pwd.value;
+            pwd.classList.add('hidden');
+            ta.classList.remove('hidden');
+            btn.textContent = 'Ẩn Token';
+        } else {
+            pwd.value = ta.value;
+            ta.classList.add('hidden');
+            pwd.classList.remove('hidden');
+            btn.textContent = 'Hiện / Dán JSON';
+        }
+    }
+
+    function getEnteredTokenValue() {
+        return (_tokenRevealed
+            ? document.getElementById('gd-token-textarea').value
+            : document.getElementById('gd-token-password').value
+        ).trim();
+    }
+
+    function clearEnteredSecrets() {
+        document.getElementById('gd-client-secret').value = '';
+        document.getElementById('gd-token-password').value = '';
+        document.getElementById('gd-token-textarea').value = '';
+        document.getElementById('gd-clear-secret').checked = false;
+        document.getElementById('gd-clear-token').checked = false;
+    }
+
+    async function extractApiError(res, fallback) {
+        try {
+            const j = await res.json();
+            return j.detail || j.message || fallback;
+        } catch (_) {
+            return fallback;
+        }
+    }
+
+    async function loadBackupOverview(showSpinner = false) {
+        const icon = document.getElementById('bk-refresh-icon');
+        if (showSpinner && icon) icon.classList.add('animate-spin');
+        try {
+            const res = await authFetch('/api/v1/admin/backup-status');
+            if (!res.ok) {
+                const msg = await extractApiError(res, 'Không tải được trạng thái Backup.');
+                showToast(msg, 'error');
+                return;
+            }
+            const json = await res.json();
+            if (json.success && json.data) {
+                renderOverview(json.data);
+            }
+        } catch (err) {
+            showToast('Lỗi kết nối khi tải trạng thái Backup.', 'error');
+        } finally {
+            if (icon) icon.classList.remove('animate-spin');
+        }
+    }
+
+    async function loadGdriveSettings() {
+        try {
+            const res = await authFetch('/api/v1/admin/backup-status/gdrive-settings');
+            if (!res.ok) return;
+            const json = await res.json();
+            if (json.success && json.data) {
+                renderGdriveForm(json.data);
+            }
+        } catch (_) {}
+    }
+
+    async function loadBackupAll(showSpinner = false) {
+        await Promise.all([loadBackupOverview(showSpinner), loadGdriveSettings()]);
+    }
+
+    async function saveGdriveSettings() {
+        const btn = document.getElementById('btn-save-gdrive');
+        btn.disabled = true;
+        btn.textContent = 'Đang lưu...';
+        try {
+            const payload = {
+                enabled: document.getElementById('gd-enabled').checked,
+                client_id: document.getElementById('gd-client-id').value.trim(),
+                client_secret: document.getElementById('gd-client-secret').value.trim() || null,
+                clear_client_secret: document.getElementById('gd-clear-secret').checked,
+                token: getEnteredTokenValue() || null,
+                clear_token: document.getElementById('gd-clear-token').checked,
+                remote_folder: document.getElementById('gd-remote-folder').value.trim(),
+                root_folder_id: document.getElementById('gd-root-folder-id').value.trim(),
+            };
+            const res = await authFetch('/api/v1/admin/backup-status/gdrive-settings', {
+                method: 'PUT',
+                body: JSON.stringify(payload),
+            });
+            if (!res.ok) {
+                const msg = await extractApiError(res, 'Lưu cấu hình Google Drive thất bại.');
+                showToast(msg, 'error');
+                return;
+            }
+            const json = await res.json();
+            clearEnteredSecrets();
+            if (json.data) renderGdriveForm(json.data);
+            showToast('Đã mã hóa và lưu cấu hình Google Drive thành công.', 'success');
+            await loadBackupOverview(false);
+        } catch (_) {
+            showToast('Lỗi kết nối khi lưu cấu hình Google Drive.', 'error');
+        } finally {
+            btn.disabled = false;
+            btn.textContent = 'Lưu cấu hình Google Drive';
+        }
+    }
+
+    async function testGdriveConnection() {
+        const btn = document.getElementById('btn-test-gdrive');
+        btn.disabled = true;
+        btn.textContent = 'Đang kiểm tra...';
+        try {
+            const payload = {
+                client_id: document.getElementById('gd-client-id').value.trim() || null,
+                client_secret: document.getElementById('gd-client-secret').value.trim() || null,
+                token: getEnteredTokenValue() || null,
+            };
+            const res = await authFetch('/api/v1/admin/backup-status/gdrive-settings/test', {
+                method: 'POST',
+                body: JSON.stringify(payload),
+            });
+            if (!res.ok) {
+                const msg = await extractApiError(res, 'Kiểm tra kết nối Google Drive thất bại.');
+                renderTestResultBox({ ok: false, message: msg });
+                showToast(msg, 'error');
+                return;
+            }
+            const json = await res.json();
+            if (json.data) {
+                renderTestResultBox(json.data);
+                showToast(json.data.message || 'Đã kiểm tra kết nối.', json.data.ok ? 'success' : 'warning');
+            }
+            await loadBackupOverview(false);
+        } catch (_) {
+            showToast('Lỗi kết nối khi kiểm tra Google Drive.', 'error');
+        } finally {
+            btn.disabled = false;
+            btn.textContent = 'Kiểm tra kết nối & dung lượng';
+        }
+    }
+
+    function openConfirmModal(target) {
+        _bkPendingTrigger = target;
+        const modal = document.getElementById('bk-confirm-modal');
+        const title = document.getElementById('bk-confirm-title');
+        const desc = document.getElementById('bk-confirm-desc');
+        if (target === 'local') {
+            title.textContent = 'Chạy Backup Local PostgreSQL ngay?';
+            desc.textContent = 'Hệ thống sẽ gửi lệnh vào hàng đợi trigger_request.json. Task Scheduler trên host VPS sẽ chạy pg_dump (-Fc -Z 6), kiểm tra TOC và tạo mã SHA-256 trong vòng 60 giây (cooldown 300s).';
+        } else {
+            title.textContent = 'Upload bản backup mới nhất lên Google Drive ngay?';
+            desc.textContent = 'Hệ thống sẽ tải bản .dump Local mới nhất kèm file .sha256 lên Google Drive API v3 và đối chiếu MD5 tự động (cooldown 300s).';
+        }
+        modal.classList.remove('hidden');
+    }
+
+    function closeConfirmModal() {
+        _bkPendingTrigger = null;
+        document.getElementById('bk-confirm-modal').classList.add('hidden');
+    }
+
+    async function executeConfirmedTrigger() {
+        if (!_bkPendingTrigger) return;
+        const target = _bkPendingTrigger;
+        const btn = document.getElementById('bk-confirm-submit');
+        btn.disabled = true;
+        btn.textContent = 'Đang gửi lệnh...';
+        try {
+            const url = target === 'local'
+                ? '/api/v1/admin/backup-status/trigger-local'
+                : '/api/v1/admin/backup-status/trigger-gdrive';
+            const res = await authFetch(url, { method: 'POST', body: JSON.stringify({}) });
+            if (!res.ok) {
+                const msg = await extractApiError(res, 'Không thể kích hoạt backup.');
+                showToast(msg, res.status === 409 || res.status === 429 ? 'warning' : 'error');
+                closeConfirmModal();
+                return;
+            }
+            const json = await res.json();
+            showToast((json.data && json.data.message) || json.message || 'Đã gửi lệnh backup thành công.', 'success');
+            closeConfirmModal();
+            await loadBackupOverview(true);
+        } catch (_) {
+            showToast('Lỗi kết nối khi gửi lệnh backup.', 'error');
+            closeConfirmModal();
+        } finally {
+            btn.disabled = false;
+            btn.textContent = 'Xác nhận chạy';
+        }
+    }
+
+    function changeBackupAutoRefresh(secStr) {
+        if (_bkRefreshTimer) {
+            clearInterval(_bkRefreshTimer);
+            _bkRefreshTimer = null;
+        }
+        const secs = parseInt(secStr, 10) || 0;
+        if (secs > 0) {
+            _bkRefreshTimer = setInterval(() => loadBackupOverview(false), secs * 1000);
+        }
+    }
+
+    document.addEventListener('DOMContentLoaded', () => {
+        loadBackupAll(true);
+        changeBackupAutoRefresh(document.getElementById('bk-auto-refresh').value);
+    });
+</script>
+{% endblock %}

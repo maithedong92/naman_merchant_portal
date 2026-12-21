@@ -854,6 +854,23 @@ class ErrorService:
             )
         )
 
+        # 6e. Backup & Disaster Recovery (Local PG + Offsite Google Drive) telemetry
+        try:
+            from app.services.backup_monitor_service import BackupMonitorService
+
+            backup_comp = await BackupMonitorService.get_health_component(
+                db, is_test_env=is_test_env
+            )
+            components.append(backup_comp)
+        except Exception as bk_ex:
+            components.append(
+                ComponentHealth(
+                    name="Backup & Disaster Recovery (Local + Google Drive)",
+                    status="DEGRADED",
+                    details=f"Không thể đọc trạng thái Backup: {str(bk_ex)[:100]}",
+                )
+            )
+
         # 7. Aggregate Error Log Counts
         today_start = datetime(now.year, now.month, now.day, tzinfo=timezone.utc)
         try:

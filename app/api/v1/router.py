@@ -17,6 +17,7 @@ from app.api.v1.system import router as system_router
 from app.api.v1.users import router as users_router
 from app.api.v1.haravan import router as haravan_router
 from app.api.v1.haravan_decoy import router as haravan_decoy_router
+from app.api.v1.backup import router as backup_router
 
 api_v1_router = APIRouter(prefix="/api/v1")
 
@@ -37,5 +38,6 @@ api_v1_router.include_router(pos_online_orders_router)
 api_v1_router.include_router(reports_router)
 api_v1_router.include_router(haravan_router)
 api_v1_router.include_router(haravan_decoy_router)
+api_v1_router.include_router(backup_router)
 
 

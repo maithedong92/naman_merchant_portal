@@ -161,6 +161,14 @@ class Settings(BaseSettings):
     DAILY_AUDIT_TIMEZONE: str = "Asia/Ho_Chi_Minh"
     DAILY_AUDIT_RETENTION_DAYS: int = 90
 
+    # Backup & Disaster Recovery Monitor Settings (2-Tier: Local PG + Offsite Google Drive)
+    BACKUP_ROOT_DIR: str = "./data/backups"
+    BACKUP_GDRIVE_ENABLED_SCHEDULER: bool = True
+    BACKUP_GDRIVE_DEFAULT_FOLDER: str = "/BACKUP/NAMAN_UMP/postgresql"
+    BACKUP_GDRIVE_CHECK_INTERVAL_SECONDS: int = 1800
+    BACKUP_GDRIVE_MIN_UPLOAD_INTERVAL_HOURS: float = 6.0
+    BACKUP_MANUAL_COOLDOWN_SECONDS: int = 300
+
     # Promotion Sync Settings
     PROMOTION_SYNC_ENABLED: bool = True
     PROMOTION_AUTO_SYNC_ENABLED: bool = False

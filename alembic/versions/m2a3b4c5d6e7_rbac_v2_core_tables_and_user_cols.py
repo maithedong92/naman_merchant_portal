@@ -1,7 +1,7 @@
 """rbac v2 core tables and user columns
 
 Revision ID: m2a3b4c5d6e7
-Revises: k1f2a3b4c5d6
+Revises: l2a3b4c5d6e7
 Create Date: 2026-12-21 18:30:00.000000
 
 """
@@ -16,7 +16,7 @@ from app.core.rbac import ROLE_PRESETS, deterministic_role_id
 
 # revision identifiers, used by Alembic.
 revision: str = "m2a3b4c5d6e7"
-down_revision: Union[str, None] = "k1f2a3b4c5d6"
+down_revision: Union[str, None] = "l2a3b4c5d6e7"
 branch_labels: Union[str, Sequence[str], None] = None
 depends_on: Union[str, Sequence[str], None] = None
 

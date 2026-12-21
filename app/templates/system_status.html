@@ -39,6 +39,10 @@
                 {% endif %}
 
                 {% if can is defined and can('system.admin') %}
+                <a href="/admin/backup-monitor" class="px-2.5 py-1.5 rounded text-xs font-medium text-emerald-700 bg-emerald-50 border border-emerald-200 hover:bg-emerald-100 transition-colors inline-flex items-center space-x-1.5 shadow-2xs">
+                    <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 7v10c0 2.21 3.582 4 8 4s8-1.79 8-4V7M4 7c0 2.21 3.582 4 8 4s8-1.79 8-4M4 7c0-2.21 3.582-4 8-4s8 1.79 8 4"/></svg>
+                    <span>Giám Sát Backup</span>
+                </a>
                 <button id="btn-bulk-resolve-errors" type="button" onclick="openBulkResolveModal()" class="px-2.5 py-1.5 rounded text-xs font-medium text-[#0F7B6C] bg-[#DBEDDB]/40 border border-[#DBEDDB] hover:bg-[#DBEDDB]/70 transition-colors inline-flex items-center space-x-1.5 shadow-2xs">
                     <span>✓</span>
                     <span>Xử Lý Hàng Loạt</span>

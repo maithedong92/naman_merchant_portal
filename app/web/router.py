@@ -317,6 +317,38 @@ async def system_status_page(
     )
 
 
+@web_router.get("/backup-monitor", response_class=HTMLResponse)
+@web_router.get("/admin/backup-monitor", response_class=HTMLResponse)
+async def backup_monitor_page(
+    request: Request,
+    db: Optional[AsyncSession] = Depends(get_optional_db),
+):
+    """Serve 2-Tier Backup & Disaster Recovery Monitor page (`system.admin`)."""
+    return await _render_protected_page(
+        request,
+        db,
+        "backup_monitor.html",
+        "backup_monitor",
+        required_caps=("system.admin",),
+    )
+
+
+@web_router.get("/backup-monitor/gdrive-guide", response_class=HTMLResponse)
+@web_router.get("/admin/backup-monitor/gdrive-guide", response_class=HTMLResponse)
+async def backup_gdrive_guide_page(
+    request: Request,
+    db: Optional[AsyncSession] = Depends(get_optional_db),
+):
+    """Serve Google Drive OAuth Token Setup Guide page (`system.admin`)."""
+    return await _render_protected_page(
+        request,
+        db,
+        "backup_gdrive_guide.html",
+        "backup_monitor",
+        required_caps=("system.admin",),
+    )
+
+
 @web_router.get("/orders", response_class=HTMLResponse)
 @web_router.get("/admin/orders", response_class=HTMLResponse)
 async def orders_dispatch_page(
