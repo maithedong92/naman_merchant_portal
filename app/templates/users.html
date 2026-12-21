@@ -76,6 +76,34 @@
         </div>
     </div>
 
+    <!-- Quick Order Role Permissions & Haravan Customer Directory Sync Panel -->
+    <div id="quick-order-rbac-panel" class="bg-white rounded-md p-3 border border-slate-200 space-y-2.5">
+        <div class="flex flex-col lg:flex-row lg:items-center justify-between gap-2">
+            <div>
+                <h2 class="text-xs font-bold text-slate-900 flex items-center gap-1.5">
+                    <span>⚡ Phân quyền Tạo Đơn Nhanh (Float Button tại /admin/orders)</span>
+                </h2>
+                <p id="qo-cust-sync-summary" class="text-[11px] text-slate-500 mt-0.5">
+                    Đang tải cấu hình phân quyền &amp; trạng thái danh bạ khách hàng Haravan...
+                </p>
+            </div>
+            <div class="flex flex-wrap items-center gap-1.5 text-[11px]">
+                <button type="button" onclick="triggerCustomerDirectorySync('seed')" class="px-2.5 py-1 rounded bg-slate-50 border border-slate-200 text-slate-700 hover:bg-slate-100 font-medium">
+                    Seed từ đơn thật
+                </button>
+                <button type="button" onclick="triggerCustomerDirectorySync('incremental')" class="px-2.5 py-1 rounded bg-emerald-50 border border-emerald-200 text-emerald-700 hover:bg-emerald-100 font-medium">
+                    Đồng bộ KH Haravan ngay
+                </button>
+                <button type="button" id="btn-save-qo-roles" onclick="saveQuickOrderRolePermissions()" class="px-3 py-1 rounded bg-emerald-600 hover:bg-emerald-700 text-white font-semibold">
+                    Lưu phân quyền Role
+                </button>
+            </div>
+        </div>
+        <div id="qo-role-checkboxes" class="flex flex-wrap items-center gap-3 text-xs text-slate-800">
+            <!-- Populated dynamically from /api/v1/users/quick-order-permissions -->
+        </div>
+    </div>
+
     <!-- Filter & Search Toolbar (Notion Database View style) -->
     <div class="bg-white rounded-md p-2.5 border border-[rgba(55,53,47,0.09)] space-y-2">
         <div class="flex flex-col lg:flex-row lg:items-center justify-between gap-2.5">
@@ -1037,6 +1065,96 @@
     document.addEventListener('DOMContentLoaded', async () => {
         await loadStores();
         await loadUsers();
+        await loadQuickOrderRolePermissions();
     });
+
+    const QO_ROLE_LABELS = {
+        SUPER_ADMIN: 'Super Admin (luôn bật)',
+        CS: 'CS Điều phối đơn',
+        STORE_MANAGER: 'Cửa hàng trưởng',
+        STAFF: 'Nhân viên chi nhánh',
+        HQ_AUDITOR: 'Kiểm soát / Auditor',
+        READ_ONLY: 'Chỉ xem (Read-Only)',
+    };
+
+    async function loadQuickOrderRolePermissions() {
+        const box = document.getElementById('qo-role-checkboxes');
+        const summaryEl = document.getElementById('qo-cust-sync-summary');
+        if (!box) return;
+        try {
+            const res = await authFetch('/api/v1/users/quick-order-permissions');
+            if (!res.ok) return;
+            const json = await res.json();
+            const d = (json && json.data) || {};
+            const allRoles = d.all_roles || ['SUPER_ADMIN', 'CS', 'STORE_MANAGER', 'STAFF', 'HQ_AUDITOR', 'READ_ONLY'];
+            const allowed = new Set(d.allowed_roles || ['SUPER_ADMIN', 'CS', 'STORE_MANAGER']);
+            box.innerHTML = allRoles.map(role => {
+                const isLocked = role === 'SUPER_ADMIN';
+                const checked = isLocked || allowed.has(role);
+                return `
+                    <label class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded border border-slate-200 bg-slate-50 cursor-pointer">
+                        <input type="checkbox" class="qo-role-cb" value="${escapeHtml(role)}" ${checked ? 'checked' : ''} ${isLocked ? 'disabled' : ''}>
+                        <span class="font-medium text-[11px]">${escapeHtml(QO_ROLE_LABELS[role] || role)}</span>
+                    </label>
+                `;
+            }).join('');
+
+            const cs = d.customer_sync || {};
+            if (summaryEl) {
+                const bfLabel = cs.backfill_completed
+                    ? 'Hoàn tất backfill (sync mỗi 10 phút)'
+                    : `Đang backfill nền (${Number(cs.backfill_synced_count || 0).toLocaleString('vi-VN')}/${Number(cs.haravan_total_estimate || 0).toLocaleString('vi-VN')})`;
+                summaryEl.textContent = `Danh bạ tìm nhanh: ${Number(cs.active_customers_count || 0).toLocaleString('vi-VN')} khách thật (đã lọc ${Number(cs.decoy_filtered_count || 0).toLocaleString('vi-VN')} decoy) · ${bfLabel}.`;
+            }
+        } catch (e) {
+            if (summaryEl) summaryEl.textContent = 'Không thể tải cấu hình phân quyền Tạo đơn nhanh.';
+        }
+    }
+
+    async function saveQuickOrderRolePermissions() {
+        const cbs = Array.from(document.querySelectorAll('.qo-role-cb'));
+        const selected = cbs.filter(cb => cb.checked).map(cb => cb.value);
+        if (!selected.includes('SUPER_ADMIN')) selected.unshift('SUPER_ADMIN');
+        const btn = document.getElementById('btn-save-qo-roles');
+        if (btn) btn.disabled = true;
+        try {
+            const res = await authFetch('/api/v1/users/quick-order-permissions', {
+                method: 'PATCH',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ allowed_roles: selected }),
+            });
+            const json = await res.json();
+            if (!res.ok || !json.success) {
+                if (typeof showToast === 'function') showToast((json && json.message) || 'Lưu phân quyền thất bại.', 'error');
+                return;
+            }
+            if (typeof showToast === 'function') showToast('Đã lưu phân quyền Tạo đơn nhanh theo Role!', 'success');
+            await loadQuickOrderRolePermissions();
+        } catch (e) {
+            if (typeof showToast === 'function') showToast('Lỗi kết nối: ' + e.message, 'error');
+        } finally {
+            if (btn) btn.disabled = false;
+        }
+    }
+
+    async function triggerCustomerDirectorySync(action) {
+        if (typeof showToast === 'function') showToast('Đang chạy đồng bộ danh bạ khách hàng Haravan...', 'info');
+        try {
+            const res = await authFetch('/api/v1/haravan/customers/sync-trigger', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ action, max_pages: 8 }),
+            });
+            const json = await res.json();
+            if (!res.ok || !json.success) {
+                if (typeof showToast === 'function') showToast((json && json.message) || 'Đồng bộ thất bại.', 'error');
+                return;
+            }
+            if (typeof showToast === 'function') showToast(json.message || 'Đồng bộ khách hàng thành công!', 'success');
+            await loadQuickOrderRolePermissions();
+        } catch (e) {
+            if (typeof showToast === 'function') showToast('Lỗi kết nối: ' + e.message, 'error');
+        }
+    }
 </script>
 {% endblock %}

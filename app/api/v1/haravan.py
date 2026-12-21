@@ -892,4 +892,180 @@ async def list_haravan_inventory_mappings(
     )
 
 
+# ==============================================================================
+# Haravan Customer Directory (Read-Only Sync) & UMP Quick Order Endpoints
+# ==============================================================================
+
+@router.get(
+    "/customers/search",
+    response_model=APIResponse[List[Dict[str, Any]]],
+    summary="Tìm nhanh khách hàng từ danh bạ Haravan & UMP",
+    description="Tra cứu nhanh khách hàng thật (đã lọc bỏ decoy) theo SĐT, họ tên (không phân biệt dấu), email hoặc địa chỉ.",
+)
+async def search_haravan_customers(
+    q: str = Query("", max_length=120, description="Từ khóa tìm kiếm (SĐT, tên, email, địa chỉ)"),
+    limit: int = Query(15, ge=1, le=30, description="Số kết quả tối đa"),
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    from app.modules.haravan.customer_service import haravan_customer_service
+    from app.services.quick_order_service import quick_order_service
+
+    await quick_order_service.require_quick_order_permission(db, current_user)
+    items = await haravan_customer_service.search_customers(db=db, q=q, limit=limit)
+    return APIResponse.ok(
+        data=items,
+        message=f"Tìm thấy {len(items)} khách hàng phù hợp.",
+    )
+
+
+@router.get(
+    "/customers/sync-status",
+    response_model=APIResponse[Dict[str, Any]],
+    summary="Trạng thái đồng bộ khách hàng từ Haravan",
+    description="Theo dõi tiến độ Seed, Background Backfill và Incremental Sync khách hàng Haravan (Chỉ SuperAdmin).",
+)
+async def get_haravan_customer_sync_status(
+    current_user: User = Depends(require_super_admin),
+    db: AsyncSession = Depends(get_db),
+):
+    from app.modules.haravan.customer_service import haravan_customer_service
+
+    status = await haravan_customer_service.get_sync_status(db)
+    return APIResponse.ok(data=status, message="Lấy trạng thái đồng bộ khách hàng Haravan thành công.")
+
+
+@router.post(
+    "/customers/sync-trigger",
+    response_model=APIResponse[Dict[str, Any]],
+    summary="Kích hoạt đồng bộ khách hàng Haravan thủ công",
+    description="Chạy ngay tác vụ seed từ đơn hàng thật, backfill 1 lô từ Haravan API hoặc đồng bộ incremental (Chỉ SuperAdmin).",
+)
+async def trigger_haravan_customer_sync(
+    payload: Optional[Dict[str, Any]] = None,
+    current_user: User = Depends(require_super_admin),
+    db: AsyncSession = Depends(get_db),
+):
+    from app.modules.haravan.customer_service import haravan_customer_service
+    from app.schemas.quick_order import CustomerSyncTriggerRequest
+
+    req = CustomerSyncTriggerRequest(**(payload or {}))
+    if req.action == "seed":
+        res = await haravan_customer_service.seed_customers_from_local_orders(db)
+    elif req.action == "backfill":
+        res = await haravan_customer_service.backfill_batch_from_haravan(db, max_pages=req.max_pages)
+    else:
+        res = await haravan_customer_service.sync_incremental_from_haravan(db, max_pages=req.max_pages)
+    status = await haravan_customer_service.get_sync_status(db)
+    return APIResponse.ok(
+        data={"result": res, "status": status},
+        message=f"Đã hoàn tất đồng bộ khách hàng Haravan ({req.action}).",
+    )
+
+
+@router.get(
+    "/quick-orders/permissions",
+    response_model=APIResponse[Dict[str, Any]],
+    summary="Kiểm tra quyền sử dụng tính năng Tạo đơn nhanh của user hiện tại",
+)
+async def get_my_quick_order_permissions(
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    from app.services.quick_order_service import quick_order_service
+
+    perm = await quick_order_service.get_user_quick_order_permission(db, current_user)
+    return APIResponse.ok(data=perm, message="Lấy quyền tạo đơn nhanh thành công.")
+
+
+@router.get(
+    "/quick-orders/products",
+    response_model=APIResponse[List[Dict[str, Any]]],
+    summary="Tìm nhanh sản phẩm Poppies kèm tồn kho thực tế để tạo đơn nhanh",
+)
+async def search_quick_order_products(
+    q: str = Query("", max_length=120, description="Tên sản phẩm, mã SKU hoặc barcode"),
+    store_code: Optional[str] = Query(None, max_length=32, description="Mã chi nhánh cần xem tồn kho"),
+    limit: int = Query(20, ge=1, le=40),
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    from app.services.quick_order_service import quick_order_service
+
+    perm = await quick_order_service.require_quick_order_permission(db, current_user)
+    effective_store = perm["locked_store_code"] or store_code
+    items = await quick_order_service.search_products_for_quick_order(
+        db=db,
+        q=q,
+        store_code=effective_store,
+        limit=limit,
+    )
+    return APIResponse.ok(data=items, message=f"Tìm thấy {len(items)} sản phẩm.")
+
+
+@router.post(
+    "/quick-orders",
+    response_model=APIResponse[Dict[str, Any]],
+    summary="Tạo đơn hàng nhanh nội bộ trên UMP (không đẩy ra Haravan)",
+)
+async def create_ump_quick_order(
+    payload: Dict[str, Any],
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    from app.schemas.quick_order import QuickOrderCreateRequest
+    from app.services.quick_order_service import quick_order_service
+
+    req = QuickOrderCreateRequest(**payload)
+    created = await quick_order_service.create_quick_order(db=db, payload=req, current_user=current_user)
+    return APIResponse.ok(
+        data=created,
+        message=f"Đã tạo đơn nhanh {created['order_number']} thành công (lưu nội bộ UMP).",
+    )
+
+
+@router.get(
+    "/geo/provinces",
+    response_model=APIResponse[List[Dict[str, Any]]],
+    summary="Danh sách Tỉnh/Thành phố chuẩn Haravan (cache 24h)",
+)
+async def get_haravan_geo_provinces(
+    current_user: User = Depends(get_current_user),
+):
+    from app.modules.haravan.customer_service import haravan_customer_service
+
+    rows = await haravan_customer_service.get_provinces()
+    return APIResponse.ok(data=rows, message="Lấy danh sách Tỉnh/Thành phố thành công.")
+
+
+@router.get(
+    "/geo/districts",
+    response_model=APIResponse[List[Dict[str, Any]]],
+    summary="Danh sách Quận/Huyện theo Tỉnh/Thành phố (cache 24h)",
+)
+async def get_haravan_geo_districts(
+    province_id: int = Query(..., ge=1),
+    current_user: User = Depends(get_current_user),
+):
+    from app.modules.haravan.customer_service import haravan_customer_service
+
+    rows = await haravan_customer_service.get_districts(province_id)
+    return APIResponse.ok(data=rows, message="Lấy danh sách Quận/Huyện thành công.")
+
+
+@router.get(
+    "/geo/wards",
+    response_model=APIResponse[List[Dict[str, Any]]],
+    summary="Danh sách Phường/Xã theo Quận/Huyện (cache 24h)",
+)
+async def get_haravan_geo_wards(
+    district_id: int = Query(..., ge=1),
+    current_user: User = Depends(get_current_user),
+):
+    from app.modules.haravan.customer_service import haravan_customer_service
+
+    rows = await haravan_customer_service.get_wards(district_id)
+    return APIResponse.ok(data=rows, message="Lấy danh sách Phường/Xã thành công.")
+
+
 

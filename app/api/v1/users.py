@@ -89,6 +89,60 @@ async def create_user(
     )
 
 
+@router.get(
+    "/quick-order-permissions",
+    response_model=APIResponse[Dict[str, Any]],
+    summary="Cấu hình phân quyền theo Role cho tính năng Tạo đơn nhanh",
+    description="Xem danh sách vai trò được phép hiển thị và dùng nút Tạo đơn nhanh tại /admin/orders (Chỉ SuperAdmin).",
+)
+async def get_quick_order_role_permissions(
+    current_admin: User = Depends(require_super_admin),
+    db: AsyncSession = Depends(get_db),
+):
+    from app.modules.haravan.customer_service import haravan_customer_service
+    from app.services.quick_order_service import ALL_CONFIGURABLE_ROLES, quick_order_service
+
+    allowed = await quick_order_service.get_allowed_roles(db)
+    sync_status = await haravan_customer_service.get_sync_status(db)
+    return APIResponse.ok(
+        data={
+            "allowed_roles": allowed,
+            "all_roles": list(ALL_CONFIGURABLE_ROLES),
+            "customer_sync": sync_status,
+        },
+        message="Lấy cấu hình phân quyền Tạo đơn nhanh thành công.",
+    )
+
+
+@router.patch(
+    "/quick-order-permissions",
+    response_model=APIResponse[Dict[str, Any]],
+    summary="Cập nhật danh sách Role được phép Tạo đơn nhanh",
+    description="Cho phép SuperAdmin bật/tắt quyền dùng nút Tạo đơn nhanh cho từng Role (SUPER_ADMIN luôn bật).",
+)
+async def update_quick_order_role_permissions(
+    payload: Dict[str, Any],
+    current_admin: User = Depends(require_super_admin),
+    db: AsyncSession = Depends(get_db),
+):
+    from app.schemas.quick_order import QuickOrderPermissionsUpdateRequest
+    from app.services.quick_order_service import ALL_CONFIGURABLE_ROLES, quick_order_service
+
+    req = QuickOrderPermissionsUpdateRequest(**payload)
+    updated = await quick_order_service.update_allowed_roles(
+        db,
+        req.allowed_roles,
+        updated_by=current_admin.username,
+    )
+    return APIResponse.ok(
+        data={
+            "allowed_roles": updated,
+            "all_roles": list(ALL_CONFIGURABLE_ROLES),
+        },
+        message="Đã cập nhật phân quyền Tạo đơn nhanh theo vai trò thành công.",
+    )
+
+
 @router.post(
     "/seed-sample-staff",
     response_model=APIResponse[dict],

@@ -8,6 +8,7 @@ from app.models.sync_log import SyncLog, WebhookAuditLog
 from app.models.user import User, UserRole, RefreshToken, AuditSecurityLog
 from app.models.operational_error import OperationalErrorLog, ErrorSeverity, ErrorStatus
 from app.models.haravan_order import HaravanOrder
+from app.models.haravan_customer import HaravanCustomer, HaravanCustomerSyncSetting
 from app.models.haravan_decoy import HaravanDecoyOrder, HaravanDecoySetting
 from app.models.haravan_inventory import (
     HaravanInventorySyncSetting,
@@ -49,6 +50,8 @@ __all__ = [
     "ErrorSeverity",
     "ErrorStatus",
     "HaravanOrder",
+    "HaravanCustomer",
+    "HaravanCustomerSyncSetting",
     "HaravanDecoySetting",
     "HaravanDecoyOrder",
     "HaravanInventorySyncSetting",
