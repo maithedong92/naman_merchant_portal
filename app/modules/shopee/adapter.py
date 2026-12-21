@@ -109,39 +109,53 @@ class ShopeeMallChannelAdapter(BaseChannelAdapter):
     # ------------------------------------------------------------------
     # 1. Catalog / Menu & Inventory Delegation
     # ------------------------------------------------------------------
-    async def sync_menu(self, store_id: str, db: AsyncSession, **kwargs) -> SyncResult:
+    async def sync_menu(
+        self,
+        store_id: str,
+        partner_store_id: str,
+        db: AsyncSession,
+        **kwargs,
+    ) -> SyncResult:
         try:
-            cat_res = await self.catalog_service.sync_catalog_mappings(db)
+            cat_res = await self.catalog_service.sync_catalog_mappings(
+                db,
+                shop_id=kwargs.get("shop_id"),
+            )
             return SyncResult(
-                success=True,
                 channel_code=self.channel_code,
+                store_id=str(store_id),
+                sync_type="MENU",
+                success=True,
+                total_synced=int(cat_res.get("matched_variants", 0)),
+                failed_count=int(cat_res.get("unmatched_variants", 0)),
                 message=(
-                    f"Shopee Mall catalog sync thành công: {cat_res['matched_variants']}/"
-                    f"{cat_res['total_variants']} variants khớp SKU."
+                    f"Shopee Mall catalog sync thành công: {cat_res.get('matched_variants', 0)}/"
+                    f"{cat_res.get('total_variants', 0)} variants khớp SKU."
                 ),
-                total_items=int(cat_res.get("total_variants", 0)),
-                success_items=int(cat_res.get("matched_variants", 0)),
-                failed_items=int(cat_res.get("unmatched_variants", 0)),
                 details=cat_res,
             )
         except Exception as ex:
             logger.error("Shopee Mall sync_menu failed: %s", ex)
             return SyncResult(
-                success=False,
                 channel_code=self.channel_code,
+                store_id=str(store_id),
+                sync_type="MENU",
+                success=False,
+                total_synced=0,
+                failed_count=1,
                 message=f"Lỗi đồng bộ danh mục Shopee Mall: {ex}",
-                failed_items=1,
             )
 
     async def sync_inventory(
         self,
         store_id: str,
-        items: List[Dict[str, Any]],
+        partner_store_id: str,
+        stock_items: List[Dict[str, Any]],
         db: AsyncSession,
         **kwargs,
     ) -> SyncResult:
         try:
-            skus = [str(it.get("sku") or "").strip() for it in (items or []) if it.get("sku")]
+            skus = [str(it.get("sku") or "").strip() for it in (stock_items or []) if it.get("sku")]
             res = await self.catalog_service.sync_stock(
                 db,
                 dry_run=kwargs.get("dry_run"),
@@ -150,24 +164,28 @@ class ShopeeMallChannelAdapter(BaseChannelAdapter):
                 triggered_by="ADAPTER",
             )
             return SyncResult(
-                success=bool(res.get("success", True)),
                 channel_code=self.channel_code,
+                store_id=str(store_id),
+                sync_type="STOCK",
+                success=bool(res.get("success", True)),
+                total_synced=int(res.get("pushed", 0) if not res.get("dry_run") else res.get("changed", 0)),
+                failed_count=int(res.get("failed", 0)),
                 message=(
                     f"Shopee Mall stock sync ({'DRY-RUN' if res.get('dry_run') else 'LIVE'}): "
                     f"changed={res.get('changed', 0)}, pushed={res.get('pushed', 0)}, failed={res.get('failed', 0)}"
                 ),
-                total_items=int(res.get("changed", 0)),
-                success_items=int(res.get("pushed", 0) if not res.get("dry_run") else res.get("changed", 0)),
-                failed_items=int(res.get("failed", 0)),
                 details=res,
             )
         except Exception as ex:
             logger.error("Shopee Mall sync_inventory failed: %s", ex)
             return SyncResult(
-                success=False,
                 channel_code=self.channel_code,
+                store_id=str(store_id),
+                sync_type="STOCK",
+                success=False,
+                total_synced=0,
+                failed_count=len(stock_items or []) or 1,
                 message=f"Lỗi đồng bộ tồn Shopee Mall: {ex}",
-                failed_items=len(items or []) or 1,
             )
 
     # ------------------------------------------------------------------

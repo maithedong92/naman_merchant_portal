@@ -184,3 +184,74 @@ async def test_price_sync_guardrails_promo_lock_and_partial_failure(db_session: 
     bypass_res = await svc.sync_price(db_session, dry_run=False, skus=["SKU004"], bypass_drop_guard=True)
     assert bypass_res["blocked_anomalies"] == 0
     assert bypass_res["pushed"] == 1
+
+
+@pytest.mark.asyncio
+async def test_shopee_mall_adapter_sync_inventory_and_menu_contract(db_session: AsyncSession, tmp_path, monkeypatch):
+    """ShopeeMallChannelAdapter must satisfy BaseChannelAdapter.sync_inventory & sync_menu signatures and SyncResult."""
+    from app.modules.shopee.adapter import ShopeeMallChannelAdapter
+    from app.schemas.sync import SyncResult
+
+    monkeypatch.setattr("app.modules.shopee.client.SHOPEE_CREDENTIALS_STORE_PATH", tmp_path / "creds.json")
+    monkeypatch.setattr("app.modules.shopee.client.SHOPEE_TOKEN_STORE_PATH", tmp_path / "tokens.json")
+    await _seed_stock_price_env(db_session)
+
+    client = ShopeeMallClient()
+    client.default_shop_id = "555111"
+    client.update_stock = AsyncMock(return_value={"response": {"success_list": [], "failure_list": []}})
+    svc = ShopeeCatalogPriceStockService(client=client)
+    await svc.update_settings(db_session, {"shop_id": "555111", "source_store_codes": ["10008", "10006"]})
+
+    adapter = ShopeeMallChannelAdapter(client=client, catalog_service=svc)
+
+    # 1. BaseChannelAdapter.sync_inventory call signature (as called by poppies_channel_push & cross_channel_stock_service)
+    inv_res = await adapter.sync_inventory(
+        store_id="st-10008",
+        partner_store_id="10008",
+        stock_items=[{"sku": "SKU001", "available_stock": 7, "is_out_of_stock": False}],
+        db=db_session,
+    )
+    assert isinstance(inv_res, SyncResult)
+    assert inv_res.channel_code == "SHOPEE"
+    assert inv_res.store_id == "st-10008"
+    assert inv_res.sync_type == "STOCK"
+    assert inv_res.success is True
+    assert inv_res.total_synced >= 1
+    assert inv_res.failed_count == 0
+
+    # 2. BaseChannelAdapter.sync_menu call signature (success path)
+    svc.sync_catalog_mappings = AsyncMock(
+        return_value={"total_variants": 12, "matched_variants": 10, "unmatched_variants": 2}
+    )
+    menu_res = await adapter.sync_menu(
+        store_id="st-10008",
+        partner_store_id="10008",
+        db=db_session,
+    )
+    assert isinstance(menu_res, SyncResult)
+    assert menu_res.channel_code == "SHOPEE"
+    assert menu_res.store_id == "st-10008"
+    assert menu_res.sync_type == "MENU"
+    assert menu_res.success is True
+    assert menu_res.total_synced == 10
+    assert menu_res.failed_count == 2
+
+    # 3. Error paths still return valid SyncResult without Pydantic ValidationError
+    svc.sync_catalog_mappings = AsyncMock(side_effect=RuntimeError("OAuth missing"))
+    menu_err = await adapter.sync_menu(store_id="st-10008", partner_store_id="10008", db=db_session)
+    assert isinstance(menu_err, SyncResult)
+    assert menu_err.success is False
+    assert menu_err.sync_type == "MENU"
+    assert menu_err.failed_count == 1
+
+    svc.sync_stock = AsyncMock(side_effect=RuntimeError("API down"))
+    inv_err = await adapter.sync_inventory(
+        store_id="st-10008",
+        partner_store_id="10008",
+        stock_items=[{"sku": "SKU001"}],
+        db=db_session,
+    )
+    assert isinstance(inv_err, SyncResult)
+    assert inv_err.success is False
+    assert inv_err.sync_type == "STOCK"
+    assert inv_err.failed_count == 1
