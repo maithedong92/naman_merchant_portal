@@ -449,46 +449,74 @@ class HaravanCustomerService:
         await db.commit()
         return upserted_real, decoy_cnt, len(seen_in_batch)
 
-    async def seed_customers_from_local_orders(self, db: AsyncSession, batch_size: int = 1000) -> Dict[str, Any]:
+    async def seed_customers_from_local_orders(self, db: AsyncSession, batch_size: int = 2000) -> Dict[str, Any]:
         """
         Immediately build customer directory from real historical `haravan_orders (is_decoy=false)`
-        so staff have ~10,000+ active Nam An customers available for Quick Search right away.
+        using fast keyset pagination (`id > last_id`) and minimal JSON sub-fields so 60k+ orders
+        seed in a few seconds without hitting Postgres statement_timeout or high OFFSET scans.
         """
         decoy_phones, decoy_order_ids = await self._load_decoy_sets(db)
         aggregated: Dict[str, Dict[str, Any]] = {}
-        offset = 0
+        last_seen_id: Optional[str] = None
         scanned_orders = 0
 
+        is_pg = (
+            getattr(getattr(getattr(db, "bind", None), "dialect", None), "name", None)
+            == "postgresql"
+        )
+
         while True:
-            rows = (
-                await db.execute(
-                    select(
-                        HaravanOrder.id,
-                        HaravanOrder.order_number,
-                        HaravanOrder.customer_name,
-                        HaravanOrder.customer_phone,
-                        HaravanOrder.total_price,
-                        HaravanOrder.haravan_created_at,
-                        HaravanOrder.payload,
-                    )
-                    .where(HaravanOrder.is_decoy.is_(False))
-                    .order_by(HaravanOrder.haravan_created_at.desc().nullslast())
-                    .offset(offset)
-                    .limit(batch_size)
+            if is_pg:
+                stmt = select(
+                    HaravanOrder.id,
+                    HaravanOrder.order_number,
+                    HaravanOrder.customer_name,
+                    HaravanOrder.customer_phone,
+                    HaravanOrder.total_price,
+                    HaravanOrder.haravan_created_at,
+                    HaravanOrder.payload["customer"].label("cust_json"),
+                    HaravanOrder.payload["shipping_address"].label("ship_json"),
+                    HaravanOrder.payload["billing_address"].label("bill_json"),
                 )
-            ).all()
+            else:
+                stmt = select(
+                    HaravanOrder.id,
+                    HaravanOrder.order_number,
+                    HaravanOrder.customer_name,
+                    HaravanOrder.customer_phone,
+                    HaravanOrder.total_price,
+                    HaravanOrder.haravan_created_at,
+                    HaravanOrder.payload,
+                )
+
+            stmt = stmt.where(HaravanOrder.is_decoy.is_(False))
+            if last_seen_id is not None:
+                stmt = stmt.where(HaravanOrder.id > last_seen_id)
+            stmt = stmt.order_by(HaravanOrder.id.asc()).limit(batch_size)
+
+            rows = (await db.execute(stmt)).all()
             if not rows:
                 break
             scanned_orders += len(rows)
-            offset += len(rows)
+            last_seen_id = str(rows[-1][0])
 
-            for oid, order_number, cust_name, cust_phone, total_price, created_at, payload in rows:
+            for row_tuple in rows:
+                if is_pg:
+                    oid, order_number, cust_name, cust_phone, total_price, created_at, cust_raw, ship_raw, bill_raw = row_tuple
+                    cust_obj = cust_raw if isinstance(cust_raw, dict) else {}
+                    ship_addr = normalize_address_entry(ship_raw)
+                    bill_addr = normalize_address_entry(bill_raw)
+                    pl_email = None
+                else:
+                    oid, order_number, cust_name, cust_phone, total_price, created_at, payload = row_tuple
+                    pl = payload if isinstance(payload, dict) else {}
+                    cust_obj = pl.get("customer") if isinstance(pl.get("customer"), dict) else {}
+                    ship_addr = normalize_address_entry(pl.get("shipping_address"))
+                    bill_addr = normalize_address_entry(pl.get("billing_address"))
+                    pl_email = pl.get("email")
+
                 if str(oid) in decoy_order_ids:
                     continue
-                pl = payload if isinstance(payload, dict) else {}
-                cust_obj = pl.get("customer") if isinstance(pl.get("customer"), dict) else {}
-                ship_addr = normalize_address_entry(pl.get("shipping_address"))
-                bill_addr = normalize_address_entry(pl.get("billing_address"))
                 best_addr = ship_addr or bill_addr
 
                 raw_phone = (
@@ -508,7 +536,7 @@ class HaravanCustomerService:
                 fn, ln, parsed_name = _extract_customer_full_name(cust_obj, best_addr)
                 if parsed_name == "Khách hàng" and cust_name:
                     parsed_name = str(cust_name).strip()
-                email = str(cust_obj.get("email") or pl.get("email") or "").strip().lower() or None
+                email = str(cust_obj.get("email") or pl_email or "").strip().lower() or None
                 price_val = float(total_price or 0.0)
 
                 ent = aggregated.get(agg_key)
@@ -531,6 +559,18 @@ class HaravanCustomerService:
                 else:
                     ent["orders_count"] += 1
                     ent["total_spent"] += price_val
+                    if created_at and (ent["last_order_at"] is None or created_at > ent["last_order_at"]):
+                        ent["last_order_at"] = created_at
+                        ent["last_order_name"] = order_number
+                        ent["last_order_id"] = str(oid)
+                        if ship_addr:
+                            ent["addresses"].insert(0, ship_addr)
+                        elif bill_addr:
+                            ent["addresses"].insert(0, bill_addr)
+                    elif ship_addr and len(ent["addresses"]) < MAX_CUSTOMER_ADDRESSES:
+                        ent["addresses"].append(ship_addr)
+                    elif bill_addr and len(ent["addresses"]) < MAX_CUSTOMER_ADDRESSES:
+                        ent["addresses"].append(bill_addr)
                     if not ent["phone"] and norm_phone:
                         ent["phone"] = norm_phone
                         ent["phone_raw"] = str(raw_phone or "").strip() or None
@@ -538,10 +578,6 @@ class HaravanCustomerService:
                         ent["email"] = email
                     if ent["full_name"] == "Khách hàng" and parsed_name != "Khách hàng":
                         ent["full_name"] = parsed_name
-                    if ship_addr:
-                        ent["addresses"].append(ship_addr)
-                    elif bill_addr:
-                        ent["addresses"].append(bill_addr)
 
         # Merge entries sharing the same phone when one had hrv_cid and another did not
         by_phone_cid: Dict[str, str] = {}
@@ -568,6 +604,7 @@ class HaravanCustomerService:
 
         created_cnt = 0
         updated_cnt = 0
+        pending_writes = 0
         for ent in aggregated.values():
             cid = ent["haravan_customer_id"]
             ph = ent["phone"]
@@ -633,6 +670,10 @@ class HaravanCustomerService:
                     addresses=row.addresses,
                 )
                 updated_cnt += 1
+            pending_writes += 1
+            if pending_writes >= 1000:
+                await db.commit()
+                pending_writes = 0
 
         setting = await self.get_or_create_settings(db)
         setting.last_seeded_at = now_utc
