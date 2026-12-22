@@ -275,8 +275,36 @@ class SyncMonitorService:
                             "items_sample": (trimmed_sample or [])[:10],
                         },
                     )
-                    if inc is not None:
+                    if inc is not None and getattr(inc, "id", None):
                         incident_id = str(inc.id)
+                    elif db is not None and session is db:
+                        # Caller's DB connection may have timed out during a long HTTP batch;
+                        # guarantee zero-leak by persisting via an isolated fresh session.
+                        async with AsyncSessionLocal() as retry_db:
+                            inc_retry = await error_service.log_error(
+                                db=retry_db,
+                                module=module_name,
+                                error_code=err_code,
+                                message=inc_msg[:1800],
+                                severity=eff_severity,
+                                endpoint=endpoint or f"sync:{canon_ch.lower()}:{canon_type.lower()}",
+                                request_payload={
+                                    "channel_code": canon_ch,
+                                    "store_code": store_code,
+                                    "sync_type": canon_type,
+                                    "status": canon_status,
+                                    "error_source": eff_err_source,
+                                    "sku": eff_sku,
+                                    "sku_count": int(sku_count or 0),
+                                    "success_count": int(success_count or 0),
+                                    "failed_count": int(failed_count or 0),
+                                    "trigger_source": trigger_source,
+                                    "items_sample": (trimmed_sample or [])[:10],
+                                },
+                            )
+                            await retry_db.commit()
+                            if inc_retry is not None and getattr(inc_retry, "id", None):
+                                incident_id = str(inc_retry.id)
                 except Exception as inc_ex:
                     logger.error("SyncMonitorService failed to write OperationalErrorLog: %s", inc_ex)
 
@@ -369,14 +397,11 @@ class SyncMonitorService:
             seen_shops.add(eff_sid)
             shops.append((str(st.code), str(eff_sid)))
 
-        checked_items = 0
-        drifted_items: List[Dict[str, Any]] = []
-        banned_items: List[Dict[str, Any]] = []
-        api_errors: List[str] = []
-
+        # Build lightweight in-memory lookup & close read transaction BEFORE long HTTP scan
+        # so PostgreSQL never hits idle_in_transaction_session_timeout (~60s).
+        shop_item_lookups: Dict[str, Dict[int, Tuple[str, str, float, float, float]]] = {}
         for st_code, sid in shops:
-            # Map item_id -> (Product, expected_price, raw_erp_price, conv_rate)
-            item_lookup: Dict[int, Tuple[Product, float, float, float]] = {}
+            item_lookup: Dict[int, Tuple[str, str, float, float, float]] = {}
             for p in products:
                 m = map_by_pid.get(str(p.id))
                 m_enabled = (
@@ -419,7 +444,21 @@ class SyncMonitorService:
                 exp_p = float(round(compute_channel_sale_price(raw_p, conv)))
                 if exp_p < 1000:
                     continue
-                item_lookup[iid] = (p, exp_p, raw_p, conv)
+                item_lookup[iid] = (str(p.sku), str(p.name or ""), exp_p, raw_p, conv)
+            shop_item_lookups[sid] = item_lookup
+
+        try:
+            await db.rollback()
+        except Exception:
+            pass
+
+        checked_items = 0
+        drifted_items: List[Dict[str, Any]] = []
+        banned_items: List[Dict[str, Any]] = []
+        api_errors: List[str] = []
+
+        for st_code, sid in shops:
+            item_lookup = shop_item_lookups.get(sid) or {}
 
             all_iids = list(item_lookup.keys())
             for offset in range(0, len(all_iids), 50):
@@ -438,12 +477,12 @@ class SyncMonitorService:
                         if not found:
                             continue
                         checked_items += 1
-                        p, exp_p, raw_p, conv = found
+                        p_sku, p_name, exp_p, raw_p, conv = found
                         item_status = str(it.get("item_status") or "").upper()
                         if item_status == "BANNED":
                             banned_items.append({
-                                "sku": p.sku,
-                                "name": p.name,
+                                "sku": p_sku,
+                                "name": p_name,
                                 "store_code": st_code,
                                 "shop_id": sid,
                                 "item_id": iid,
@@ -479,8 +518,8 @@ class SyncMonitorService:
                                 reason_vi = f"Giá live ShopeeMart ({live_p:,.0f}đ) lệch {diff:+,.0f}đ so với Poppies ({exp_p:,.0f}đ)"
                             diff_pct = round((diff / exp_p) * 100.0, 1) if exp_p > 0 else 0.0
                             drifted_items.append({
-                                "sku": p.sku,
-                                "name": p.name,
+                                "sku": p_sku,
+                                "name": p_name,
                                 "store_code": st_code,
                                 "shop_id": sid,
                                 "item_id": iid,
