@@ -400,7 +400,7 @@ def test_scan_shopeemart_price_drift_handles_orm_channel_product_mapping():
                     base_price=126900.0,
                     conversion_rate=2.0,
                     is_active=True,
-                    metadata_json={"shopee_item_id_by_shop": {"1601428430": 123456}},
+                    metadata_json={"shopee_items_by_shop": {"1601428430": 123456}},
                 )
                 cpm = ChannelProductMapping(
                     id="cpm-1",

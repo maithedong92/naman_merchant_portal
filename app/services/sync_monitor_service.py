@@ -387,8 +387,16 @@ class SyncMonitorService:
                 if not m_enabled:
                     continue
                 meta = p.metadata_json if isinstance(p.metadata_json, dict) else {}
-                by_shop = meta.get("shopee_item_id_by_shop") if isinstance(meta.get("shopee_item_id_by_shop"), dict) else {}
-                raw_iid = by_shop.get(sid)
+                by_shop = (
+                    meta.get("shopee_items_by_shop")
+                    if isinstance(meta.get("shopee_items_by_shop"), dict)
+                    else (
+                        meta.get("shopee_item_id_by_shop")
+                        if isinstance(meta.get("shopee_item_id_by_shop"), dict)
+                        else {}
+                    )
+                )
+                raw_iid = by_shop.get(sid) or (meta.get("shopee_item_id") if str(meta.get("shopee_shop_id") or "") == sid else None)
                 if not raw_iid:
                     continue
                 try:
