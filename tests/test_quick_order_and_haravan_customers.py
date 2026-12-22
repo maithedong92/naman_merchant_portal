@@ -461,6 +461,8 @@ def test_quick_order_templates_tailwind_css_validity():
     custom_ok = {
         "qo-fab",
         "qo-fab-kbd",
+        "qo-fab-grip",
+        "is-dragging",
         "qo-modal-backdrop",
         "qo-modal-shell",
         "qo-modal-body",

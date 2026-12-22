@@ -552,13 +552,32 @@
         font-weight: 700;
         box-shadow: 0 14px 28px -6px rgba(5, 150, 105, 0.45), 0 4px 10px -2px rgba(15, 23, 42, 0.14);
         border: 1px solid rgba(255, 255, 255, 0.22);
-        cursor: pointer;
+        cursor: grab;
+        user-select: none;
+        -webkit-user-select: none;
+        touch-action: none;
         transition: transform 0.18s cubic-bezier(0.16, 1, 0.3, 1), box-shadow 0.18s ease, filter 0.18s ease;
     }
     .qo-fab:hover {
         transform: translateY(-2px);
         box-shadow: 0 18px 34px -6px rgba(5, 150, 105, 0.52), 0 6px 14px -2px rgba(15, 23, 42, 0.18);
         filter: brightness(1.04);
+    }
+    .qo-fab.is-dragging {
+        cursor: grabbing;
+        transition: none;
+        transform: scale(1.03);
+        box-shadow: 0 22px 42px -8px rgba(5, 150, 105, 0.58), 0 8px 18px -4px rgba(15, 23, 42, 0.24);
+    }
+    .qo-fab-grip {
+        display: inline-flex;
+        align-items: center;
+        opacity: 0.65;
+        margin-right: -0.15rem;
+    }
+    .qo-fab:hover .qo-fab-grip,
+    .qo-fab.is-dragging .qo-fab-grip {
+        opacity: 1;
     }
     .qo-fab.hidden {
         display: none !important;
@@ -1587,14 +1606,20 @@
     </div>
 </div>
 
-<!-- Floating Action Button: Tạo Đơn Nhanh Nội Bộ UMP (RBAC-gated) -->
+<!-- Floating Action Button: Tạo Đơn Nhanh Nội Bộ UMP (RBAC-gated, Draggable) -->
 <button
     id="btn-quick-order-fab"
     type="button"
-    onclick="openQuickOrderModal()"
     class="qo-fab hidden no-print"
-    title="Tạo đơn hàng nhanh nội bộ UMP (Phím tắt: Alt+N)"
+    title="Kéo để di chuyển · Nhấn để tạo đơn hàng nhanh nội bộ UMP (Phím tắt: Alt+N)"
 >
+    <span class="qo-fab-grip" aria-hidden="true">
+        <svg class="w-3.5 h-3.5" fill="currentColor" viewBox="0 0 16 16">
+            <circle cx="5.5" cy="4" r="1.15"/><circle cx="10.5" cy="4" r="1.15"/>
+            <circle cx="5.5" cy="8" r="1.15"/><circle cx="10.5" cy="8" r="1.15"/>
+            <circle cx="5.5" cy="12" r="1.15"/><circle cx="10.5" cy="12" r="1.15"/>
+        </svg>
+    </span>
     <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
         <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2.5" d="M12 4v16m8-8H4"/>
     </svg>
@@ -8911,7 +8936,13 @@
             qoState.lockedStoreCode = d.locked_store_code || null;
 
             const fab = document.getElementById('btn-quick-order-fab');
-            if (fab) fab.classList.toggle('hidden', !qoState.canCreate);
+            if (fab) {
+                fab.classList.toggle('hidden', !qoState.canCreate);
+                initQuickOrderFabDrag(fab);
+                if (qoState.canCreate) {
+                    applySavedQuickOrderFabPosition(fab);
+                }
+            }
 
             const modal = document.getElementById('quick-order-modal');
             if (!qoState.canCreate && modal && !modal.classList.contains('hidden')) {
@@ -8968,6 +8999,142 @@
             custDd.classList.add('hidden');
         }
     });
+
+    const QO_FAB_POS_STORAGE_KEY = 'ump_quick_order_fab_pos_v1';
+    const qoFabDragState = {
+        initialized: false,
+        dragging: false,
+        moved: false,
+        suppressClick: false,
+        pointerId: null,
+        startX: 0,
+        startY: 0,
+        origLeft: 0,
+        origTop: 0,
+    };
+
+    function _qoFabReadSavedPos() {
+        try {
+            const raw = window.localStorage.getItem(QO_FAB_POS_STORAGE_KEY);
+            if (!raw) return null;
+            const parsed = JSON.parse(raw);
+            if (parsed && Number.isFinite(parsed.left) && Number.isFinite(parsed.top)) {
+                return { left: Number(parsed.left), top: Number(parsed.top) };
+            }
+        } catch (_) {}
+        return null;
+    }
+
+    function _qoFabSavePos(left, top) {
+        try {
+            window.localStorage.setItem(
+                QO_FAB_POS_STORAGE_KEY,
+                JSON.stringify({ left: Math.round(left), top: Math.round(top) })
+            );
+        } catch (_) {}
+    }
+
+    function _qoFabClampAndPlace(fab, left, top) {
+        const margin = 12;
+        const rect = fab.getBoundingClientRect();
+        const width = rect.width || fab.offsetWidth || 180;
+        const height = rect.height || fab.offsetHeight || 44;
+        const maxLeft = Math.max(margin, window.innerWidth - width - margin);
+        const maxTop = Math.max(margin, window.innerHeight - height - margin);
+        const clampedLeft = Math.min(Math.max(margin, left), maxLeft);
+        const clampedTop = Math.min(Math.max(margin, top), maxTop);
+        fab.style.left = `${clampedLeft}px`;
+        fab.style.top = `${clampedTop}px`;
+        fab.style.right = 'auto';
+        fab.style.bottom = 'auto';
+        return { left: clampedLeft, top: clampedTop };
+    }
+
+    function applySavedQuickOrderFabPosition(fab) {
+        if (!fab || fab.classList.contains('hidden')) return;
+        const saved = _qoFabReadSavedPos();
+        if (!saved) return;
+        _qoFabClampAndPlace(fab, saved.left, saved.top);
+    }
+
+    function initQuickOrderFabDrag(fab) {
+        if (!fab || qoFabDragState.initialized) return;
+        qoFabDragState.initialized = true;
+
+        fab.addEventListener('pointerdown', (e) => {
+            if (e.pointerType === 'mouse' && e.button !== 0) return;
+            const rect = fab.getBoundingClientRect();
+            qoFabDragState.dragging = true;
+            qoFabDragState.moved = false;
+            qoFabDragState.pointerId = e.pointerId;
+            qoFabDragState.startX = e.clientX;
+            qoFabDragState.startY = e.clientY;
+            qoFabDragState.origLeft = rect.left;
+            qoFabDragState.origTop = rect.top;
+            try {
+                fab.setPointerCapture(e.pointerId);
+            } catch (_) {}
+        });
+
+        fab.addEventListener('pointermove', (e) => {
+            if (!qoFabDragState.dragging || e.pointerId !== qoFabDragState.pointerId) return;
+            const dx = e.clientX - qoFabDragState.startX;
+            const dy = e.clientY - qoFabDragState.startY;
+            if (!qoFabDragState.moved) {
+                if (Math.hypot(dx, dy) < 5) return;
+                qoFabDragState.moved = true;
+                fab.classList.add('is-dragging');
+            }
+            _qoFabClampAndPlace(fab, qoFabDragState.origLeft + dx, qoFabDragState.origTop + dy);
+        });
+
+        const finishDrag = (e) => {
+            if (!qoFabDragState.dragging || e.pointerId !== qoFabDragState.pointerId) return;
+            const wasMoved = qoFabDragState.moved;
+            qoFabDragState.dragging = false;
+            qoFabDragState.moved = false;
+            qoFabDragState.pointerId = null;
+            fab.classList.remove('is-dragging');
+            try {
+                if (fab.hasPointerCapture(e.pointerId)) {
+                    fab.releasePointerCapture(e.pointerId);
+                }
+            } catch (_) {}
+            if (wasMoved) {
+                const rect = fab.getBoundingClientRect();
+                const finalPos = _qoFabClampAndPlace(fab, rect.left, rect.top);
+                _qoFabSavePos(finalPos.left, finalPos.top);
+                qoFabDragState.suppressClick = true;
+                setTimeout(() => {
+                    qoFabDragState.suppressClick = false;
+                }, 0);
+            }
+        };
+
+        fab.addEventListener('pointerup', finishDrag);
+        fab.addEventListener('pointercancel', finishDrag);
+
+        fab.addEventListener('click', (e) => {
+            if (qoFabDragState.suppressClick) {
+                e.preventDefault();
+                e.stopPropagation();
+                qoFabDragState.suppressClick = false;
+                return;
+            }
+            openQuickOrderModal();
+        });
+
+        window.addEventListener('resize', () => {
+            if (fab.classList.contains('hidden')) return;
+            if (fab.style.left && fab.style.top) {
+                const left = parseFloat(fab.style.left);
+                const top = parseFloat(fab.style.top);
+                if (Number.isFinite(left) && Number.isFinite(top)) {
+                    _qoFabClampAndPlace(fab, left, top);
+                }
+            }
+        });
+    }
 
     async function openQuickOrderModal() {
         if (!qoState.canCreate) return;
