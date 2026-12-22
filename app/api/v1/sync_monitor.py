@@ -19,9 +19,10 @@ class PriceDriftScanRequest(BaseModel):
 
 
 class RetrySkuPriceRequest(BaseModel):
-    channel_code: str = Field(default="SHOPEEMART", description="Mã kênh cần đẩy lại giá (SHOPEEMART, GRAB, SHOPEEFOOD, SHOPEE)")
+    channel_code: str = Field(default="SHOPEEMART", description="Mã kênh cần đẩy lại giá (SHOPEEMART, GRAB, SHOPEEFOOD, SHOPEE, HARAVAN)")
     sku: str = Field(..., min_length=2, max_length=64, description="Mã SKU cần đồng bộ lại")
     store_code: Optional[str] = Field(None, description="Mã chi nhánh cụ thể (bỏ trống = toàn bộ chi nhánh)")
+    item_id: Optional[int] = Field(None, description="ID sản phẩm/biến thể cụ thể (VD: variant_id trên Haravan)")
 
 
 @router.get(
@@ -117,6 +118,7 @@ async def retry_sku_price_endpoint(
         channel_code=payload.channel_code,
         sku=payload.sku,
         store_code=payload.store_code,
+        item_id=payload.item_id,
         actor_username=ctx.username,
     )
     return APIResponse.ok(

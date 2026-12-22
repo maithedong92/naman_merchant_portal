@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
 import logging
+import re
 import time
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -260,6 +261,42 @@ def clear_promo_price_lock(
     except Exception:
         pass
     return True
+
+
+_HARAVAN_WEIGHT_TITLE_RE = re.compile(
+    r"^\s*(\d+(?:[.,]\d+)?)\s*(kg|ký|ky|g|gr|gam|gram)\s*$",
+    re.IGNORECASE,
+)
+_KG_UNIT_TOKENS = frozenset({"KG", "KÝ", "KY", "KILOGRAM"})
+
+
+def parse_haravan_variant_weight_kg(
+    variant_title: Optional[str],
+    unit: Optional[str],
+) -> Optional[float]:
+    """
+    For KG-priced ERP products sold on Haravan as weight variants (e.g. `100G`, `250G`, `300G`, `500G`, `1KG`),
+    extract the exact KG multiplier from `variant_title`. Returns None for non-KG items or non-weight titles.
+    """
+    u_norm = str(unit or "").strip().upper()
+    if u_norm not in _KG_UNIT_TOKENS:
+        return None
+    vt = str(variant_title or "").strip()
+    if not vt or vt.lower() == "default title":
+        return None
+    m = _HARAVAN_WEIGHT_TITLE_RE.match(vt)
+    if not m:
+        return None
+    try:
+        num = float(m.group(1).replace(",", "."))
+    except ValueError:
+        return None
+    if num <= 0:
+        return None
+    unit_tok = m.group(2).lower()
+    if unit_tok in ("g", "gr", "gam", "gram"):
+        return round(num / 1000.0, 6)
+    return round(num, 6)
 
 
 def _normalize_module_for_incident(channel_code: str) -> str:
@@ -915,7 +952,7 @@ class SyncMonitorService:
             product_ids=[str(p.id) for p in products],
         )
 
-        sku_lookup: Dict[str, Tuple[str, float, float, float]] = {}
+        sku_lookup: Dict[str, Tuple[str, str, float, float, float]] = {}
         for p in products:
             m = map_by_pid.get(str(p.id))
             m_custom = (
@@ -931,8 +968,13 @@ class SyncMonitorService:
             conv = float(getattr(p, "conversion_rate", 1.0) or 1.0)
             if raw_p < 1000:
                 continue
-            # Website sells by ERP unit (1x) OR occasionally by pack (conv_rate)
-            sku_lookup[str(p.sku).strip()] = (str(p.name or ""), float(round(raw_p)), float(round(compute_channel_sale_price(raw_p, conv))), conv)
+            sku_lookup[str(p.sku).strip()] = (
+                str(p.name or ""),
+                str(getattr(p, "unit", "") or ""),
+                float(round(raw_p)),
+                float(round(compute_channel_sale_price(raw_p, conv))),
+                conv,
+            )
 
         try:
             await db.rollback()
@@ -974,28 +1016,38 @@ class SyncMonitorService:
                     except (TypeError, ValueError):
                         continue
                     checked_items += 1
-                    p_name, exp_unit_p, exp_pack_p, conv = found
-                    # Haravan sells weight items by 1 KG (exp_unit_p) or by pack (exp_pack_p)
-                    if abs(live_p - exp_unit_p) < 100.0 or (conv != 1.0 and abs(live_p - exp_pack_p) < 100.0):
-                        continue
-                    diff = live_p - exp_unit_p
-                    diff_pct = round((diff / exp_unit_p) * 100.0, 1) if exp_unit_p > 0 else 0.0
+                    p_name, p_unit, exp_unit_p, exp_pack_p, conv = found
+                    v_title = str(v.get("title") or "").strip()
+                    weight_kg = parse_haravan_variant_weight_kg(v_title, p_unit)
+                    if weight_kg is not None:
+                        exp_p = float(round(exp_unit_p * weight_kg))
+                        if exp_p < 1000.0 or abs(live_p - exp_p) < 100.0:
+                            continue
+                    else:
+                        exp_p = exp_unit_p
+                        if abs(live_p - exp_unit_p) < 100.0 or (conv != 1.0 and abs(live_p - exp_pack_p) < 100.0):
+                            continue
+                    diff = live_p - exp_p
+                    diff_pct = round((diff / exp_p) * 100.0, 1) if exp_p > 0 else 0.0
+                    weight_note = f" (quy đổi biến thể {v_title} = {exp_unit_p:,.0f}đ × {weight_kg:g})" if weight_kg is not None else ""
                     drifted_items.append({
                         "channel_code": "HARAVAN",
                         "sku": sku,
                         "name": p_name or hp_title,
+                        "variant_title": v_title,
+                        "weight_factor": weight_kg if weight_kg is not None else 1.0,
                         "store_code": "WEB",
                         "shop_id": "HARAVAN",
                         "item_id": vid,
-                        "expected_price": exp_unit_p,
+                        "expected_price": exp_p,
                         "live_price": live_p,
                         "live_current_price": live_p,
                         "diff_vnd": round(diff),
                         "diff_pct": diff_pct,
-                        "conversion_rate": conv,
+                        "conversion_rate": weight_kg if weight_kg is not None else conv,
                         "error_source": "PRICE_DRIFT",
-                        "reason_vi": f"Giá live Website Haravan ({live_p:,.0f}đ) lệch {diff:+,.0f}đ so với Poppies ({exp_unit_p:,.0f}đ)",
-                        "can_retry_price": False,
+                        "reason_vi": f"Giá live Website Haravan ({live_p:,.0f}đ) lệch {diff:+,.0f}đ so với Poppies ({exp_p:,.0f}đ){weight_note}",
+                        "can_retry_price": True,
                     })
         except Exception as ex:
             api_errors.append(f"Haravan API: {str(ex)[:200]}")
@@ -1324,10 +1376,14 @@ class SyncMonitorService:
         channel_code: str,
         sku: str,
         store_code: Optional[str] = None,
+        item_id: Optional[int] = None,
         actor_username: str = "ADMIN",
     ) -> Dict[str, Any]:
         """Force-push current Poppies price & stock for a single SKU on a target channel and record exact outcome."""
-        from app.services.poppies_channel_push import propagate_skus_to_external_channel
+        from app.services.poppies_channel_push import (
+            load_channel_governance_for_products,
+            propagate_skus_to_external_channel,
+        )
 
         started = time.monotonic()
         clean_sku = str(sku or "").strip()
@@ -1335,21 +1391,80 @@ class SyncMonitorService:
         branch = store_code.strip() if store_code and store_code.strip().upper() not in ("ALL", "WEB", "MALL") else None
 
         if canon_ch == "HARAVAN":
-            return {
-                "event_id": None,
-                "incident_id": None,
-                "channel_code": canon_ch,
-                "sku": clean_sku,
-                "store_code": "WEB",
-                "status": "BLOCKED",
-                "error_source": "PRICE_DRIFT",
-                "error_source_label": "Haravan chỉ đồng bộ tồn kho từ UMP",
-                "suggestion_vi": "Cập nhật giá bán trực tiếp trên Haravan hoặc chạy đồng bộ giá từ Poppies.",
-                "summaries": [],
-                "duration_ms": int((time.monotonic() - started) * 1000),
-            }
+            from app.models.haravan_inventory import HaravanVariantMapping
+            from app.modules.haravan.client import HaravanClient
 
-        if canon_ch == "SHOPEE":
+            prod = (await db.execute(select(Product).where(Product.sku == clean_sku))).scalar_one_or_none()
+            if prod is None:
+                summaries = [{"channel_code": "HARAVAN", "store_code": "WEB", "success": False, "message": f"Không tìm thấy SKU {clean_sku} trong UMP."}]
+            else:
+                _, has_pp, map_by_pid = await load_channel_governance_for_products(
+                    db=db, raw_channel_code="WEB", product_ids=[str(prod.id)]
+                )
+                cpm = map_by_pid.get(str(prod.id))
+                m_custom = (cpm.get("custom_price") if isinstance(cpm, dict) else getattr(cpm, "custom_price", None)) if cpm is not None else None
+                raw_p = float(m_custom) if (has_pp and m_custom is not None and float(m_custom) > 0) else float(prod.base_price or 0.0)
+                p_unit = str(getattr(prod, "unit", "") or "")
+
+                target_vids: List[Tuple[int, str]] = []
+                if item_id:
+                    target_vids.append((int(item_id), ""))
+                else:
+                    vmaps = (
+                        await db.execute(
+                            select(HaravanVariantMapping).where(
+                                HaravanVariantMapping.sku == clean_sku,
+                                HaravanVariantMapping.is_published == True,
+                            )
+                        )
+                    ).scalars().all()
+                    target_vids = [(int(vm.haravan_variant_id), str(vm.variant_title or "")) for vm in vmaps]
+
+                summaries = []
+                if not target_vids:
+                    summaries.append({"channel_code": "HARAVAN", "store_code": "WEB", "success": False, "message": f"Không tìm thấy variant Haravan nào đang đăng cho SKU {clean_sku}."})
+                else:
+                    client = HaravanClient()
+                    try:
+                        for vid, cached_vtitle in target_vids:
+                            try:
+                                live_v = await client.get_variant(vid)
+                                vtitle = str(live_v.get("title") or cached_vtitle or "").strip()
+                                w_kg = parse_haravan_variant_weight_kg(vtitle, p_unit)
+                                target_p = float(round(raw_p * w_kg)) if w_kg is not None else float(round(raw_p))
+                                if target_p < 1000.0:
+                                    summaries.append({
+                                        "channel_code": "HARAVAN",
+                                        "store_code": "WEB",
+                                        "variant_id": vid,
+                                        "success": False,
+                                        "message": f"UMP chặn giá bất thường (< 1.000đ) cho variant #{vid} ({vtitle}): {target_p:,.0f}đ",
+                                    })
+                                    continue
+                                await client.update_variant_price(vid, target_p)
+                                summaries.append({
+                                    "channel_code": "HARAVAN",
+                                    "store_code": "WEB",
+                                    "variant_id": vid,
+                                    "variant_title": vtitle,
+                                    "target_price": target_p,
+                                    "success": True,
+                                    "message": f"Đã cập nhật giá Haravan variant #{vid} ({vtitle or 'Default'}) = {target_p:,.0f}đ",
+                                })
+                            except Exception as v_ex:
+                                summaries.append({
+                                    "channel_code": "HARAVAN",
+                                    "store_code": "WEB",
+                                    "variant_id": vid,
+                                    "success": False,
+                                    "message": f"Haravan variant #{vid}: {str(v_ex)[:300]}",
+                                })
+                    finally:
+                        try:
+                            await client.close()
+                        except Exception:
+                            pass
+        elif canon_ch == "SHOPEE":
             from app.modules.shopee.inventory_price_service import shopee_catalog_service
 
             res_mall = await shopee_catalog_service.sync_price(
@@ -1561,8 +1676,15 @@ class SyncMonitorService:
             ).scalar_one_or_none()
             if a_ev is None:
                 continue
+            raw_items = a_ev.items_sample if isinstance(a_ev.items_sample, list) else []
             ch_checked = int(a_ev.sku_count or 0)
-            ch_drifted = int(a_ev.failed_count or 0) if a_ch != "GRAB" else 0
+            # Only count actual price-drifted SKUs (do NOT conflate transient API error count into drift count)
+            if a_ch == "GRAB":
+                ch_drifted = 0
+            elif len(raw_items) < 50:
+                ch_drifted = len(raw_items)
+            else:
+                ch_drifted = int(a_ev.failed_count or len(raw_items))
             total_audit_checked += ch_checked
             total_audit_drifted += ch_drifted
             if latest_audit_at is None or a_ev.created_at > latest_audit_at:
@@ -1571,12 +1693,11 @@ class SyncMonitorService:
             if a_ev.incident_id and not latest_audit_inc:
                 latest_audit_inc = a_ev.incident_id
 
-            raw_items = a_ev.items_sample if isinstance(a_ev.items_sample, list) else []
             for it in raw_items:
                 if isinstance(it, dict):
                     row = dict(it)
                     row.setdefault("channel_code", a_ch)
-                    row.setdefault("can_retry_price", a_ch != "HARAVAN")
+                    row.setdefault("can_retry_price", True)
                     combined_items.append(row)
 
             channel_audits.append({

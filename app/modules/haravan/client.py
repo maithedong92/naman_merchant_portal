@@ -517,6 +517,33 @@ class HaravanClient:
             json_body=payload,
         )
 
+    async def get_variant(self, variant_id: int) -> Dict[str, Any]:
+        """Fetch a single Haravan product variant (`GET /variants/{variant_id}.json`)."""
+        vid = int(variant_id)
+        data = await self._request_json_with_retry("GET", f"/variants/{vid}.json")
+        variant = data.get("variant")
+        return variant if isinstance(variant, dict) else data
+
+    async def update_variant_price(self, variant_id: int, price: float) -> Dict[str, Any]:
+        """Update a single Haravan product variant's retail price (`PUT /variants/{variant_id}.json`)."""
+        vid = int(variant_id)
+        clean_price = float(round(float(price)))
+        if clean_price < 1000.0:
+            raise ValueError(f"Refusing to push Haravan price below 1,000 VND: {clean_price}")
+        payload = {
+            "variant": {
+                "id": vid,
+                "price": clean_price,
+            }
+        }
+        data = await self._request_json_with_retry(
+            "PUT",
+            f"/variants/{vid}.json",
+            json_body=payload,
+        )
+        variant = data.get("variant")
+        return variant if isinstance(variant, dict) else data
+
     async def list_webhooks(self) -> List[Dict[str, Any]]:
         """
         Inspect all webhooks registered on the Haravan store (`GET /webhooks.json`).

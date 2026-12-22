@@ -870,5 +870,91 @@ def test_sync_master_data_from_poppies_auto_propagates_changed_conversion_rate_a
     asyncio.run(_run())
 
 
+def test_haravan_variant_weight_parser_and_price_push():
+    """Haravan weight parser must eliminate KG-variant false positives and retry_sku_price_push must push exact variant price."""
+    from app.models.channel import Channel
+    from app.models.product import ChannelProductMapping, Product
+    from app.modules.haravan.client import HaravanClient
+    from app.services.sync_monitor_service import parse_haravan_variant_weight_kg
+
+    assert parse_haravan_variant_weight_kg("100G", "KG") == 0.1
+    assert parse_haravan_variant_weight_kg("250G", "Kg") == 0.25
+    assert parse_haravan_variant_weight_kg("300g", "KG") == 0.3
+    assert parse_haravan_variant_weight_kg("500G", "KG") == 0.5
+    assert parse_haravan_variant_weight_kg("1KG", "KG") == 1.0
+    assert parse_haravan_variant_weight_kg("Box", "Hộp") is None
+    assert parse_haravan_variant_weight_kg("65G", "LO") is None
+    assert parse_haravan_variant_weight_kg("Default Title", "KG") is None
+
+    async def _run():
+        engine = create_async_engine("sqlite+aiosqlite:///:memory:")
+        async with engine.begin() as conn:
+            await conn.run_sync(
+                lambda sync_conn: Base.metadata.create_all(
+                    sync_conn,
+                    tables=[
+                        Channel.__table__,
+                        Product.__table__,
+                        ChannelProductMapping.__table__,
+                        ChannelSyncEvent.__table__,
+                        OperationalErrorLog.__table__,
+                    ],
+                )
+            )
+        factory = async_sessionmaker(engine, class_=AsyncSession, expire_on_commit=False)
+        try:
+            async with factory() as db:
+                ch_web = Channel(id="ch-web-hrv", code="WEB", name="Haravan", is_active=True)
+                p_ok = Product(id="p-hrv-ok", sku="290001793000", name="Đùi gà", unit="KG", base_price=298900.0, conversion_rate=1.0, is_active=True)
+                p_drift = Product(id="p-hrv-dr", sku="290012372000", name="Ớt sừng", unit="KG", base_price=195900.0, conversion_rate=0.1, is_active=True)
+                db.add_all([ch_web, p_ok, p_drift])
+                await db.commit()
+
+                fake_catalog = [
+                    {"id": 1, "title": "Đùi gà 1Kg", "variants": [{"id": 1056505201, "sku": "290001793000", "title": "500G", "price": 149450.0}]},
+                    {"id": 2, "title": "Ớt sừng 100G", "variants": [{"id": 1124978739, "sku": "290012372000", "title": "100G", "price": 16990.0}]},
+                ]
+                with (
+                    patch.object(HaravanClient, "fetch_products_catalog", new=AsyncMock(return_value=fake_catalog)),
+                    patch.object(HaravanClient, "close", new=AsyncMock()),
+                ):
+                    scan = await sync_monitor_service.scan_haravan_price_drift(db, trigger_source="TEST")
+                    await db.commit()
+
+                # 500G chicken (149,450 == 298,900 * 0.5) is NOT drifted; 100G chilli IS drifted (16,990 vs 19,590)
+                assert scan["checked_items"] == 2
+                assert scan["drifted_count"] == 1
+                item0 = scan["drifted_items"][0]
+                assert item0["sku"] == "290012372000"
+                assert item0["expected_price"] == 19590.0
+                assert item0["diff_vnd"] == -2600
+                assert item0["can_retry_price"] is True
+
+                # Retry price push for Haravan variant #1124978739 -> pushes 19,590 VND
+                mock_upd = AsyncMock(return_value={"id": 1124978739, "price": 19590.0})
+                with (
+                    patch.object(HaravanClient, "get_variant", new=AsyncMock(return_value={"id": 1124978739, "title": "100G", "price": 16990.0})),
+                    patch.object(HaravanClient, "update_variant_price", new=mock_upd),
+                    patch.object(HaravanClient, "close", new=AsyncMock()),
+                ):
+                    retry_res = await sync_monitor_service.retry_sku_price_push(
+                        db,
+                        channel_code="HARAVAN",
+                        sku="290012372000",
+                        store_code="WEB",
+                        item_id=1124978739,
+                        actor_username="tester",
+                    )
+                    await db.commit()
+
+                assert retry_res["status"] == "SUCCESS"
+                mock_upd.assert_awaited_once_with(1124978739, 19590.0)
+        finally:
+            await engine.dispose()
+
+    asyncio.run(_run())
+
+
+
 
 

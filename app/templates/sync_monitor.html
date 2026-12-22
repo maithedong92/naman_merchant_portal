@@ -361,8 +361,9 @@
         tbody.innerHTML = items.map(it => {
             const chCode = String(it.channel_code || 'SHOPEEMART').toUpperCase();
             const diffSign = Number(it.diff_vnd || 0) > 0 ? '+' : '';
-            const allowPush = canRetry && it.can_retry_price !== false && chCode !== 'HARAVAN';
+            const allowPush = canRetry && it.can_retry_price !== false;
             const storeLabel = it.store_code ? (chCode === 'HARAVAN' || chCode === 'SHOPEE' ? String(it.store_code) : `CN ${it.store_code}`) : 'ALL';
+            const variantMeta = it.variant_title ? ` · Biến thể: ${escapeHtml(String(it.variant_title))}` : '';
             return `
                 <tr class="hover:bg-slate-50">
                     <td class="py-2.5 px-3 whitespace-nowrap">
@@ -371,7 +372,7 @@
                     </td>
                     <td class="py-2.5 px-3">
                         <div class="font-bold text-slate-900">${escapeHtml(it.name || it.sku)}</div>
-                        <div class="font-mono text-[10px] text-slate-500">SKU: ${escapeHtml(it.sku)}${it.item_id ? ` · id: ${escapeHtml(String(it.item_id))}` : ''}${it.conversion_rate && it.conversion_rate !== 1 ? ` · rate=${escapeHtml(String(it.conversion_rate))}` : ''}</div>
+                        <div class="font-mono text-[10px] text-slate-500">SKU: ${escapeHtml(it.sku)}${variantMeta}${it.item_id ? ` · id: ${escapeHtml(String(it.item_id))}` : ''}${it.conversion_rate && it.conversion_rate !== 1 ? ` · rate=${escapeHtml(String(it.conversion_rate))}` : ''}</div>
                     </td>
                     <td class="py-2.5 px-3 text-right font-mono font-bold text-rose-700">${smFmtVnd(it.live_price)}</td>
                     <td class="py-2.5 px-3 text-right font-mono font-bold text-emerald-700">${smFmtVnd(it.expected_price)}</td>
@@ -384,7 +385,7 @@
                         <div class="text-[11px] text-slate-600 mt-0.5">${escapeHtml(it.reason_vi || '')}</div>
                     </td>
                     <td class="py-2.5 px-3 text-right whitespace-nowrap">
-                        ${allowPush ? `<button type="button" data-channel="${escapeHtml(chCode)}" data-sku="${escapeHtml(it.sku)}" data-store="${escapeHtml(String(it.store_code || ''))}" onclick="retrySingleSkuPrice(this)" class="px-2.5 py-1 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-[11px] font-bold">Đẩy lại giá</button>` : `<span class="text-[11px] text-slate-400">${chCode === 'HARAVAN' ? 'Sửa trên Haravan' : 'Chỉ xem'}</span>`}
+                        ${allowPush ? `<button type="button" data-channel="${escapeHtml(chCode)}" data-sku="${escapeHtml(it.sku)}" data-store="${escapeHtml(String(it.store_code || ''))}" data-item-id="${escapeHtml(String(it.item_id || ''))}" onclick="retrySingleSkuPrice(this)" class="px-2.5 py-1 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-[11px] font-bold">Đẩy lại giá</button>` : '<span class="text-[11px] text-slate-400">Chỉ xem</span>'}
                     </td>
                 </tr>
             `;
@@ -522,12 +523,14 @@
         const channelCode = btnEl.dataset.channel || 'SHOPEEMART';
         const sku = btnEl.dataset.sku;
         const storeCode = btnEl.dataset.store || null;
+        const rawItemId = btnEl.dataset.itemId ? Number(btnEl.dataset.itemId) : null;
+        const itemId = (rawItemId && Number.isFinite(rawItemId) && rawItemId > 0) ? rawItemId : null;
         btnEl.disabled = true;
         btnEl.textContent = 'Đang đẩy...';
         try {
             const res = await authFetch('/api/v1/sync-monitor/retry-price', {
                 method: 'POST',
-                body: JSON.stringify({ channel_code: channelCode, sku, store_code: storeCode }),
+                body: JSON.stringify({ channel_code: channelCode, sku, store_code: storeCode, item_id: itemId }),
             });
             const json = await res.json();
             const d = (json && json.data) || {};
