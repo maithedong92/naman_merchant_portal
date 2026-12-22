@@ -574,6 +574,18 @@ async def propagate_skus_to_external_channel(
             if not needs_listing:
                 continue
 
+            img_url = str(getattr(prod_obj, "image_url", "") or "").strip()
+            blocked_img = (
+                str(prod_meta.get("shopee_autolist_blocked_image_url") or "").strip()
+                if isinstance(prod_meta, dict)
+                else ""
+            )
+            if not img_url or (blocked_img and blocked_img == img_url):
+                logger.info(
+                    f"Bỏ qua tự động tạo mới SKU '{ps['sku']}' lên ShopeeMart do thiếu ảnh hoặc ảnh đã bị sàn từ chối trước đó."
+                )
+                continue
+
             stock_by_store_id: Dict[str, int] = {}
             for st_id, _ in outlets:
                 inv = inv_by_store_prod.get((st_id, pid))
@@ -592,6 +604,18 @@ async def propagate_skus_to_external_channel(
                     stock_by_store_id=stock_by_store_id,
                 )
             except Exception as list_ex:
+                err_low = str(list_ex).lower()
+                if any(k in err_low for k in ("image is required", "image is invalid", "not supported")):
+                    try:
+                        from sqlalchemy.orm.attributes import flag_modified
+
+                        new_meta = dict(prod_meta) if isinstance(prod_meta, dict) else {}
+                        new_meta["shopee_autolist_blocked_image_url"] = img_url
+                        prod_obj.metadata_json = new_meta
+                        flag_modified(prod_obj, "metadata_json")
+                        await db.commit()
+                    except Exception:
+                        pass
                 logger.warning(
                     f"Không thể tự động tạo/publish SKU '{ps['sku']}' lên ShopeeMart: {list_ex}"
                 )

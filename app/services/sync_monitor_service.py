@@ -594,10 +594,26 @@ class SyncMonitorService:
             for offset in range(0, len(all_iids), 50):
                 batch_iids = all_iids[offset: offset + 50]
                 try:
-                    resp = await shopeemart_client.get_item_base_info(
-                        item_id_list=batch_iids,
-                        shop_id=sid,
-                    )
+                    resp = None
+                    last_batch_ex = None
+                    for attempt in range(3):
+                        try:
+                            resp = await shopeemart_client.get_item_base_info(
+                                item_id_list=batch_iids,
+                                shop_id=sid,
+                            )
+                            last_batch_ex = None
+                            break
+                        except Exception as b_ex:
+                            last_batch_ex = b_ex
+                            low_b = str(b_ex).lower()
+                            if attempt < 2 and any(k in low_b for k in ("error_server", "system error", "429", "timeout", "502", "503", "504")):
+                                import asyncio
+                                await asyncio.sleep(1.0 * (attempt + 1))
+                                continue
+                            raise
+                    if resp is None:
+                        raise last_batch_ex or RuntimeError("Empty ShopeeMart response")
                     item_list = (resp.get("response") or {}).get("item_list") or []
                     for it in item_list:
                         if not isinstance(it, dict):
@@ -702,6 +718,16 @@ class SyncMonitorService:
             ]
             root_detail = " | ".join(top3)
 
+        if drift_cnt > 0 or api_errors:
+            try:
+                await error_service.auto_resolve_by_code(
+                    db=db,
+                    module="SHOPEEMART",
+                    error_code="SHOPEEMART_LIVE_PRICE_DRIFT_DETECTED",
+                    resolution_notes="Đã thay thế bằng kết quả quét lệch giá ShopeeMart mới nhất.",
+                )
+            except Exception:
+                pass
         ev = await self.record_sync_event(
             db,
             channel_code="SHOPEEMART",
@@ -1073,6 +1099,16 @@ class SyncMonitorService:
             + (f", {len(api_errors)} lỗi API" if api_errors else "")
             + "."
         )
+        if drift_cnt > 0 or api_errors:
+            try:
+                await error_service.auto_resolve_by_code(
+                    db=db,
+                    module="HARAVAN",
+                    error_code="HARAVAN_LIVE_PRICE_DRIFT_DETECTED",
+                    resolution_notes="Đã thay thế bằng kết quả quét lệch giá Haravan mới nhất.",
+                )
+            except Exception:
+                pass
         ev = await self.record_sync_event(
             db,
             channel_code="HARAVAN",

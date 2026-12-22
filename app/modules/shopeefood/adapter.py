@@ -247,7 +247,30 @@ async def _sync_shopeefood_dishes_batched(
             ok, ok_cnt, failed_ids = await _retry_shopeefood_dishes_individually(
                 api_fn, partner_store_id, dishes
             )
+            if not ok and failed_ids:
+                live_pids = await _get_cached_live_partner_dish_ids(partner_store_id)
+                if live_pids is not None and all(str(fid).strip() not in live_pids for fid in failed_ids):
+                    return (
+                        True,
+                        ok_cnt,
+                        [],
+                        {"result": "success", "reply": None, "skipped_not_on_shopeefood": len(failed_ids)},
+                        None,
+                        len(failed_ids),
+                    )
             return ok, ok_cnt, failed_ids, resp, {"succeeded": ok_cnt, "failed_ids": failed_ids}, 0
+        if isinstance(resp, dict) and resp.get("result") == "error_dish_not_found":
+            req_pids = [str(d.get("partner_dish_id") or "").strip() for d in dishes]
+            live_pids = await _get_cached_live_partner_dish_ids(partner_store_id)
+            if live_pids is not None and all(pid and pid not in live_pids for pid in req_pids):
+                return (
+                    True,
+                    0,
+                    [],
+                    {"result": "success", "reply": None, "skipped_not_on_shopeefood": len(dishes)},
+                    None,
+                    len(dishes),
+                )
         return False, 0, [str(d.get("partner_dish_id") or "") for d in dishes], resp, None, 0
 
     # Large batch (> 25): pre-filter against live ShopeeFood partner_dish_ids to avoid wasted calls

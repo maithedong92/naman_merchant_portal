@@ -324,25 +324,27 @@ class HaravanClient:
                 return data if isinstance(data, dict) else {"data": data}
 
             if res.status_code == 429:
-                if attempt < retries_limit:
+                rate_retries = max(retries_limit, 5)
+                if attempt < rate_retries:
                     try:
                         retry_after = min(30, max(1, int(res.headers.get("Retry-After", 2))))
                     except (ValueError, TypeError):
                         retry_after = 2
+                    wait_sec = min(20, max(retry_after, 2 * (attempt + 1)))
                     logger.warning(
                         "Haravan %s %s rate limited (429), retry %d/%d in %ss",
                         method.upper(),
                         path,
                         attempt + 1,
-                        retries_limit,
-                        retry_after,
+                        rate_retries,
+                        wait_sec,
                     )
                     attempt += 1
-                    await asyncio.sleep(retry_after)
+                    await asyncio.sleep(wait_sec)
                     continue
                 raise HaravanAPIError(
                     status_code=429,
-                    message=f"Haravan API rate limit (429) exceeded after {retries_limit} retries",
+                    message=f"Haravan API rate limit (429) exceeded after {rate_retries} retries",
                     response_body=res.text[:500],
                 )
 
@@ -424,6 +426,7 @@ class HaravanClient:
             if len(batch) < clamped_page_size or last_id <= since_id:
                 break
             since_id = last_id
+            await asyncio.sleep(0.15)
 
         return all_products
 
