@@ -356,3 +356,87 @@ def test_sync_monitor_template_uses_only_compiled_tailwind_classes():
 
     missing = [c for c in sorted(classes) if _css_escape(c) not in css]
     assert missing == [], f"Uncompiled Tailwind classes found in sync_monitor.html: {missing}"
+
+
+def test_scan_shopeemart_price_drift_handles_orm_channel_product_mapping():
+    from app.models.channel import Channel
+    from app.models.product import ChannelProductMapping, Product
+    from app.models.store import StoreChannelMapping
+    from app.modules.shopeemart.service import shopeemart_client
+
+    async def _run():
+        engine = create_async_engine("sqlite+aiosqlite:///:memory:")
+        async with engine.begin() as conn:
+            await conn.run_sync(
+                lambda sync_conn: Base.metadata.create_all(
+                    sync_conn,
+                    tables=[
+                        Channel.__table__,
+                        Store.__table__,
+                        StoreChannelMapping.__table__,
+                        Product.__table__,
+                        ChannelProductMapping.__table__,
+                        ChannelSyncEvent.__table__,
+                        OperationalErrorLog.__table__,
+                    ],
+                )
+            )
+        factory = async_sessionmaker(engine, class_=AsyncSession, expire_on_commit=False)
+        try:
+            async with factory() as db:
+                ch = Channel(id="ch-sm", code="SHOPEEMART", name="ShopeeMart", is_active=True)
+                st = Store(id="st-10008", code="10008", name="Nam An 10008", is_active=True)
+                scm = StoreChannelMapping(
+                    id="scm-1",
+                    store_id=st.id,
+                    channel_id=ch.id,
+                    partner_store_id="1601428430",
+                    is_active=True,
+                )
+                prod = Product(
+                    id="prod-1",
+                    sku="290010320000",
+                    name="Táo Envy",
+                    base_price=126900.0,
+                    conversion_rate=2.0,
+                    is_active=True,
+                    metadata_json={"shopee_item_id_by_shop": {"1601428430": 123456}},
+                )
+                cpm = ChannelProductMapping(
+                    id="cpm-1",
+                    channel_id=ch.id,
+                    product_id=prod.id,
+                    is_enabled=True,
+                    custom_price=126900.0,
+                )
+                db.add_all([ch, st, scm, prod, cpm])
+                await db.commit()
+
+                fake_resp = {
+                    "response": {
+                        "item_list": [
+                            {
+                                "item_id": 123456,
+                                "item_status": "NORMAL",
+                                "price_info": [{"original_price": 126900.0, "current_price": 126900.0}],
+                            }
+                        ]
+                    }
+                }
+                with (
+                    patch.object(shopeemart_client, "hydrate_from_db", new=AsyncMock()),
+                    patch.object(shopeemart_client, "_pick_best_shop_id", return_value="1601428430"),
+                    patch.object(shopeemart_client, "get_item_base_info", new=AsyncMock(return_value=fake_resp)),
+                ):
+                    res = await sync_monitor_service.scan_shopeemart_price_drift(db, trigger_source="TEST")
+                    await db.commit()
+
+                assert res["checked_items"] == 1
+                assert res["drifted_count"] == 1
+                assert res["drifted_items"][0]["error_source"] == "CONVERSION_RATE_DRIFT"
+                assert res["incident_id"] is not None
+        finally:
+            await engine.dispose()
+
+    asyncio.run(_run())
+

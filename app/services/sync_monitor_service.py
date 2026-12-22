@@ -379,7 +379,12 @@ class SyncMonitorService:
             item_lookup: Dict[int, Tuple[Product, float, float, float]] = {}
             for p in products:
                 m = map_by_pid.get(str(p.id))
-                if m is not None and not m.get("is_enabled", True):
+                m_enabled = (
+                    bool(m.get("is_enabled", True))
+                    if isinstance(m, dict)
+                    else bool(getattr(m, "is_enabled", True))
+                ) if m is not None else True
+                if not m_enabled:
                     continue
                 meta = p.metadata_json if isinstance(p.metadata_json, dict) else {}
                 by_shop = meta.get("shopee_item_id_by_shop") if isinstance(meta.get("shopee_item_id_by_shop"), dict) else {}
@@ -393,9 +398,14 @@ class SyncMonitorService:
                 if iid <= 0:
                     continue
                 conv = float(getattr(p, "conversion_rate", 1.0) or 1.0)
+                m_custom = (
+                    m.get("custom_price")
+                    if isinstance(m, dict)
+                    else getattr(m, "custom_price", None)
+                ) if m is not None else None
                 raw_p = (
-                    float(m["custom_price"])
-                    if (has_partner_pricing and m and m.get("custom_price") is not None)
+                    float(m_custom)
+                    if (has_partner_pricing and m_custom is not None)
                     else float(p.base_price or 0.0)
                 )
                 exp_p = float(round(compute_channel_sale_price(raw_p, conv)))
