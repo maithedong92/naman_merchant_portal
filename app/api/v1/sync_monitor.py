@@ -125,3 +125,45 @@ async def retry_sku_price_endpoint(
         data=data,
         message=f"Đã thực thi đẩy lại giá SKU {payload.sku} lên {payload.channel_code} ({data['status']}).",
     )
+
+
+@router.post(
+    "/scan-name-drift",
+    response_model=APIResponse[Dict[str, Any]],
+    summary="Quét đối chiếu tên sản phẩm live trên ShopeeMart & ShopeeFood vs Poppies SSOT",
+)
+async def scan_all_channels_name_drift_endpoint(
+    payload: PriceDriftScanRequest = PriceDriftScanRequest(),
+    ctx: EffectiveAuthContext = Depends(require_permission("inventory.update_stock")),
+    db: AsyncSession = Depends(get_db),
+):
+    data = await sync_monitor_service.scan_all_channels_name_drift(
+        db,
+        trigger_source=f"MANUAL:{ctx.username}",
+        channel_code=payload.channel_code,
+        store_code=payload.store_code,
+    )
+    return APIResponse.ok(data=data, message=data.get("summary") or "Hoàn tất quét lệch tên đa kênh.")
+
+
+@router.post(
+    "/retry-name",
+    response_model=APIResponse[Dict[str, Any]],
+    summary="Đẩy lại tên sản phẩm chuẩn Poppies cho 1 SKU lên kênh bán (Mart Shop cho ShopeeMart)",
+)
+async def retry_sku_name_endpoint(
+    payload: RetrySkuPriceRequest,
+    ctx: EffectiveAuthContext = Depends(require_permission("inventory.update_stock")),
+    db: AsyncSession = Depends(get_db),
+):
+    data = await sync_monitor_service.retry_sku_name_push(
+        db,
+        channel_code=payload.channel_code,
+        sku=payload.sku,
+        store_code=payload.store_code,
+        actor_username=ctx.username,
+    )
+    return APIResponse.ok(
+        data=data,
+        message=f"Đã thực thi đẩy lại tên SKU {payload.sku} lên {payload.channel_code} ({data['status']}).",
+    )

@@ -722,10 +722,32 @@ class ShopeeMartChannelAdapter(BaseChannelAdapter):
                             clean_name = f"{clean_name} - Nam An Market"
                         clean_name = clean_name[:120]
                         if clean_name != str(entry.get("item_name") or "").strip():
+                            meta_p = prod.metadata_json if isinstance(prod.metadata_json, dict) else {}
+                            mart_iid = None
+                            if mart_shop_id:
+                                raw_mid = meta_p.get("shopee_mart_item_id")
+                                if raw_mid:
+                                    try:
+                                        mart_iid = int(raw_mid)
+                                    except (TypeError, ValueError):
+                                        mart_iid = None
+                                if not mart_iid and isinstance(meta_p.get("shopee_items_by_shop"), dict):
+                                    raw_by_mart = meta_p["shopee_items_by_shop"].get(mart_shop_id)
+                                    if raw_by_mart:
+                                        try:
+                                            mart_iid = int(raw_by_mart)
+                                        except (TypeError, ValueError):
+                                            mart_iid = None
+                            if mart_shop_id and mart_iid:
+                                target_name_shop = mart_shop_id
+                                target_name_iid = mart_iid
+                            else:
+                                target_name_shop = effective_shop_id
+                                target_name_iid = int(entry["item_id"])
                             try:
                                 await shopeemart_client.update_item(
-                                    shop_id=effective_shop_id,
-                                    item_id=entry["item_id"],
+                                    shop_id=str(target_name_shop),
+                                    item_id=target_name_iid,
                                     update_data={"item_name": clean_name},
                                 )
                                 titles_updated += 1

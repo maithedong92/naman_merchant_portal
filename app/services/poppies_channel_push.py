@@ -1067,8 +1067,95 @@ async def _propagate_shopeemart_names(
     )
     await shopeemart_client.hydrate_from_db(db)
 
-    seen_shops: Set[Tuple[str, str]] = set()
+    raw_mart_shop_id = shopeemart_client.get_mart_shop_id()
+    mart_shop_id = raw_mart_shop_id.strip() if isinstance(raw_mart_shop_id, str) else ""
     summaries: List[Dict[str, Any]] = []
+
+    if mart_shop_id:
+        # ShopeeMart Instant Mart rule: ONLY the parent Mart Shop can modify `item_name`
+        # (Outlet shops return `product.error_busi: The outlet shop is unable to modify the item name`).
+        # ShopeeMart cascades the Mart item_name change to all linked Outlets automatically.
+        updated = 0
+        errors: List[str] = []
+        updated_skus: List[str] = []
+        for p in prods:
+            meta = getattr(p, "metadata_json", None)
+            mart_iid = None
+            if isinstance(meta, dict):
+                raw_mid = meta.get("shopee_mart_item_id")
+                if raw_mid:
+                    try:
+                        mart_iid = int(raw_mid)
+                    except (TypeError, ValueError):
+                        mart_iid = None
+                if not mart_iid:
+                    by_shop = meta.get("shopee_items_by_shop") if isinstance(meta.get("shopee_items_by_shop"), dict) else {}
+                    if by_shop.get(mart_shop_id):
+                        try:
+                            mart_iid = int(by_shop[mart_shop_id])
+                        except (TypeError, ValueError):
+                            mart_iid = None
+            if not mart_iid:
+                continue
+            eff_vi, _ = resolve_channel_product_names(p, map_by_pid.get(str(p.id)))
+            clean_name = eff_vi.strip()
+            if len(clean_name) < 10:
+                clean_name = f"{clean_name} - Nam An Market"
+            clean_name = clean_name[:120]
+            try:
+                await shopeemart_client.update_item(
+                    shop_id=mart_shop_id,
+                    item_id=int(mart_iid),
+                    update_data={"item_name": clean_name},
+                )
+                updated += 1
+                updated_skus.append(str(p.sku))
+            except Exception as item_ex:
+                errors.append(f"{p.sku}: {item_ex}")
+
+        summaries.append(
+            {
+                "channel_code": canon_code,
+                "adapter": adapter.channel_code,
+                "store_id": "MART",
+                "partner_store_id": mart_shop_id,
+                "success": not bool(errors),
+                "total_synced": updated,
+                "message": (
+                    f"Cập nhật tên {updated} sản phẩm trên ShopeeMart Mart Shop #{mart_shop_id} (tự đồng bộ xuống các Outlet)"
+                    if not errors
+                    else "; ".join(errors[:3])
+                ),
+            }
+        )
+        try:
+            from app.services.sync_monitor_service import sync_monitor_service
+
+            await sync_monitor_service.record_sync_event(
+                db=None,
+                channel_code="SHOPEEMART",
+                store_code=f"MART:{mart_shop_id}",
+                sync_type="NAME",
+                status="SUCCESS" if not errors else ("PARTIAL" if updated > 0 else "FAILED"),
+                sku=(clean_skus[0] if len(clean_skus) == 1 else None),
+                sku_count=updated + len(errors),
+                success_count=updated,
+                failed_count=len(errors),
+                trigger_source="POPPIES_NAME_PUSH",
+                summary_message=(
+                    f"Cập nhật tên {updated} sản phẩm ShopeeMart trên Mart Shop #{mart_shop_id}"
+                    if not errors
+                    else f"Lỗi cập nhật tên ShopeeMart Mart Shop #{mart_shop_id} ({len(errors)} lỗi, {updated} thành công): {errors[0]}"
+                ),
+                root_cause_detail=("; ".join(errors[:3]) if errors else None),
+                items_sample=[{"error_message": e[:300]} for e in errors[:20]] if errors else [{"sku": s} for s in updated_skus[:20]],
+                endpoint="/api/v2/product/update_item",
+            )
+        except Exception:
+            pass
+        return summaries
+
+    seen_shops: Set[Tuple[str, str]] = set()
     for scm in scm_rows:
         eff_shop_id = shopeemart_client._pick_best_shop_id(str(scm.partner_store_id))
         shop_key = (str(scm.store_id), str(eff_shop_id or scm.partner_store_id))
@@ -1140,6 +1227,116 @@ async def _propagate_shopeemart_names(
     return summaries
 
 
+async def _propagate_shopeefood_names(
+    db: AsyncSession,
+    clean_skus: List[str],
+    branch_code: Optional[str] = None,
+) -> List[Dict[str, Any]]:
+    """Push updated product names directly to ShopeeFood via `POST /s2s/dish/bulk_update`."""
+    from app.modules.shopeefood.adapter import (
+        SHOPEEFOOD_RESTAURANT_ID_BY_STORE_CODE,
+        _sync_shopeefood_dishes_batched,
+    )
+    from app.modules.shopeefood.service import shopeefood_client
+
+    prods = await _extract_orm_scalars(
+        await _safe_execute(db, select(Product).where(Product.sku.in_(clean_skus))),
+        Product,
+    )
+    if not prods:
+        return []
+
+    _, has_partner_pricing, map_by_pid = await load_channel_governance_for_products(
+        db=db,
+        raw_channel_code="SHOPEEFOOD",
+        product_ids=[str(p.id) for p in prods],
+    )
+
+    dishes_payload: List[Dict[str, Any]] = []
+    for p in prods:
+        mapping = map_by_pid.get(str(p.id))
+        eff_vi, eff_en = resolve_channel_product_names(p, mapping)
+        raw_p = (
+            float(mapping.custom_price)
+            if (has_partner_pricing and mapping is not None and mapping.custom_price is not None and float(mapping.custom_price) > 0)
+            else float(p.base_price or 0.0)
+        )
+        eff_p = compute_channel_sale_price(raw_p, getattr(p, "conversion_rate", 1.0))
+        entry: Dict[str, Any] = {
+            "partner_dish_id": str(p.sku).strip(),
+            "name": eff_vi.strip()[:120],
+        }
+        if eff_en:
+            entry["name_en"] = eff_en.strip()[:120]
+        if eff_p >= MIN_SAFE_CHANNEL_PRICE_VND:
+            entry["price"] = int(round(eff_p))
+        dishes_payload.append(entry)
+
+    if not dishes_payload:
+        return []
+
+    target_stores = (
+        [branch_code.strip()]
+        if branch_code and branch_code.strip().upper() != "ALL"
+        else list(SHOPEEFOOD_RESTAURANT_ID_BY_STORE_CODE.keys())
+    )
+    summaries: List[Dict[str, Any]] = []
+    for st_code in target_stores:
+        try:
+            ok, ok_cnt, failed_ids, resp, _, skipped_cnt = await _sync_shopeefood_dishes_batched(
+                shopeefood_client.bulk_update_dishes,
+                st_code,
+                dishes_payload,
+            )
+            err_msg = None if ok else str((resp.get("error") or resp.get("result") or "ShopeeFood bulk_update failed") if isinstance(resp, dict) else resp)
+            summaries.append({
+                "channel_code": "SHOPEEFOOD",
+                "adapter": "SHOPEEFOOD",
+                "store_id": st_code,
+                "partner_store_id": st_code,
+                "success": ok,
+                "total_synced": ok_cnt,
+                "message": (
+                    f"Cập nhật tên {ok_cnt} món trên ShopeeFood CN {st_code}"
+                    + (f" (bỏ qua {skipped_cnt} SKU chưa có trên ShopeeFood)" if skipped_cnt else "")
+                    if ok
+                    else f"Lỗi cập nhật tên ShopeeFood CN {st_code}: {err_msg}"
+                ),
+            })
+            try:
+                from app.services.sync_monitor_service import sync_monitor_service
+
+                await sync_monitor_service.record_sync_event(
+                    db=None,
+                    channel_code="SHOPEEFOOD",
+                    store_code=st_code,
+                    sync_type="NAME",
+                    status="SUCCESS" if ok else ("PARTIAL" if ok_cnt > 0 else "FAILED"),
+                    sku=(clean_skus[0] if len(clean_skus) == 1 else None),
+                    sku_count=len(dishes_payload),
+                    success_count=ok_cnt,
+                    failed_count=len(failed_ids),
+                    trigger_source="POPPIES_NAME_PUSH",
+                    summary_message=summaries[-1]["message"],
+                    root_cause_detail=err_msg,
+                    items_sample=[{"sku": fid} for fid in failed_ids[:20]] if failed_ids else None,
+                    endpoint="/s2s/dish/bulk_update",
+                )
+            except Exception:
+                pass
+        except Exception as ex:
+            summaries.append({
+                "channel_code": "SHOPEEFOOD",
+                "adapter": "SHOPEEFOOD",
+                "store_id": st_code,
+                "partner_store_id": st_code,
+                "success": False,
+                "total_synced": 0,
+                "message": f"Lỗi cập nhật tên ShopeeFood CN {st_code}: {ex}",
+            })
+    return summaries
+
+
 async def propagate_channel_names_to_external_channel(
     db: Optional[AsyncSession],
     raw_channel_code: str,
@@ -1191,6 +1388,14 @@ async def propagate_channel_names_to_external_channel(
                     gm_id, pm_id = resolve_grab_outlet_ids(ps_id)
                     keys_to_evict.extend([gm_id, pm_id])
             adapter.invalidate_cached_menu(*keys_to_evict)
+        if canon_code == "SHOPEEFOOD" and not defer_menu_sync:
+            sf_name_res = await _propagate_shopeefood_names(
+                db=db,
+                clean_skus=clean_skus,
+                branch_code=branch_code,
+            )
+            if sf_name_res:
+                return sf_name_res
         if defer_menu_sync:
             scheduled = schedule_debounced_menu_sync(canon_code, branch_code)
             return [

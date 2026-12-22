@@ -955,6 +955,132 @@ def test_haravan_variant_weight_parser_and_price_push():
     asyncio.run(_run())
 
 
+def test_shopeemart_name_push_uses_mart_parent_shop_and_name_drift_audit_works():
+    """
+    1. _propagate_shopeemart_names MUST call update_item on Mart Parent Shop (NOT Outlet shop).
+    2. _propagate_shopeefood_names MUST push `name` via bulk_update_dishes.
+    3. scan_all_channels_name_drift MUST detect name drifts on ShopeeMart & ShopeeFood and expose latest_name_audit.
+    """
+    from app.models.channel import Channel
+    from app.models.product import ChannelProductMapping, Product
+    from app.models.store import StoreChannelMapping
+    from app.modules.shopeefood.service import shopeefood_client
+    from app.modules.shopeemart.adapter import ShopeeMartChannelAdapter
+    from app.modules.shopeemart.service import shopeemart_client
+    from app.services.poppies_channel_push import _propagate_shopeefood_names, _propagate_shopeemart_names
+
+    async def _run():
+        engine = create_async_engine("sqlite+aiosqlite:///:memory:")
+        async with engine.begin() as conn:
+            await conn.run_sync(
+                lambda sync_conn: Base.metadata.create_all(
+                    sync_conn,
+                    tables=[
+                        Channel.__table__,
+                        Store.__table__,
+                        StoreChannelMapping.__table__,
+                        Product.__table__,
+                        ChannelProductMapping.__table__,
+                        ChannelSyncEvent.__table__,
+                        OperationalErrorLog.__table__,
+                    ],
+                )
+            )
+        factory = async_sessionmaker(engine, class_=AsyncSession, expire_on_commit=False)
+        try:
+            async with factory() as db:
+                ch_sm = Channel(id="ch-sm-nm", code="SHOPEEMART", name="ShopeeMart", is_active=True)
+                ch_sf = Channel(id="ch-sf-nm", code="SHOPEEFOOD", name="ShopeeFood", is_active=True)
+                st = Store(id="st-10006-nm", code="10006", name="Nam An 10006", is_active=True)
+                scm = StoreChannelMapping(
+                    id="scm-nm-1",
+                    store_id=st.id,
+                    channel_id=ch_sm.id,
+                    partner_store_id="1925850296",
+                    is_active=True,
+                )
+                prod = Product(
+                    id="prod-nm-1",
+                    sku="290011723000",
+                    name="Thịt thăn nội bò Úc Homestead 1.8kg - 2.2kg",
+                    base_price=249000.0,
+                    conversion_rate=1.0,
+                    is_active=True,
+                    metadata_json={
+                        "shopee_mart_item_id": 45872649961,
+                        "shopee_items_by_shop": {"1925848521": 45872649961, "1925850296": 51072611576},
+                    },
+                )
+                cpm_sm = ChannelProductMapping(
+                    id="cpm-sm-nm",
+                    channel_id=ch_sm.id,
+                    product_id=prod.id,
+                    is_enabled=True,
+                    custom_name_vi="Thịt thăn nội bò Úc Homestead 300G",
+                )
+                db.add_all([ch_sm, ch_sf, st, scm, prod, cpm_sm])
+                await db.commit()
+
+                # 1. ShopeeMart name push MUST target Mart Shop 1925848521 (item 45872649961), NOT outlet 1925850296
+                mock_sm_upd = AsyncMock(return_value={"error": ""})
+                with (
+                    patch("app.modules.shopeemart.service.ShopeeMartClient.is_configured", True),
+                    patch("app.services.channel_service.channel_service.is_feature_enabled", new=AsyncMock(return_value=True)),
+                    patch.object(shopeemart_client, "hydrate_from_db", new=AsyncMock()),
+                    patch.object(shopeemart_client, "get_mart_shop_id", return_value="1925848521"),
+                    patch.object(shopeemart_client, "update_item", new=mock_sm_upd),
+                ):
+                    res_sm = await _propagate_shopeemart_names(
+                        db=db,
+                        adapter=ShopeeMartChannelAdapter(),
+                        canon_code="SHOPEEMART",
+                        clean_skus=["290011723000"],
+                        branch_code=None,
+                    )
+                assert res_sm[0]["success"] is True
+                assert res_sm[0]["partner_store_id"] == "1925848521"
+                mock_sm_upd.assert_awaited_once_with(
+                    shop_id="1925848521",
+                    item_id=45872649961,
+                    update_data={"item_name": "Thịt thăn nội bò Úc Homestead 300G"},
+                )
+
+                # 2. ShopeeFood name push MUST send `name` via bulk_update_dishes
+                mock_sf_upd = AsyncMock(return_value={"result": "success", "reply": None})
+                with patch.object(shopeefood_client, "bulk_update_dishes", new=mock_sf_upd):
+                    res_sf = await _propagate_shopeefood_names(
+                        db=db, clean_skus=["290011723000"], branch_code="10006"
+                    )
+                assert res_sf[0]["success"] is True
+                called_dishes = mock_sf_upd.await_args.kwargs["dishes"]
+                assert called_dishes[0]["partner_dish_id"] == "290011723000"
+                assert called_dishes[0]["name"] == "Thịt thăn nội bò Úc Homestead 1.8kg - 2.2kg"
+
+                # 3. Multi-channel Name Drift Scan detects mismatches on ShopeeMart + ShopeeFood
+                sm_info = {"response": {"item_list": [{"item_id": 45872649961, "item_name": "Thịt thăn nội bò Úc Homestead 1.8kg - 2.2kg"}]}}
+                sf_info = {"result": "success", "reply": {"dishes": [{"dish_id": 77, "partner_dish_id": "290011723000", "name": "Old Dish Name", "is_active": True}]}}
+                with (
+                    patch.object(shopeemart_client, "hydrate_from_db", new=AsyncMock()),
+                    patch.object(shopeemart_client, "get_mart_shop_id", return_value="1925848521"),
+                    patch.object(shopeemart_client, "get_item_base_info", new=AsyncMock(return_value=sm_info)),
+                    patch.object(shopeefood_client, "get_dishes", new=AsyncMock(return_value=sf_info)),
+                ):
+                    scan = await sync_monitor_service.scan_all_channels_name_drift(
+                        db, trigger_source="TEST_NAME", store_code="10006"
+                    )
+                    await db.commit()
+                assert scan["drifted_count"] == 2
+                ov = await sync_monitor_service.get_overview(db, hours=24)
+                assert ov["latest_name_audit"] is not None
+                assert ov["latest_name_audit"]["drifted_count"] == 2
+                assert {it["channel_code"] for it in ov["latest_name_audit"]["items_sample"]} == {"SHOPEEMART", "SHOPEEFOOD"}
+        finally:
+            await engine.dispose()
+
+    asyncio.run(_run())
+
+
+
 
 
 

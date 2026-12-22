@@ -56,6 +56,10 @@ ERROR_SOURCE_META: Dict[str, Dict[str, str]] = {
         "label_vi": "Giá live trên sàn lệch so với Poppies SSOT",
         "suggestion_vi": "Bấm 'Đẩy lại giá' hoặc kiểm tra xem sản phẩm có đang bị CTKM khóa giá hay không.",
     },
+    "NAME_DRIFT": {
+        "label_vi": "Tên sản phẩm live trên sàn lệch so với Poppies SSOT",
+        "suggestion_vi": "Bấm 'Đẩy lại tên' để cập nhật tên chuẩn lên sàn (ShopeeMart cập nhật qua Mart Shop mẹ rồi tự đồng bộ xuống các Outlet sau 2–5 phút).",
+    },
     "ERP_SOURCE_ERROR": {
         "label_vi": "Lỗi kết nối / dữ liệu nguồn ERP (Arito / Poppies)",
         "suggestion_vi": "Kiểm tra kết nối Arito SQL / Poppies API trên trang Trạng thái Hệ thống.",
@@ -1405,6 +1409,419 @@ class SyncMonitorService:
             "summary": summary,
         }
 
+    async def scan_all_channels_name_drift(
+        self,
+        db: AsyncSession,
+        *,
+        trigger_source: str = "MANUAL",
+        channel_code: Optional[str] = None,
+        store_code: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """Audit live product names on ShopeeMart (Mart/Outlet) & ShopeeFood vs Poppies SSOT (`custom_name_vi` -> `Product.name`)."""
+        from app.modules.shopeefood.adapter import SHOPEEFOOD_RESTAURANT_ID_BY_STORE_CODE
+        from app.modules.shopeefood.service import shopeefood_client
+        from app.modules.shopeemart.service import shopeemart_client
+        from app.services.poppies_channel_push import (
+            load_channel_governance_for_products,
+            resolve_channel_product_names,
+        )
+
+        def _norm_name(val: Any) -> str:
+            return re.sub(r"\s+", " ", str(val or "").strip()).lower()
+
+        started = time.monotonic()
+        req_ch = str(channel_code or "ALL").strip().upper()
+        targets = (
+            ["SHOPEEMART", "SHOPEEFOOD", "GRAB"]
+            if req_ch in ("", "ALL")
+            else [req_ch]
+        )
+
+        products = (
+            await db.execute(select(Product).where(Product.is_active == True))
+        ).scalars().all()
+        prod_ids = [str(p.id) for p in products]
+
+        _, _, sm_map = await load_channel_governance_for_products(
+            db=db, raw_channel_code="SHOPEEMART", product_ids=prod_ids
+        ) if "SHOPEEMART" in targets else (True, False, {})
+        _, _, sf_map = await load_channel_governance_for_products(
+            db=db, raw_channel_code="SHOPEEFOOD", product_ids=prod_ids
+        ) if "SHOPEEFOOD" in targets else (True, False, {})
+        _, _, gr_map = await load_channel_governance_for_products(
+            db=db, raw_channel_code="GRAB", product_ids=prod_ids
+        ) if "GRAB" in targets else (True, False, {})
+
+        await shopeemart_client.hydrate_from_db(db)
+        mart_shop_id = str(shopeemart_client.get_mart_shop_id() or "").strip()
+
+        # Snapshot lookups before releasing DB transaction
+        sm_lookup: Dict[int, Tuple[str, str, bool]] = {}
+        sm_scan_shop_id = mart_shop_id
+        sm_store_label = "MART"
+        if "SHOPEEMART" in targets:
+            if not sm_scan_shop_id:
+                scm_row = (
+                    await db.execute(
+                        select(StoreChannelMapping.partner_store_id, Store.code)
+                        .join(Channel, Channel.id == StoreChannelMapping.channel_id)
+                        .join(Store, Store.id == StoreChannelMapping.store_id)
+                        .where(Channel.code == "SHOPEEMART", StoreChannelMapping.is_active == True, Store.is_active == True)
+                        .limit(1)
+                    )
+                ).first()
+                if scm_row:
+                    sm_scan_shop_id = shopeemart_client._pick_best_shop_id(str(scm_row[0])) or ""
+                    sm_store_label = str(scm_row[1])
+            if sm_scan_shop_id:
+                for p in products:
+                    m = sm_map.get(str(p.id))
+                    m_enabled = (bool(m.get("is_enabled", True)) if isinstance(m, dict) else bool(getattr(m, "is_enabled", True))) if m is not None else True
+                    if not m_enabled:
+                        continue
+                    meta = p.metadata_json if isinstance(p.metadata_json, dict) else {}
+                    by_shop = meta.get("shopee_items_by_shop") if isinstance(meta.get("shopee_items_by_shop"), dict) else {}
+                    raw_iid = (meta.get("shopee_mart_item_id") if sm_scan_shop_id == mart_shop_id else None) or by_shop.get(sm_scan_shop_id)
+                    if not raw_iid:
+                        continue
+                    try:
+                        iid = int(raw_iid)
+                    except (TypeError, ValueError):
+                        continue
+                    if iid <= 0:
+                        continue
+                    eff_vi, _ = resolve_channel_product_names(p, m)
+                    cust_vi = (m.get("custom_name_vi") if isinstance(m, dict) else getattr(m, "custom_name_vi", None)) if m is not None else None
+                    sm_lookup[iid] = (str(p.sku), eff_vi.strip()[:120], bool(str(cust_vi or "").strip()))
+
+        sf_lookup: Dict[str, Tuple[str, bool]] = {}
+        if "SHOPEEFOOD" in targets:
+            for p in products:
+                m = sf_map.get(str(p.id))
+                m_enabled = (bool(m.get("is_enabled", True)) if isinstance(m, dict) else bool(getattr(m, "is_enabled", True))) if m is not None else True
+                if not m_enabled:
+                    continue
+                eff_vi, _ = resolve_channel_product_names(p, m)
+                cust_vi = (m.get("custom_name_vi") if isinstance(m, dict) else getattr(m, "custom_name_vi", None)) if m is not None else None
+                sf_lookup[str(p.sku).strip()] = (eff_vi.strip()[:120], bool(str(cust_vi or "").strip()))
+
+        grab_custom_cnt = sum(
+            1 for m in gr_map.values()
+            if str((m.get("custom_name_vi") if isinstance(m, dict) else getattr(m, "custom_name_vi", None)) or "").strip()
+        )
+        active_prod_cnt = len(products)
+
+        try:
+            await db.rollback()
+        except Exception:
+            pass
+
+        per_channel: List[Dict[str, Any]] = []
+        all_drifted: List[Dict[str, Any]] = []
+        total_checked = 0
+        total_drifted = 0
+
+        # 1. SHOPEEMART (Mart parent shop — single authoritative source of item_name for all outlets)
+        if "SHOPEEMART" in targets:
+            sm_start = time.monotonic()
+            sm_checked = 0
+            sm_drifted: List[Dict[str, Any]] = []
+            sm_errors: List[str] = []
+            all_iids = list(sm_lookup.keys())
+            for off in range(0, len(all_iids), 50):
+                batch_iids = all_iids[off: off + 50]
+                try:
+                    resp = None
+                    for attempt in range(3):
+                        try:
+                            resp = await shopeemart_client.get_item_base_info(
+                                item_id_list=batch_iids, shop_id=sm_scan_shop_id
+                            )
+                            break
+                        except Exception as b_ex:
+                            if attempt < 2 and any(k in str(b_ex).lower() for k in ("error_server", "system error", "429", "timeout")):
+                                import asyncio
+                                await asyncio.sleep(1.0 * (attempt + 1))
+                                continue
+                            raise
+                    for it in ((resp or {}).get("response") or {}).get("item_list") or []:
+                        if not isinstance(it, dict):
+                            continue
+                        iid = int(it.get("item_id") or 0)
+                        found = sm_lookup.get(iid)
+                        if not found:
+                            continue
+                        sm_checked += 1
+                        p_sku, exp_name, has_custom = found
+                        live_name = str(it.get("item_name") or "").strip()
+                        n_live = _norm_name(live_name)
+                        n_exp = _norm_name(exp_name)
+                        # Ignore auto-suffix "- nam an market" added when name < 10 chars or SEO suffix
+                        if n_live == n_exp or n_live == f"{n_exp} - nam an market":
+                            continue
+                        sm_drifted.append({
+                            "channel_code": "SHOPEEMART",
+                            "store_code": sm_store_label,
+                            "shop_id": sm_scan_shop_id,
+                            "sku": p_sku,
+                            "item_id": iid,
+                            "live_name": live_name,
+                            "expected_name": exp_name,
+                            "has_custom_name": has_custom,
+                            "error_source": "NAME_DRIFT",
+                            "reason_vi": (
+                                "Tên live ShopeeMart chưa cập nhật tên kênh (custom_name_vi) từ Poppies"
+                                if has_custom
+                                else "Tên live ShopeeMart khác tên sản phẩm gốc trên Poppies"
+                            ),
+                            "can_retry_name": True,
+                        })
+                except Exception as ex:
+                    sm_errors.append(str(ex)[:200])
+
+            # Prioritize custom_name_vi mismatches first
+            sm_drifted.sort(key=lambda x: (0 if x.get("has_custom_name") else 1, x.get("sku", "")))
+            sm_ms = int((time.monotonic() - sm_start) * 1000)
+            sm_summary = (
+                f"Quét tên {sm_checked} SKU trên ShopeeMart ({sm_store_label} #{sm_scan_shop_id}): "
+                f"phát hiện {len(sm_drifted)} SKU lệch tên ({sum(1 for d in sm_drifted if d['has_custom_name'])} mã có tên kênh riêng)."
+            )
+            if sm_drifted:
+                try:
+                    await error_service.auto_resolve_by_code(
+                        db=db, module="SHOPEEMART", error_code="SHOPEEMART_LIVE_NAME_DRIFT_DETECTED",
+                        resolution_notes="Đã thay thế bằng lượt quét lệch tên ShopeeMart mới nhất.",
+                    )
+                except Exception:
+                    pass
+            sm_ev = await self.record_sync_event(
+                db,
+                channel_code="SHOPEEMART",
+                store_code=sm_store_label,
+                sync_type="NAME_AUDIT",
+                status="SUCCESS" if (not sm_drifted and not sm_errors) else "PARTIAL",
+                summary_message=sm_summary,
+                sku=(sm_drifted[0]["sku"] if sm_drifted else None),
+                sku_count=sm_checked,
+                success_count=max(0, sm_checked - len(sm_drifted)),
+                failed_count=len(sm_drifted),
+                trigger_source=trigger_source,
+                error_source=("NAME_DRIFT" if sm_drifted else None),
+                items_sample=sm_drifted[:60],
+                duration_ms=sm_ms,
+                endpoint="sync:shopeemart:name_audit",
+                incident_severity=ErrorSeverity.WARNING,
+                incident_error_code="SHOPEEMART_LIVE_NAME_DRIFT_DETECTED",
+            )
+            if not sm_drifted and not sm_errors:
+                try:
+                    await error_service.auto_resolve_by_code(
+                        db=db, module="SHOPEEMART", error_code="SHOPEEMART_LIVE_NAME_DRIFT_DETECTED",
+                        resolution_notes="Quét tên live ShopeeMart khớp 100% với Poppies.",
+                    )
+                except Exception:
+                    pass
+            per_channel.append({
+                "channel_code": "SHOPEEMART",
+                "mode": "LIVE_API",
+                "checked_items": sm_checked,
+                "drifted_count": len(sm_drifted),
+                "summary": sm_summary,
+                "incident_id": str(sm_ev.incident_id) if sm_ev and sm_ev.incident_id else None,
+            })
+            total_checked += sm_checked
+            total_drifted += len(sm_drifted)
+            all_drifted.extend(sm_drifted[:60])
+
+        # 2. SHOPEEFOOD (scan active dishes on 1st or requested store, deduplicated per SKU across stores)
+        if "SHOPEEFOOD" in targets:
+            sf_start = time.monotonic()
+            sf_checked = 0
+            sf_drifted: List[Dict[str, Any]] = []
+            sf_errors: List[str] = []
+            sf_stores = (
+                [store_code.strip()]
+                if store_code and store_code.strip().upper() != "ALL"
+                else list(SHOPEEFOOD_RESTAURANT_ID_BY_STORE_CODE.keys())
+            )
+            seen_sf_drift: set = set()
+            for st_code in sf_stores:
+                try:
+                    resp = await shopeefood_client.get_dishes(partner_restaurant_id=st_code)
+                    if not isinstance(resp, dict) or resp.get("result") != "success":
+                        sf_errors.append(f"CN {st_code}: {resp.get('error') or resp.get('result')}")
+                        continue
+                    for d in (resp.get("reply") or {}).get("dishes") or []:
+                        if not isinstance(d, dict) or not d.get("is_active", True):
+                            continue
+                        sku = str(d.get("partner_dish_id") or "").strip()
+                        found = sf_lookup.get(sku)
+                        if not found:
+                            continue
+                        sf_checked += 1
+                        exp_name, has_custom = found
+                        live_name = str(d.get("name") or "").strip()
+                        if _norm_name(live_name) == _norm_name(exp_name):
+                            continue
+                        if (st_code, sku) in seen_sf_drift:
+                            continue
+                        seen_sf_drift.add((st_code, sku))
+                        sf_drifted.append({
+                            "channel_code": "SHOPEEFOOD",
+                            "store_code": st_code,
+                            "shop_id": str(SHOPEEFOOD_RESTAURANT_ID_BY_STORE_CODE.get(st_code, st_code)),
+                            "sku": sku,
+                            "item_id": d.get("dish_id"),
+                            "live_name": live_name,
+                            "expected_name": exp_name,
+                            "has_custom_name": has_custom,
+                            "error_source": "NAME_DRIFT",
+                            "reason_vi": f"Tên món trên ShopeeFood CN {st_code} khác tên chuẩn Poppies",
+                            "can_retry_name": True,
+                        })
+                except Exception as ex:
+                    sf_errors.append(f"CN {st_code}: {str(ex)[:200]}")
+
+            sf_drifted.sort(key=lambda x: (0 if x.get("has_custom_name") else 1, x.get("sku", ""), x.get("store_code", "")))
+            sf_ms = int((time.monotonic() - sf_start) * 1000)
+            sf_summary = (
+                f"Quét tên {sf_checked} món đang bán trên {len(sf_stores)} gian hàng ShopeeFood: "
+                f"phát hiện {len(sf_drifted)} lượt lệch tên."
+            )
+            if sf_drifted:
+                try:
+                    await error_service.auto_resolve_by_code(
+                        db=db, module="SHOPEEFOOD", error_code="SHOPEEFOOD_LIVE_NAME_DRIFT_DETECTED",
+                        resolution_notes="Đã thay thế bằng lượt quét lệch tên ShopeeFood mới nhất.",
+                    )
+                except Exception:
+                    pass
+            sf_ev = await self.record_sync_event(
+                db,
+                channel_code="SHOPEEFOOD",
+                store_code=(store_code.strip() if store_code and store_code.strip().upper() != "ALL" else "ALL"),
+                sync_type="NAME_AUDIT",
+                status="SUCCESS" if (not sf_drifted and not sf_errors) else "PARTIAL",
+                summary_message=sf_summary,
+                sku=(sf_drifted[0]["sku"] if sf_drifted else None),
+                sku_count=sf_checked,
+                success_count=max(0, sf_checked - len(sf_drifted)),
+                failed_count=len(sf_drifted),
+                trigger_source=trigger_source,
+                error_source=("NAME_DRIFT" if sf_drifted else None),
+                items_sample=sf_drifted[:60],
+                duration_ms=sf_ms,
+                endpoint="sync:shopeefood:name_audit",
+                incident_severity=ErrorSeverity.WARNING,
+                incident_error_code="SHOPEEFOOD_LIVE_NAME_DRIFT_DETECTED",
+            )
+            if not sf_drifted and not sf_errors:
+                try:
+                    await error_service.auto_resolve_by_code(
+                        db=db, module="SHOPEEFOOD", error_code="SHOPEEFOOD_LIVE_NAME_DRIFT_DETECTED",
+                        resolution_notes="Quét tên live ShopeeFood khớp 100% với Poppies.",
+                    )
+                except Exception:
+                    pass
+            per_channel.append({
+                "channel_code": "SHOPEEFOOD",
+                "mode": "LIVE_API",
+                "checked_items": sf_checked,
+                "drifted_count": len(sf_drifted),
+                "summary": sf_summary,
+                "incident_id": str(sf_ev.incident_id) if sf_ev and sf_ev.incident_id else None,
+            })
+            total_checked += sf_checked
+            total_drifted += len(sf_drifted)
+            all_drifted.extend(sf_drifted[:60])
+
+        # 3. GRAB (Push-only)
+        if "GRAB" in targets:
+            gr_summary = f"GrabMart (Push-only — tự kéo menu từ UMP, {active_prod_cnt} SKU active, {grab_custom_cnt} SKU có tên kênh riêng)."
+            await self.record_sync_event(
+                db,
+                channel_code="GRAB",
+                store_code="ALL",
+                sync_type="NAME_AUDIT",
+                status="SUCCESS",
+                summary_message=gr_summary,
+                sku_count=active_prod_cnt,
+                success_count=active_prod_cnt,
+                failed_count=0,
+                trigger_source=trigger_source,
+                items_sample=[],
+                endpoint="sync:grab:name_audit",
+                skip_incident_log=True,
+            )
+            per_channel.append({
+                "channel_code": "GRAB",
+                "mode": "PUSH_ONLY",
+                "checked_items": active_prod_cnt,
+                "drifted_count": 0,
+                "summary": gr_summary,
+                "incident_id": None,
+            })
+            total_checked += active_prod_cnt
+
+        duration_ms = int((time.monotonic() - started) * 1000)
+        summary = (
+            f"Quét đối chiếu tên sản phẩm đa kênh ({len(per_channel)} kênh, {total_checked:,} SKU): "
+            f"phát hiện {total_drifted} lượt lệch tên."
+        )
+        return {
+            "channel_code": req_ch,
+            "checked_items": total_checked,
+            "drifted_count": total_drifted,
+            "channel_audits": per_channel,
+            "drifted_items": all_drifted[:120],
+            "duration_ms": duration_ms,
+            "summary": summary,
+        }
+
+    async def retry_sku_name_push(
+        self,
+        db: AsyncSession,
+        *,
+        channel_code: str,
+        sku: str,
+        store_code: Optional[str] = None,
+        actor_username: str = "ADMIN",
+    ) -> Dict[str, Any]:
+        """Force-push current Poppies product name (`custom_name_vi` -> `Product.name`) for 1 SKU to target channel."""
+        from app.services.poppies_channel_push import propagate_channel_names_to_external_channel
+
+        started = time.monotonic()
+        clean_sku = str(sku or "").strip()
+        canon_ch = str(channel_code or "SHOPEEMART").strip().upper()
+        branch = store_code.strip() if store_code and store_code.strip().upper() not in ("ALL", "MART", "WEB", "MALL") else None
+
+        summaries = await propagate_channel_names_to_external_channel(
+            db=db,
+            raw_channel_code=canon_ch,
+            skus=[clean_sku],
+            branch_code=branch,
+            defer_menu_sync=False,
+        )
+        duration_ms = int((time.monotonic() - started) * 1000)
+        ok_cnt = sum(1 for s in summaries if s.get("success"))
+        fail_msgs = [str(s.get("message") or "") for s in summaries if not s.get("success")]
+        status = "SUCCESS" if (summaries and not fail_msgs) else ("FAILED" if fail_msgs else "PARTIAL")
+        err_src = None
+        if fail_msgs:
+            err_src, _, _ = classify_sync_error(fail_msgs[0], channel_code=canon_ch, sync_type="NAME")
+
+        return {
+            "channel_code": canon_ch,
+            "sku": clean_sku,
+            "store_code": branch or ("MART" if canon_ch == "SHOPEEMART" else "ALL"),
+            "status": status,
+            "error_source": err_src,
+            "error_source_label": (ERROR_SOURCE_META.get(err_src or "", {}) or {}).get("label_vi"),
+            "summaries": summaries,
+            "duration_ms": duration_ms,
+            "actor": actor_username,
+        }
+
     async def retry_sku_price_push(
         self,
         db: AsyncSession,
@@ -1767,6 +2184,73 @@ class SyncMonitorService:
             else None
         )
 
+        # 5. Latest NAME_AUDIT event per channel (multi-channel combined view)
+        name_audit_channels = ("SHOPEEMART", "SHOPEEFOOD", "GRAB")
+        name_channel_audits: List[Dict[str, Any]] = []
+        combined_name_items: List[Dict[str, Any]] = []
+        total_name_checked = 0
+        total_name_drifted = 0
+        latest_name_at = None
+        latest_name_id = None
+
+        for n_ch in name_audit_channels:
+            n_ev = (
+                await db.execute(
+                    select(ChannelSyncEvent)
+                    .where(
+                        ChannelSyncEvent.sync_type == "NAME_AUDIT",
+                        ChannelSyncEvent.channel_code == n_ch,
+                    )
+                    .order_by(desc(ChannelSyncEvent.created_at))
+                    .limit(1)
+                )
+            ).scalar_one_or_none()
+            if n_ev is None:
+                continue
+            n_items = n_ev.items_sample if isinstance(n_ev.items_sample, list) else []
+            n_checked = int(n_ev.sku_count or 0)
+            n_drifted = 0 if n_ch == "GRAB" else int(n_ev.failed_count or len(n_items))
+            total_name_checked += n_checked
+            total_name_drifted += n_drifted
+            if latest_name_at is None or n_ev.created_at > latest_name_at:
+                latest_name_at = n_ev.created_at
+                latest_name_id = str(n_ev.id)
+            for it in n_items:
+                if isinstance(it, dict):
+                    row = dict(it)
+                    row.setdefault("channel_code", n_ch)
+                    row.setdefault("can_retry_name", True)
+                    combined_name_items.append(row)
+            name_channel_audits.append({
+                "channel_code": n_ch,
+                "mode": "PUSH_ONLY" if n_ch == "GRAB" else "LIVE_API",
+                "status": n_ev.status,
+                "checked_count": n_checked,
+                "drifted_count": n_drifted,
+                "summary_message": n_ev.summary_message,
+                "incident_id": n_ev.incident_id,
+                "created_at": n_ev.created_at.isoformat(),
+            })
+
+        combined_name_items.sort(key=lambda x: (0 if x.get("has_custom_name") else 1, str(x.get("channel_code", "")), str(x.get("sku", ""))))
+        latest_name_audit_payload = (
+            {
+                "id": latest_name_id,
+                "created_at": latest_name_at.isoformat() if latest_name_at else None,
+                "status": "SUCCESS" if total_name_drifted == 0 else "PARTIAL",
+                "drifted_count": total_name_drifted,
+                "checked_count": total_name_checked,
+                "summary_message": (
+                    f"Quét tên {len(name_channel_audits)} kênh ({total_name_checked:,} SKU): "
+                    f"phát hiện {total_name_drifted} lượt lệch tên live."
+                ),
+                "channel_audits": name_channel_audits,
+                "items_sample": combined_name_items[:120],
+            }
+            if name_channel_audits
+            else None
+        )
+
         channels_list = []
         for ch_key in ("SHOPEEMART", "GRAB", "SHOPEEFOOD", "SHOPEE", "HARAVAN"):
             item = by_channel.pop(
@@ -1797,6 +2281,7 @@ class SyncMonitorService:
             "success_rate_pct": round((total_ok / total_events) * 100.0, 1) if total_events > 0 else 100.0,
             "open_sync_incidents": open_sync_incidents,
             "latest_price_audit": latest_audit_payload,
+            "latest_name_audit": latest_name_audit_payload,
             "channels": channels_list,
             "by_error_source": by_error_source,
             "error_source_catalog": ERROR_SOURCE_META,
