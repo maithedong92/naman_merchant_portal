@@ -611,6 +611,7 @@ class SyncMonitorService:
                                 reason_vi = f"Giá live ShopeeMart ({live_p:,.0f}đ) lệch {diff:+,.0f}đ so với Poppies ({exp_p:,.0f}đ)"
                             diff_pct = round((diff / exp_p) * 100.0, 1) if exp_p > 0 else 0.0
                             drifted_items.append({
+                                "channel_code": "SHOPEEMART",
                                 "sku": p_sku,
                                 "name": p_name,
                                 "store_code": st_code,
@@ -624,6 +625,7 @@ class SyncMonitorService:
                                 "conversion_rate": conv,
                                 "error_source": err_src,
                                 "reason_vi": reason_vi,
+                                "can_retry_price": True,
                             })
                 except Exception as ex:
                     api_errors.append(f"CN {st_code} (shop {sid}): {ex}")
@@ -696,6 +698,8 @@ class SyncMonitorService:
                 pass
 
         return {
+            "channel_code": "SHOPEEMART",
+            "mode": "LIVE_API",
             "event_id": str(ev.id) if ev else None,
             "incident_id": (str(ev.incident_id) if ev and ev.incident_id else None),
             "shops_scanned": len(shops),
@@ -704,6 +708,611 @@ class SyncMonitorService:
             "banned_count": len(banned_items),
             "api_errors": api_errors,
             "drifted_items": drifted_items[:50],
+            "duration_ms": duration_ms,
+            "summary": summary,
+        }
+
+    async def scan_shopeefood_price_drift(
+        self,
+        db: AsyncSession,
+        *,
+        trigger_source: str = "MANUAL",
+        store_code: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """Live-audit ShopeeFood dish prices (GET /s2s/dish/get) across active restaurants vs Poppies SSOT."""
+        from app.modules.shopeefood.adapter import SHOPEEFOOD_RESTAURANT_ID_BY_STORE_CODE
+        from app.modules.shopeefood.service import shopeefood_client
+        from app.services.poppies_channel_push import (
+            compute_channel_sale_price,
+            load_channel_governance_for_products,
+        )
+
+        started = time.monotonic()
+        products = (
+            await db.execute(select(Product).where(Product.is_active == True))
+        ).scalars().all()
+        _, has_partner_pricing, map_by_pid = await load_channel_governance_for_products(
+            db=db,
+            raw_channel_code="SHOPEEFOOD",
+            product_ids=[str(p.id) for p in products],
+        )
+
+        sku_lookup: Dict[str, Tuple[str, float, float, float]] = {}
+        for p in products:
+            m = map_by_pid.get(str(p.id))
+            m_enabled = (
+                bool(m.get("is_enabled", True))
+                if isinstance(m, dict)
+                else bool(getattr(m, "is_enabled", True))
+            ) if m is not None else True
+            if not m_enabled:
+                continue
+            conv = float(getattr(p, "conversion_rate", 1.0) or 1.0)
+            m_custom = (
+                m.get("custom_price")
+                if isinstance(m, dict)
+                else getattr(m, "custom_price", None)
+            ) if m is not None else None
+            raw_p = (
+                float(m_custom)
+                if (has_partner_pricing and m_custom is not None and float(m_custom) > 0)
+                else float(p.base_price or 0.0)
+            )
+            exp_p = float(round(compute_channel_sale_price(raw_p, conv)))
+            if exp_p < 1000:
+                continue
+            sku_lookup[str(p.sku).strip()] = (str(p.name or ""), exp_p, raw_p, conv)
+
+        target_stores = (
+            [store_code.strip()]
+            if store_code and store_code.strip().upper() != "ALL"
+            else list(SHOPEEFOOD_RESTAURANT_ID_BY_STORE_CODE.keys())
+        )
+
+        try:
+            await db.rollback()
+        except Exception:
+            pass
+
+        checked_items = 0
+        drifted_items: List[Dict[str, Any]] = []
+        api_errors: List[str] = []
+
+        for st_code in target_stores:
+            try:
+                resp = await shopeefood_client.get_dishes(partner_restaurant_id=st_code)
+                if not isinstance(resp, dict) or resp.get("result") != "success":
+                    api_errors.append(f"CN {st_code}: {resp.get('error') or resp.get('result') or 'API error'}")
+                    continue
+                dishes = (resp.get("reply") or {}).get("dishes") or []
+                for d in dishes:
+                    if not isinstance(d, dict) or not d.get("is_active", True):
+                        continue
+                    sku = str(d.get("partner_dish_id") or "").strip()
+                    found = sku_lookup.get(sku)
+                    if not found:
+                        continue
+                    raw_live = d.get("price")
+                    if raw_live is None:
+                        continue
+                    try:
+                        live_p = float(raw_live)
+                    except (TypeError, ValueError):
+                        continue
+                    checked_items += 1
+                    p_name, exp_p, raw_p, conv = found
+                    diff = live_p - exp_p
+                    if abs(diff) >= 100.0:
+                        is_conv_drift = conv != 1.0 and abs(live_p - float(round(raw_p))) < 100.0
+                        if is_conv_drift:
+                            err_src = "CONVERSION_RATE_DRIFT"
+                            reason_vi = f"Giá ShopeeFood ({live_p:,.0f}đ) khớp giá gốc 1 đơn vị nhưng chưa nhân conversion_rate={conv:g} (kỳ vọng {exp_p:,.0f}đ)"
+                        else:
+                            err_src = "PRICE_DRIFT"
+                            reason_vi = f"Giá live ShopeeFood ({live_p:,.0f}đ) lệch {diff:+,.0f}đ so với Poppies ({exp_p:,.0f}đ)"
+                        diff_pct = round((diff / exp_p) * 100.0, 1) if exp_p > 0 else 0.0
+                        drifted_items.append({
+                            "channel_code": "SHOPEEFOOD",
+                            "sku": sku,
+                            "name": p_name,
+                            "store_code": st_code,
+                            "shop_id": str(SHOPEEFOOD_RESTAURANT_ID_BY_STORE_CODE.get(st_code, st_code)),
+                            "item_id": d.get("dish_id"),
+                            "expected_price": exp_p,
+                            "live_price": live_p,
+                            "live_current_price": live_p,
+                            "diff_vnd": round(diff),
+                            "diff_pct": diff_pct,
+                            "conversion_rate": conv,
+                            "error_source": err_src,
+                            "reason_vi": reason_vi,
+                            "can_retry_price": True,
+                        })
+            except Exception as ex:
+                api_errors.append(f"CN {st_code}: {str(ex)[:200]}")
+
+        drifted_items.sort(key=lambda x: abs(x.get("diff_vnd", 0)), reverse=True)
+        duration_ms = int((time.monotonic() - started) * 1000)
+        drift_cnt = len(drifted_items)
+        status = "SUCCESS" if (drift_cnt == 0 and not api_errors) else ("FAILED" if api_errors and checked_items == 0 else "PARTIAL")
+        primary_err_src = None
+        if api_errors and drift_cnt == 0:
+            primary_err_src, _, _ = classify_sync_error(api_errors[0], channel_code="SHOPEEFOOD", sync_type="PRICE_AUDIT")
+        elif drift_cnt > 0:
+            conv_cnt = sum(1 for d in drifted_items if d["error_source"] == "CONVERSION_RATE_DRIFT")
+            primary_err_src = "CONVERSION_RATE_DRIFT" if conv_cnt > 0 else "PRICE_DRIFT"
+
+        summary = (
+            f"Quét {checked_items} món đang bán trên {len(target_stores)} gian hàng ShopeeFood: "
+            f"phát hiện {drift_cnt} SKU lệch giá live"
+            + (f", {len(api_errors)} lỗi API" if api_errors else "")
+            + "."
+        )
+        ev = await self.record_sync_event(
+            db,
+            channel_code="SHOPEEFOOD",
+            store_code=(store_code.strip() if store_code and store_code.strip().upper() != "ALL" else "ALL"),
+            sync_type="PRICE_AUDIT",
+            status=status,
+            summary_message=summary,
+            sku=(drifted_items[0]["sku"] if drifted_items else None),
+            sku_count=checked_items,
+            success_count=max(0, checked_items - drift_cnt),
+            failed_count=drift_cnt + len(api_errors),
+            trigger_source=trigger_source,
+            error_source=primary_err_src,
+            root_cause_detail=("; ".join(api_errors[:3]) if api_errors else None),
+            items_sample=drifted_items[:50],
+            duration_ms=duration_ms,
+            endpoint="sync:shopeefood:price_audit",
+            incident_severity=ErrorSeverity.CRITICAL if drift_cnt >= 10 else ErrorSeverity.ERROR,
+            incident_error_code="SHOPEEFOOD_LIVE_PRICE_DRIFT_DETECTED",
+        )
+        if drift_cnt == 0 and not api_errors:
+            try:
+                await error_service.auto_resolve_by_code(
+                    db=db,
+                    module="SHOPEEFOOD",
+                    error_code="SHOPEEFOOD_LIVE_PRICE_DRIFT_DETECTED",
+                    resolution_notes=f"Quét đối chiếu live ShopeeFood ({checked_items} món) khớp 100% giá Poppies SSOT.",
+                )
+            except Exception:
+                pass
+        return {
+            "channel_code": "SHOPEEFOOD",
+            "mode": "LIVE_API",
+            "event_id": str(ev.id) if ev else None,
+            "incident_id": (str(ev.incident_id) if ev and ev.incident_id else None),
+            "shops_scanned": len(target_stores),
+            "checked_items": checked_items,
+            "drifted_count": drift_cnt,
+            "api_errors": api_errors,
+            "drifted_items": drifted_items[:50],
+            "duration_ms": duration_ms,
+            "summary": summary,
+        }
+
+    async def scan_haravan_price_drift(
+        self,
+        db: AsyncSession,
+        *,
+        trigger_source: str = "MANUAL",
+    ) -> Dict[str, Any]:
+        """Live-audit published Haravan Website variant prices vs Poppies WEB/base_price SSOT."""
+        from app.modules.haravan.client import HaravanClient
+        from app.services.poppies_channel_push import (
+            compute_channel_sale_price,
+            load_channel_governance_for_products,
+        )
+
+        started = time.monotonic()
+        products = (
+            await db.execute(select(Product).where(Product.is_active == True))
+        ).scalars().all()
+        _, has_partner_pricing, map_by_pid = await load_channel_governance_for_products(
+            db=db,
+            raw_channel_code="WEB",
+            product_ids=[str(p.id) for p in products],
+        )
+
+        sku_lookup: Dict[str, Tuple[str, float, float, float]] = {}
+        for p in products:
+            m = map_by_pid.get(str(p.id))
+            m_custom = (
+                m.get("custom_price")
+                if isinstance(m, dict)
+                else getattr(m, "custom_price", None)
+            ) if m is not None else None
+            raw_p = (
+                float(m_custom)
+                if (has_partner_pricing and m_custom is not None and float(m_custom) > 0)
+                else float(p.base_price or 0.0)
+            )
+            conv = float(getattr(p, "conversion_rate", 1.0) or 1.0)
+            if raw_p < 1000:
+                continue
+            # Website sells by ERP unit (1x) OR occasionally by pack (conv_rate)
+            sku_lookup[str(p.sku).strip()] = (str(p.name or ""), float(round(raw_p)), float(round(compute_channel_sale_price(raw_p, conv))), conv)
+
+        try:
+            await db.rollback()
+        except Exception:
+            pass
+
+        checked_items = 0
+        drifted_items: List[Dict[str, Any]] = []
+        api_errors: List[str] = []
+
+        client = HaravanClient()
+        try:
+            hrv_prods = await client.fetch_products_catalog(
+                published_status="published",
+                page_size=50,
+                max_pages=400,
+            )
+            seen_vids = set()
+            for hp in hrv_prods:
+                if not isinstance(hp, dict):
+                    continue
+                hp_title = str(hp.get("title") or "")
+                for v in (hp.get("variants") or []):
+                    if not isinstance(v, dict):
+                        continue
+                    vid = v.get("id")
+                    if vid in seen_vids:
+                        continue
+                    seen_vids.add(vid)
+                    sku = str(v.get("sku") or "").strip()
+                    found = sku_lookup.get(sku)
+                    if not found:
+                        continue
+                    raw_live = v.get("price")
+                    if raw_live is None:
+                        continue
+                    try:
+                        live_p = float(raw_live)
+                    except (TypeError, ValueError):
+                        continue
+                    checked_items += 1
+                    p_name, exp_unit_p, exp_pack_p, conv = found
+                    # Haravan sells weight items by 1 KG (exp_unit_p) or by pack (exp_pack_p)
+                    if abs(live_p - exp_unit_p) < 100.0 or (conv != 1.0 and abs(live_p - exp_pack_p) < 100.0):
+                        continue
+                    diff = live_p - exp_unit_p
+                    diff_pct = round((diff / exp_unit_p) * 100.0, 1) if exp_unit_p > 0 else 0.0
+                    drifted_items.append({
+                        "channel_code": "HARAVAN",
+                        "sku": sku,
+                        "name": p_name or hp_title,
+                        "store_code": "WEB",
+                        "shop_id": "HARAVAN",
+                        "item_id": vid,
+                        "expected_price": exp_unit_p,
+                        "live_price": live_p,
+                        "live_current_price": live_p,
+                        "diff_vnd": round(diff),
+                        "diff_pct": diff_pct,
+                        "conversion_rate": conv,
+                        "error_source": "PRICE_DRIFT",
+                        "reason_vi": f"Giá live Website Haravan ({live_p:,.0f}đ) lệch {diff:+,.0f}đ so với Poppies ({exp_unit_p:,.0f}đ)",
+                        "can_retry_price": False,
+                    })
+        except Exception as ex:
+            api_errors.append(f"Haravan API: {str(ex)[:200]}")
+        finally:
+            try:
+                await client.close()
+            except Exception:
+                pass
+
+        drifted_items.sort(key=lambda x: abs(x.get("diff_vnd", 0)), reverse=True)
+        duration_ms = int((time.monotonic() - started) * 1000)
+        drift_cnt = len(drifted_items)
+        status = "SUCCESS" if (drift_cnt == 0 and not api_errors) else ("FAILED" if api_errors and checked_items == 0 else "PARTIAL")
+        primary_err_src = None
+        if api_errors and drift_cnt == 0:
+            primary_err_src, _, _ = classify_sync_error(api_errors[0], channel_code="HARAVAN", sync_type="PRICE_AUDIT")
+        elif drift_cnt > 0:
+            primary_err_src = "PRICE_DRIFT"
+
+        summary = (
+            f"Quét {checked_items} variant đang đăng trên Website Haravan: "
+            f"phát hiện {drift_cnt} SKU lệch giá live"
+            + (f", {len(api_errors)} lỗi API" if api_errors else "")
+            + "."
+        )
+        ev = await self.record_sync_event(
+            db,
+            channel_code="HARAVAN",
+            store_code="WEB",
+            sync_type="PRICE_AUDIT",
+            status=status,
+            summary_message=summary,
+            sku=(drifted_items[0]["sku"] if drifted_items else None),
+            sku_count=checked_items,
+            success_count=max(0, checked_items - drift_cnt),
+            failed_count=drift_cnt + len(api_errors),
+            trigger_source=trigger_source,
+            error_source=primary_err_src,
+            root_cause_detail=("; ".join(api_errors[:3]) if api_errors else None),
+            items_sample=drifted_items[:50],
+            duration_ms=duration_ms,
+            endpoint="sync:haravan:price_audit",
+            incident_severity=ErrorSeverity.WARNING if drift_cnt > 0 else ErrorSeverity.ERROR,
+            incident_error_code="HARAVAN_LIVE_PRICE_DRIFT_DETECTED",
+        )
+        if drift_cnt == 0 and not api_errors:
+            try:
+                await error_service.auto_resolve_by_code(
+                    db=db,
+                    module="HARAVAN",
+                    error_code="HARAVAN_LIVE_PRICE_DRIFT_DETECTED",
+                    resolution_notes=f"Quét đối chiếu live Website Haravan ({checked_items} variant) khớp 100% giá Poppies SSOT.",
+                )
+            except Exception:
+                pass
+        return {
+            "channel_code": "HARAVAN",
+            "mode": "LIVE_API",
+            "event_id": str(ev.id) if ev else None,
+            "incident_id": (str(ev.incident_id) if ev and ev.incident_id else None),
+            "checked_items": checked_items,
+            "drifted_count": drift_cnt,
+            "api_errors": api_errors,
+            "drifted_items": drifted_items[:50],
+            "duration_ms": duration_ms,
+            "summary": summary,
+        }
+
+    async def scan_shopee_mall_price_drift(
+        self,
+        db: AsyncSession,
+        *,
+        trigger_source: str = "MANUAL",
+    ) -> Dict[str, Any]:
+        """Audit Shopee Mall (`SHOPEE`) mapped item prices vs Poppies SHOPEE SSOT."""
+        from app.models.shopee_mapping import ShopeeItemMapping
+        from app.services.poppies_channel_push import (
+            compute_channel_sale_price,
+            load_channel_governance_for_products,
+        )
+
+        started = time.monotonic()
+        mappings = (
+            await db.execute(
+                select(ShopeeItemMapping).where(
+                    ShopeeItemMapping.product_id.is_not(None),
+                    ShopeeItemMapping.item_status == "NORMAL",
+                )
+            )
+        ).scalars().all()
+        prod_ids = list({str(m.product_id) for m in mappings if m.product_id})
+        products = (
+            await db.execute(select(Product).where(Product.id.in_(prod_ids)))
+        ).scalars().all() if prod_ids else []
+        prod_by_id = {str(p.id): p for p in products}
+        _, has_partner_pricing, map_by_pid = await load_channel_governance_for_products(
+            db=db,
+            raw_channel_code="SHOPEE",
+            product_ids=prod_ids,
+        ) if prod_ids else (True, False, {})
+
+        checked_items = 0
+        drifted_items: List[Dict[str, Any]] = []
+        for m in mappings:
+            p = prod_by_id.get(str(m.product_id))
+            if not p or m.current_shopee_price is None:
+                continue
+            cpm = map_by_pid.get(str(p.id))
+            m_custom = (
+                cpm.get("custom_price")
+                if isinstance(cpm, dict)
+                else getattr(cpm, "custom_price", None)
+            ) if cpm is not None else None
+            raw_p = (
+                float(m_custom)
+                if (has_partner_pricing and m_custom is not None and float(m_custom) > 0)
+                else float(p.base_price or 0.0)
+            )
+            conv = float(getattr(p, "conversion_rate", 1.0) or 1.0)
+            exp_p = float(round(compute_channel_sale_price(raw_p, conv)))
+            if exp_p < 1000:
+                continue
+            checked_items += 1
+            live_p = float(m.current_shopee_price)
+            diff = live_p - exp_p
+            if abs(diff) >= 100.0:
+                is_conv_drift = conv != 1.0 and abs(live_p - float(round(raw_p))) < 100.0
+                if is_conv_drift:
+                    err_src = "CONVERSION_RATE_DRIFT"
+                    reason_vi = f"Giá Shopee Mall ({live_p:,.0f}đ) chưa nhân conversion_rate={conv:g} (kỳ vọng {exp_p:,.0f}đ)"
+                elif bool(m.has_ongoing_promotion):
+                    err_src = "PLATFORM_PROMO_LOCK"
+                    reason_vi = f"Sản phẩm đang có CTKM trên Shopee Mall nên bị khóa sửa giá ({live_p:,.0f}đ vs Poppies {exp_p:,.0f}đ)"
+                else:
+                    err_src = "PRICE_DRIFT"
+                    reason_vi = f"Giá Shopee Mall ({live_p:,.0f}đ) lệch {diff:+,.0f}đ so với Poppies ({exp_p:,.0f}đ)"
+                drifted_items.append({
+                    "channel_code": "SHOPEE",
+                    "sku": str(p.sku),
+                    "name": str(p.name or m.item_name or p.sku),
+                    "store_code": "MALL",
+                    "shop_id": str(m.shop_id),
+                    "item_id": int(m.item_id),
+                    "expected_price": exp_p,
+                    "live_price": live_p,
+                    "live_current_price": live_p,
+                    "diff_vnd": round(diff),
+                    "diff_pct": round((diff / exp_p) * 100.0, 1) if exp_p > 0 else 0.0,
+                    "conversion_rate": conv,
+                    "error_source": err_src,
+                    "reason_vi": reason_vi,
+                    "can_retry_price": True,
+                })
+
+        drifted_items.sort(key=lambda x: abs(x.get("diff_vnd", 0)), reverse=True)
+        duration_ms = int((time.monotonic() - started) * 1000)
+        drift_cnt = len(drifted_items)
+        summary = (
+            f"Shopee Mall: chưa có SKU ánh xạ (chưa đồng bộ catalog OAuth)."
+            if checked_items == 0
+            else f"Quét {checked_items} SKU Shopee Mall: phát hiện {drift_cnt} SKU lệch giá."
+        )
+        ev = await self.record_sync_event(
+            db,
+            channel_code="SHOPEE",
+            store_code="MALL",
+            sync_type="PRICE_AUDIT",
+            status="SUCCESS" if drift_cnt == 0 else "PARTIAL",
+            summary_message=summary,
+            sku=(drifted_items[0]["sku"] if drifted_items else None),
+            sku_count=checked_items,
+            success_count=max(0, checked_items - drift_cnt),
+            failed_count=drift_cnt,
+            trigger_source=trigger_source,
+            error_source=(drifted_items[0]["error_source"] if drifted_items else None),
+            items_sample=drifted_items[:50],
+            duration_ms=duration_ms,
+            endpoint="sync:shopee:price_audit",
+            incident_error_code="SHOPEE_LIVE_PRICE_DRIFT_DETECTED",
+        )
+        return {
+            "channel_code": "SHOPEE",
+            "mode": "CATALOG_CACHE",
+            "event_id": str(ev.id) if ev else None,
+            "incident_id": (str(ev.incident_id) if ev and ev.incident_id else None),
+            "checked_items": checked_items,
+            "drifted_count": drift_cnt,
+            "drifted_items": drifted_items[:50],
+            "duration_ms": duration_ms,
+            "summary": summary,
+        }
+
+    async def scan_grabmart_price_audit(
+        self,
+        db: AsyncSession,
+        *,
+        trigger_source: str = "MANUAL",
+    ) -> Dict[str, Any]:
+        """Audit GrabMart (Push-only API: Grab pulls /grabmart/menu from UMP; check recent Grab sync errors)."""
+        started = time.monotonic()
+        since = datetime.now(timezone.utc) - timedelta(hours=24)
+        recent_fails = (
+            await db.execute(
+                select(ChannelSyncEvent)
+                .where(
+                    ChannelSyncEvent.channel_code == "GRAB",
+                    ChannelSyncEvent.sync_type.in_(["PRICE", "MENU", "STOCK"]),
+                    ChannelSyncEvent.status.in_(["FAILED", "PARTIAL"]),
+                    ChannelSyncEvent.created_at >= since,
+                )
+                .order_by(desc(ChannelSyncEvent.created_at))
+                .limit(20)
+            )
+        ).scalars().all()
+        active_prod_cnt = int(
+            (await db.execute(select(func.count(Product.id)).where(Product.is_active == True))).scalar() or 0
+        )
+        duration_ms = int((time.monotonic() - started) * 1000)
+        summary = (
+            f"GrabMart (Push-only — Grab tự kéo menu từ UMP, {active_prod_cnt} SKU active): "
+            + (
+                f"có {len(recent_fails)} sự kiện đồng bộ lỗi trong 24h gần nhất."
+                if recent_fails
+                else "0 lỗi đẩy giá/menu trong 24h gần nhất."
+            )
+        )
+        ev = await self.record_sync_event(
+            db,
+            channel_code="GRAB",
+            store_code="ALL",
+            sync_type="PRICE_AUDIT",
+            status="SUCCESS" if not recent_fails else "PARTIAL",
+            summary_message=summary,
+            sku_count=active_prod_cnt,
+            success_count=active_prod_cnt,
+            failed_count=len(recent_fails),
+            trigger_source=trigger_source,
+            error_source=(recent_fails[0].error_source if recent_fails else None),
+            root_cause_detail=(recent_fails[0].summary_message if recent_fails else None),
+            items_sample=[],
+            duration_ms=duration_ms,
+            endpoint="sync:grab:price_audit",
+            skip_incident_log=True,
+        )
+        return {
+            "channel_code": "GRAB",
+            "mode": "PUSH_ONLY",
+            "event_id": str(ev.id) if ev else None,
+            "incident_id": None,
+            "checked_items": active_prod_cnt,
+            "drifted_count": 0,
+            "recent_error_events": len(recent_fails),
+            "drifted_items": [],
+            "duration_ms": duration_ms,
+            "summary": summary,
+        }
+
+    async def scan_all_channels_price_drift(
+        self,
+        db: AsyncSession,
+        *,
+        trigger_source: str = "MANUAL",
+        channel_code: Optional[str] = None,
+        store_code: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """Run live price-drift audit across ALL connected channels (or 1 specific channel)."""
+        started = time.monotonic()
+        req_ch = str(channel_code or "ALL").strip().upper()
+        targets = (
+            ["SHOPEEMART", "SHOPEEFOOD", "HARAVAN", "SHOPEE", "GRAB"]
+            if req_ch in ("", "ALL")
+            else [req_ch]
+        )
+
+        per_channel: List[Dict[str, Any]] = []
+        all_drifted: List[Dict[str, Any]] = []
+        total_checked = 0
+        total_drifted = 0
+
+        for ch in targets:
+            if ch == "SHOPEEMART":
+                res = await self.scan_shopeemart_price_drift(db, trigger_source=trigger_source, store_code=store_code)
+            elif ch == "SHOPEEFOOD":
+                res = await self.scan_shopeefood_price_drift(db, trigger_source=trigger_source, store_code=store_code)
+            elif ch == "HARAVAN":
+                res = await self.scan_haravan_price_drift(db, trigger_source=trigger_source)
+            elif ch == "SHOPEE":
+                res = await self.scan_shopee_mall_price_drift(db, trigger_source=trigger_source)
+            elif ch == "GRAB":
+                res = await self.scan_grabmart_price_audit(db, trigger_source=trigger_source)
+            else:
+                continue
+            per_channel.append({
+                "channel_code": ch,
+                "mode": res.get("mode", "LIVE_API"),
+                "checked_items": int(res.get("checked_items") or 0),
+                "drifted_count": int(res.get("drifted_count") or 0),
+                "summary": res.get("summary") or "",
+                "incident_id": res.get("incident_id"),
+                "duration_ms": int(res.get("duration_ms") or 0),
+            })
+            total_checked += int(res.get("checked_items") or 0)
+            total_drifted += int(res.get("drifted_count") or 0)
+            all_drifted.extend(res.get("drifted_items") or [])
+
+        all_drifted.sort(key=lambda x: abs(x.get("diff_vnd", 0)), reverse=True)
+        duration_ms = int((time.monotonic() - started) * 1000)
+        summary = (
+            f"Quét đối chiếu giá đa kênh ({len(per_channel)} kênh, {total_checked:,} SKU): "
+            f"phát hiện {total_drifted} SKU lệch giá live."
+        )
+        return {
+            "channel_code": req_ch,
+            "checked_items": total_checked,
+            "drifted_count": total_drifted,
+            "channel_audits": per_channel,
+            "drifted_items": all_drifted[:150],
             "duration_ms": duration_ms,
             "summary": summary,
         }
@@ -723,14 +1332,53 @@ class SyncMonitorService:
         started = time.monotonic()
         clean_sku = str(sku or "").strip()
         canon_ch = str(channel_code or "SHOPEEMART").strip().upper()
-        branch = store_code.strip() if store_code and store_code.strip().upper() != "ALL" else None
+        branch = store_code.strip() if store_code and store_code.strip().upper() not in ("ALL", "WEB", "MALL") else None
 
-        summaries = await propagate_skus_to_external_channel(
-            db=db,
-            raw_channel_code=canon_ch,
-            skus=[clean_sku],
-            branch_code=branch,
-        )
+        if canon_ch == "HARAVAN":
+            return {
+                "event_id": None,
+                "incident_id": None,
+                "channel_code": canon_ch,
+                "sku": clean_sku,
+                "store_code": "WEB",
+                "status": "BLOCKED",
+                "error_source": "PRICE_DRIFT",
+                "error_source_label": "Haravan chỉ đồng bộ tồn kho từ UMP",
+                "suggestion_vi": "Cập nhật giá bán trực tiếp trên Haravan hoặc chạy đồng bộ giá từ Poppies.",
+                "summaries": [],
+                "duration_ms": int((time.monotonic() - started) * 1000),
+            }
+
+        if canon_ch == "SHOPEE":
+            from app.modules.shopee.inventory_price_service import shopee_catalog_service
+
+            res_mall = await shopee_catalog_service.sync_price(
+                db,
+                dry_run=False,
+                skus=[clean_sku],
+                force_all=True,
+                triggered_by=f"MANUAL_RETRY:{actor_username}",
+            )
+            mall_errs = res_mall.get("errors") or []
+            summaries = [
+                {
+                    "channel_code": "SHOPEE",
+                    "store_code": "MALL",
+                    "success": bool(res_mall.get("success")) and not mall_errs,
+                    "message": (
+                        mall_errs[0].get("error")
+                        if mall_errs
+                        else f"Đã đẩy giá Shopee Mall ({res_mall.get('pushed', 0)} OK)"
+                    ),
+                }
+            ]
+        else:
+            summaries = await propagate_skus_to_external_channel(
+                db=db,
+                raw_channel_code=canon_ch,
+                skus=[clean_sku],
+                branch_code=branch,
+            )
         duration_ms = int((time.monotonic() - started) * 1000)
         ok_cnt = sum(1 for s in summaries if s.get("success"))
         fail_msgs = [str(s.get("message") or "") for s in summaries if not s.get("success")]
@@ -889,15 +1537,78 @@ class SyncMonitorService:
             or 0
         )
 
-        # 4. Latest PRICE_AUDIT event for live drift count
-        latest_audit = (
-            await db.execute(
-                select(ChannelSyncEvent)
-                .where(ChannelSyncEvent.sync_type == "PRICE_AUDIT")
-                .order_by(desc(ChannelSyncEvent.created_at))
-                .limit(1)
-            )
-        ).scalar_one_or_none()
+        # 4. Latest PRICE_AUDIT event per channel (multi-channel combined view)
+        audit_channels = ("SHOPEEMART", "SHOPEEFOOD", "HARAVAN", "SHOPEE", "GRAB")
+        channel_audits: List[Dict[str, Any]] = []
+        combined_items: List[Dict[str, Any]] = []
+        total_audit_checked = 0
+        total_audit_drifted = 0
+        latest_audit_at = None
+        latest_audit_id = None
+        latest_audit_inc = None
+
+        for a_ch in audit_channels:
+            a_ev = (
+                await db.execute(
+                    select(ChannelSyncEvent)
+                    .where(
+                        ChannelSyncEvent.sync_type == "PRICE_AUDIT",
+                        ChannelSyncEvent.channel_code == a_ch,
+                    )
+                    .order_by(desc(ChannelSyncEvent.created_at))
+                    .limit(1)
+                )
+            ).scalar_one_or_none()
+            if a_ev is None:
+                continue
+            ch_checked = int(a_ev.sku_count or 0)
+            ch_drifted = int(a_ev.failed_count or 0) if a_ch != "GRAB" else 0
+            total_audit_checked += ch_checked
+            total_audit_drifted += ch_drifted
+            if latest_audit_at is None or a_ev.created_at > latest_audit_at:
+                latest_audit_at = a_ev.created_at
+                latest_audit_id = str(a_ev.id)
+            if a_ev.incident_id and not latest_audit_inc:
+                latest_audit_inc = a_ev.incident_id
+
+            raw_items = a_ev.items_sample if isinstance(a_ev.items_sample, list) else []
+            for it in raw_items:
+                if isinstance(it, dict):
+                    row = dict(it)
+                    row.setdefault("channel_code", a_ch)
+                    row.setdefault("can_retry_price", a_ch != "HARAVAN")
+                    combined_items.append(row)
+
+            channel_audits.append({
+                "channel_code": a_ch,
+                "mode": "PUSH_ONLY" if a_ch == "GRAB" else ("CATALOG_CACHE" if a_ch == "SHOPEE" else "LIVE_API"),
+                "status": a_ev.status,
+                "checked_count": ch_checked,
+                "drifted_count": ch_drifted,
+                "summary_message": a_ev.summary_message,
+                "incident_id": a_ev.incident_id,
+                "created_at": a_ev.created_at.isoformat(),
+            })
+
+        combined_items.sort(key=lambda x: abs(int(x.get("diff_vnd") or 0)), reverse=True)
+        latest_audit_payload = (
+            {
+                "id": latest_audit_id,
+                "created_at": latest_audit_at.isoformat() if latest_audit_at else None,
+                "status": "SUCCESS" if total_audit_drifted == 0 else "PARTIAL",
+                "drifted_count": total_audit_drifted,
+                "checked_count": total_audit_checked,
+                "summary_message": (
+                    f"Quét {len(channel_audits)} kênh ({total_audit_checked:,} SKU): "
+                    f"phát hiện {total_audit_drifted} SKU lệch giá live."
+                ),
+                "incident_id": latest_audit_inc,
+                "channel_audits": channel_audits,
+                "items_sample": combined_items[:150],
+            }
+            if channel_audits
+            else None
+        )
 
         channels_list = []
         for ch_key in ("SHOPEEMART", "GRAB", "SHOPEEFOOD", "SHOPEE", "HARAVAN"):
@@ -928,20 +1639,7 @@ class SyncMonitorService:
             "failed_events": total_fail,
             "success_rate_pct": round((total_ok / total_events) * 100.0, 1) if total_events > 0 else 100.0,
             "open_sync_incidents": open_sync_incidents,
-            "latest_price_audit": (
-                {
-                    "id": str(latest_audit.id),
-                    "created_at": latest_audit.created_at.isoformat(),
-                    "status": latest_audit.status,
-                    "drifted_count": int(latest_audit.failed_count or 0),
-                    "checked_count": int(latest_audit.sku_count or 0),
-                    "summary_message": latest_audit.summary_message,
-                    "incident_id": latest_audit.incident_id,
-                    "items_sample": latest_audit.items_sample or [],
-                }
-                if latest_audit
-                else None
-            ),
+            "latest_price_audit": latest_audit_payload,
             "channels": channels_list,
             "by_error_source": by_error_source,
             "error_source_catalog": ERROR_SOURCE_META,

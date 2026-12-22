@@ -301,15 +301,15 @@ def test_sync_monitor_rbac_registration_and_api_endpoints():
                     assert "Giám Sát Đồng Bộ Đa Kênh" in r_ssr.text
                     client.cookies.clear()
 
-                    # 4. Scan endpoint invokes service cleanly
+                    # 4. Scan endpoint invokes multi-channel service cleanly
                     with patch.object(
                         sync_monitor_service,
-                        "scan_shopeemart_price_drift",
-                        new=AsyncMock(return_value={"checked_count": 10, "drifted_count": 0, "promo_locked_count": 0, "conversion_drift_count": 0, "items": []}),
+                        "scan_all_channels_price_drift",
+                        new=AsyncMock(return_value={"checked_items": 10, "drifted_count": 0, "channel_audits": [], "drifted_items": []}),
                     ):
                         r_scan = await client.post(
                             "/api/v1/sync-monitor/scan-price-drift",
-                            json={},
+                            json={"channel_code": "ALL"},
                             headers={"Authorization": f"Bearer {tok_admin}"},
                         )
                         assert r_scan.status_code == 200
@@ -685,6 +685,190 @@ def test_shopee_mall_promo_price_lock_holds_stock_zero_until_price_sync_succeeds
             await engine.dispose()
 
     asyncio.run(_run())
+
+
+def test_multi_channel_price_audit_combines_all_channels_in_overview():
+    """scan_all_channels_price_drift & get_overview must combine all 5 channels with channel_code tags."""
+    from app.models.channel import Channel
+    from app.models.product import ChannelProductMapping, Product
+    from app.models.shopee_mapping import ShopeeItemMapping
+    from app.models.store import StoreChannelMapping
+    from app.modules.haravan.client import HaravanClient
+    from app.modules.shopeefood.service import shopeefood_client
+    from app.modules.shopeemart.service import shopeemart_client
+
+    async def _run():
+        engine = create_async_engine("sqlite+aiosqlite:///:memory:")
+        async with engine.begin() as conn:
+            await conn.run_sync(
+                lambda sync_conn: Base.metadata.create_all(
+                    sync_conn,
+                    tables=[
+                        Channel.__table__,
+                        Store.__table__,
+                        StoreChannelMapping.__table__,
+                        Product.__table__,
+                        ChannelProductMapping.__table__,
+                        ShopeeItemMapping.__table__,
+                        ChannelSyncEvent.__table__,
+                        OperationalErrorLog.__table__,
+                    ],
+                )
+            )
+        factory = async_sessionmaker(engine, class_=AsyncSession, expire_on_commit=False)
+        try:
+            async with factory() as db:
+                ch_sm = Channel(id="ch-sm-mc", code="SHOPEEMART", name="ShopeeMart", is_active=True)
+                ch_sf = Channel(id="ch-sf-mc", code="SHOPEEFOOD", name="ShopeeFood", is_active=True)
+                ch_web = Channel(id="ch-web-mc", code="WEB", name="Haravan", is_active=True)
+                st = Store(id="st-10006-mc", code="10006", name="Nam An 10006", is_active=True)
+                scm = StoreChannelMapping(
+                    id="scm-mc-1",
+                    store_id=st.id,
+                    channel_id=ch_sm.id,
+                    partner_store_id="1925850296",
+                    is_active=True,
+                )
+                prod = Product(
+                    id="prod-mc-1",
+                    sku="290010320000",
+                    name="Dưa lưới Seamoon",
+                    base_price=126900.0,
+                    conversion_rate=2.0,
+                    is_active=True,
+                    metadata_json={"shopee_items_by_shop": {"1925850296": 555001}},
+                )
+                db.add_all([ch_sm, ch_sf, ch_web, st, scm, prod])
+                await db.commit()
+
+                sm_resp = {
+                    "response": {
+                        "item_list": [
+                            {
+                                "item_id": 555001,
+                                "item_status": "NORMAL",
+                                "price_info": [{"original_price": 126900.0, "current_price": 126900.0}],
+                            }
+                        ]
+                    }
+                }
+                sf_resp = {
+                    "result": "success",
+                    "reply": {
+                        "dishes": [
+                            {"dish_id": 888, "partner_dish_id": "290010320000", "price": 126900, "is_active": True}
+                        ]
+                    },
+                }
+                hrv_prods = [
+                    {
+                        "id": 999,
+                        "title": "Dưa lưới 1Kg",
+                        "variants": [{"id": 9991, "sku": "290010320000", "price": 110000.0}],
+                    }
+                ]
+
+                with (
+                    patch.object(shopeemart_client, "hydrate_from_db", new=AsyncMock()),
+                    patch.object(shopeemart_client, "_pick_best_shop_id", return_value="1925850296"),
+                    patch.object(shopeemart_client, "get_item_base_info", new=AsyncMock(return_value=sm_resp)),
+                    patch.object(shopeefood_client, "get_dishes", new=AsyncMock(return_value=sf_resp)),
+                    patch.object(HaravanClient, "fetch_products_catalog", new=AsyncMock(return_value=hrv_prods)),
+                    patch.object(HaravanClient, "close", new=AsyncMock()),
+                ):
+                    res = await sync_monitor_service.scan_all_channels_price_drift(
+                        db, trigger_source="TEST_ALL", store_code="10006"
+                    )
+                    await db.commit()
+
+                assert len(res["channel_audits"]) == 5
+                ch_codes_drifted = {it["channel_code"] for it in res["drifted_items"]}
+                assert {"SHOPEEMART", "SHOPEEFOOD", "HARAVAN"}.issubset(ch_codes_drifted)
+
+                ov = await sync_monitor_service.get_overview(db, hours=24)
+                audit = ov["latest_price_audit"]
+                assert audit is not None
+                assert len(audit["channel_audits"]) == 5
+                assert {it["channel_code"] for it in audit["items_sample"]} >= {"SHOPEEMART", "SHOPEEFOOD", "HARAVAN"}
+        finally:
+            await engine.dispose()
+
+    asyncio.run(_run())
+
+
+def test_sync_master_data_from_poppies_auto_propagates_changed_conversion_rate_and_price():
+    """Changing conversion_rate or base_price in sync_master_data_from_poppies must auto-propagate to channels."""
+    from app.models.inventory import StoreInventory
+    from app.models.product import Category, Product
+    from app.services.poppies_client import poppies_client
+    from app.services.poppies_service import poppies_service
+
+    async def _run():
+        engine = create_async_engine("sqlite+aiosqlite:///:memory:")
+        async with engine.begin() as conn:
+            await conn.run_sync(
+                lambda sync_conn: Base.metadata.create_all(
+                    sync_conn,
+                    tables=[
+                        Store.__table__,
+                        Category.__table__,
+                        Product.__table__,
+                        StoreInventory.__table__,
+                    ],
+                )
+            )
+        factory = async_sessionmaker(engine, class_=AsyncSession, expire_on_commit=False)
+        try:
+            async with factory() as db:
+                st = Store(id="st-pop-1", code="10001", name="Nam An 10001", is_active=True)
+                cat = Category(id="cat-pop-1", code="FRUIT", name="Trái cây")
+                prod = Product(
+                    id="prod-pop-1",
+                    sku="290010320000",
+                    name="Dưa lưới Seamoon",
+                    unit="KG",
+                    base_price=126900.0,
+                    conversion_rate=1.0,
+                    category_id=cat.id,
+                    is_active=True,
+                )
+                db.add_all([st, cat, prod])
+                await db.commit()
+
+                fake_snap = {
+                    "items": [
+                        {
+                            "skuCode": "290010320000",
+                            "productName": "Dưa lưới Seamoon",
+                            "unitName": "KG",
+                            "salePrice": 126900.0,
+                            "conversionRate": 2.0,
+                            "categoryCode": "FRUIT",
+                            "categoryName": "Trái cây",
+                            "status": "01",
+                        }
+                    ],
+                    "total": 1,
+                }
+                mock_prop = AsyncMock(return_value=[])
+                with (
+                    patch.object(poppies_service.client, "get_snapshot", new=AsyncMock(return_value=fake_snap)),
+                    patch("app.services.poppies_service.propagate_skus_to_external_channel", new=mock_prop),
+                ):
+                    res = await poppies_service.sync_master_data_from_poppies(
+                        db=db, branch_code="10001", fetch_all=False, auto_propagate=True
+                    )
+
+                assert res["price_or_conv_changed"] == 1
+                assert set(res["propagated_channels"]) == {"GRAB", "SHOPEEFOOD", "SHOPEEMART"}
+                assert mock_prop.await_count == 3
+                p_ref = (await db.execute(select(Product).where(Product.sku == "290010320000"))).scalar_one()
+                assert float(p_ref.conversion_rate) == 2.0
+        finally:
+            await engine.dispose()
+
+    asyncio.run(_run())
+
 
 
 

@@ -19,8 +19,8 @@
         </div>
         <div class="flex flex-wrap items-center gap-2">
             {% if can('inventory.update_stock') %}
-            <button type="button" id="btn-scan-price-drift" onclick="triggerShopeeMartPriceScan()" class="px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold shadow-sm transition-colors">
-                Quét lệch giá ShopeeMart ngay
+            <button type="button" id="btn-scan-price-drift" onclick="triggerMultiChannelPriceScan('ALL')" class="px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold shadow-sm transition-colors">
+                Quét lệch giá Đa Kênh ngay
             </button>
             {% endif %}
             <a href="/system-status" class="px-3.5 py-2 rounded-xl bg-white border border-slate-200 hover:bg-slate-50 text-slate-700 text-xs font-bold transition-colors">
@@ -50,7 +50,7 @@
             <a href="/system-status" class="text-[11px] font-bold text-emerald-700 hover:underline mt-0.5 inline-block">Mở Nhật ký Sự cố →</a>
         </div>
         <div class="bg-white rounded-2xl border border-slate-200 p-4 shadow-sm">
-            <div class="text-[11px] font-bold text-slate-500 uppercase">Lệch giá Live ShopeeMart</div>
+            <div class="text-[11px] font-bold text-slate-500 uppercase">Lệch giá Live Đa Kênh</div>
             <div id="sm-kpi-drift" class="text-2xl font-extrabold text-rose-700 mt-1">--</div>
             <div id="sm-kpi-drift-time" class="text-[11px] text-slate-500 mt-0.5">Chưa quét live</div>
         </div>
@@ -81,21 +81,32 @@
         </div>
     </div>
 
-    <!-- Live ShopeeMart Price Drift Section -->
+    <!-- Live Multi-Channel Price Drift Section -->
     <div id="sm-drift-card" class="bg-white rounded-2xl border border-slate-200 p-4 shadow-sm space-y-3">
         <div class="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-slate-100">
             <div>
-                <h2 class="text-sm font-extrabold text-slate-900">Danh sách SKU Lệch Giá Live ShopeeMart (Bản quét mới nhất)</h2>
-                <p id="sm-drift-summary" class="text-xs text-slate-500 mt-0.5">Nhấn "Quét lệch giá ShopeeMart ngay" để đối chiếu toàn bộ giá live với Poppies ERP.</p>
+                <h2 class="text-sm font-extrabold text-slate-900">Danh sách SKU Lệch Giá Live Đa Kênh (Bản quét mới nhất)</h2>
+                <p id="sm-drift-summary" class="text-xs text-slate-500 mt-0.5">Nhấn "Quét lệch giá Đa Kênh ngay" để đối chiếu giá live trên ShopeeMart, ShopeeFood, Haravan, Shopee Mall & GrabMart với Poppies ERP.</p>
+            </div>
+            <div class="flex flex-wrap items-center gap-2 text-xs">
+                <select id="filter-drift-channel" onchange="applyDriftChannelFilter()" class="px-2.5 py-1.5 rounded-xl bg-slate-50 border border-slate-200 font-semibold text-slate-800">
+                    <option value="">Tất cả các kênh</option>
+                    <option value="SHOPEEMART">ShopeeMart</option>
+                    <option value="SHOPEEFOOD">ShopeeFood</option>
+                    <option value="HARAVAN">Haravan (Website)</option>
+                    <option value="SHOPEE">Shopee Mall</option>
+                    <option value="GRAB">GrabMart</option>
+                </select>
             </div>
         </div>
+        <div id="sm-drift-channel-pills" class="flex flex-wrap gap-2 text-[11px]"></div>
         <div class="overflow-x-auto">
             <table class="w-full text-left text-xs">
                 <thead class="bg-slate-50 border-b border-slate-200 text-[11px] font-bold text-slate-500 uppercase">
                     <tr>
+                        <th class="py-2.5 px-3">Kênh / CN</th>
                         <th class="py-2.5 px-3">SKU & Tên sản phẩm</th>
-                        <th class="py-2.5 px-3">Chi nhánh</th>
-                        <th class="py-2.5 px-3 text-right">Giá ShopeeMart</th>
+                        <th class="py-2.5 px-3 text-right">Giá Live Sàn</th>
                         <th class="py-2.5 px-3 text-right">Giá Poppies</th>
                         <th class="py-2.5 px-3 text-right">Chênh lệch</th>
                         <th class="py-2.5 px-3">Nguồn lỗi & Lý do</th>
@@ -205,6 +216,7 @@
         page: 1,
         totalPages: 1,
         eventsById: {},
+        driftItems: [],
         searchTimer: null,
     };
 
@@ -245,11 +257,16 @@
             const audit = d.latest_price_audit;
             if (audit) {
                 document.getElementById('sm-kpi-drift').textContent = Number(audit.drifted_count || 0).toLocaleString('vi-VN');
-                document.getElementById('sm-kpi-drift-time').textContent = `Quét lúc ${new Date(audit.created_at).toLocaleString('vi-VN')} (${audit.checked_count} SKU)`;
+                document.getElementById('sm-kpi-drift-time').textContent = `Quét lúc ${new Date(audit.created_at).toLocaleString('vi-VN')} (${Number(audit.checked_count || 0).toLocaleString('vi-VN')} SKU)`;
                 document.getElementById('sm-drift-summary').textContent = audit.summary_message || '';
-                renderPriceDriftTable(audit.items_sample || []);
+                smState.driftItems = Array.isArray(audit.items_sample) ? audit.items_sample : [];
+                renderDriftChannelPills(Array.isArray(audit.channel_audits) ? audit.channel_audits : []);
+                applyDriftChannelFilter();
             } else {
                 document.getElementById('sm-kpi-drift').textContent = '--';
+                smState.driftItems = [];
+                renderDriftChannelPills([]);
+                applyDriftChannelFilter();
             }
 
             const chGrid = document.getElementById('sm-channels-grid');
@@ -287,23 +304,75 @@
         } catch (_) {}
     }
 
-    function renderPriceDriftTable(items) {
+    function smChannelBadge(ch) {
+        const c = String(ch || 'SHOPEEMART').toUpperCase();
+        const clsMap = {
+            SHOPEEMART: 'bg-amber-50 text-amber-800 border-amber-200',
+            SHOPEEFOOD: 'bg-rose-50 text-rose-700 border-rose-200',
+            HARAVAN: 'bg-blue-50 text-blue-700 border-blue-200',
+            SHOPEE: 'bg-slate-100 text-slate-800 border-slate-200',
+            GRAB: 'bg-emerald-50 text-emerald-700 border-emerald-200',
+        };
+        return `<span class="inline-flex px-2 py-0.5 rounded-md border font-extrabold text-[10px] ${clsMap[c] || 'bg-slate-100 text-slate-700 border-slate-200'}">${escapeHtml(c)}</span>`;
+    }
+
+    function renderDriftChannelPills(audits) {
+        const box = document.getElementById('sm-drift-channel-pills');
+        if (!box) return;
+        if (!audits.length) {
+            box.innerHTML = '';
+            return;
+        }
+        box.innerHTML = audits.map(a => {
+            const hasDrift = Number(a.drifted_count || 0) > 0;
+            const modeTag = a.mode === 'PUSH_ONLY' ? ' · Push-only' : (a.mode === 'CATALOG_CACHE' ? ' · Catalog' : '');
+            const cls = hasDrift
+                ? 'bg-rose-50 text-rose-700 border-rose-200 hover:bg-rose-100'
+                : 'bg-emerald-50 text-emerald-700 border-emerald-200 hover:bg-slate-100';
+            return `<button type="button" data-ch="${escapeHtml(a.channel_code)}" onclick="selectDriftChannel(this.dataset.ch)" class="px-2.5 py-1 rounded-xl border font-bold transition-colors ${cls}" title="${escapeHtml(a.summary_message || '')}">
+                ${escapeHtml(a.channel_code)}: ${Number(a.drifted_count || 0)} lệch / ${Number(a.checked_count || 0).toLocaleString('vi-VN')} SKU${modeTag}
+            </button>`;
+        }).join('');
+    }
+
+    function selectDriftChannel(ch) {
+        const sel = document.getElementById('filter-drift-channel');
+        if (sel) sel.value = (sel.value === ch) ? '' : ch;
+        applyDriftChannelFilter();
+    }
+
+    function applyDriftChannelFilter() {
+        const ch = (document.getElementById('filter-drift-channel')?.value || '').toUpperCase();
+        const filtered = ch
+            ? smState.driftItems.filter(it => String(it.channel_code || 'SHOPEEMART').toUpperCase() === ch)
+            : smState.driftItems;
+        renderPriceDriftTable(filtered, ch);
+    }
+
+    function renderPriceDriftTable(items, activeChannel = '') {
         const tbody = document.getElementById('sm-drift-tbody');
         if (!tbody) return;
         const canRetry = window.can && window.can('inventory.update_stock');
         if (!items.length) {
-            tbody.innerHTML = '<tr><td colspan="7" class="py-6 text-center text-emerald-700 font-semibold">Giá live ShopeeMart khớp 100% với Poppies SSOT!</td></tr>';
+            const scopeLabel = activeChannel ? `kênh ${escapeHtml(activeChannel)}` : 'tất cả các kênh đã quét';
+            tbody.innerHTML = `<tr><td colspan="7" class="py-6 text-center text-emerald-700 font-semibold">Giá live trên ${scopeLabel} khớp 100% với Poppies SSOT!</td></tr>`;
             return;
         }
         tbody.innerHTML = items.map(it => {
+            const chCode = String(it.channel_code || 'SHOPEEMART').toUpperCase();
             const diffSign = Number(it.diff_vnd || 0) > 0 ? '+' : '';
+            const allowPush = canRetry && it.can_retry_price !== false && chCode !== 'HARAVAN';
+            const storeLabel = it.store_code ? (chCode === 'HARAVAN' || chCode === 'SHOPEE' ? String(it.store_code) : `CN ${it.store_code}`) : 'ALL';
             return `
                 <tr class="hover:bg-slate-50">
+                    <td class="py-2.5 px-3 whitespace-nowrap">
+                        <div>${smChannelBadge(chCode)}</div>
+                        <div class="font-mono text-[10px] font-bold text-slate-600 mt-0.5">${escapeHtml(storeLabel)}</div>
+                    </td>
                     <td class="py-2.5 px-3">
                         <div class="font-bold text-slate-900">${escapeHtml(it.name || it.sku)}</div>
-                        <div class="font-mono text-[10px] text-slate-500">SKU: ${escapeHtml(it.sku)} · item_id: ${escapeHtml(String(it.item_id || ''))}${it.conversion_rate && it.conversion_rate !== 1 ? ` · rate=${escapeHtml(String(it.conversion_rate))}` : ''}</div>
+                        <div class="font-mono text-[10px] text-slate-500">SKU: ${escapeHtml(it.sku)}${it.item_id ? ` · id: ${escapeHtml(String(it.item_id))}` : ''}${it.conversion_rate && it.conversion_rate !== 1 ? ` · rate=${escapeHtml(String(it.conversion_rate))}` : ''}</div>
                     </td>
-                    <td class="py-2.5 px-3 font-mono font-bold text-slate-700">CN ${escapeHtml(String(it.store_code || ''))}</td>
                     <td class="py-2.5 px-3 text-right font-mono font-bold text-rose-700">${smFmtVnd(it.live_price)}</td>
                     <td class="py-2.5 px-3 text-right font-mono font-bold text-emerald-700">${smFmtVnd(it.expected_price)}</td>
                     <td class="py-2.5 px-3 text-right font-mono font-bold text-slate-800">${diffSign}${smFmtVnd(it.diff_vnd)} <span class="text-[10px] text-slate-500">(${diffSign}${it.diff_pct}%)</span></td>
@@ -315,7 +384,7 @@
                         <div class="text-[11px] text-slate-600 mt-0.5">${escapeHtml(it.reason_vi || '')}</div>
                     </td>
                     <td class="py-2.5 px-3 text-right whitespace-nowrap">
-                        ${canRetry ? `<button type="button" data-sku="${escapeHtml(it.sku)}" data-store="${escapeHtml(String(it.store_code || ''))}" onclick="retrySingleSkuPrice(this)" class="px-2.5 py-1 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-[11px] font-bold">Đẩy lại giá</button>` : '<span class="text-slate-400">Chỉ xem</span>'}
+                        ${allowPush ? `<button type="button" data-channel="${escapeHtml(chCode)}" data-sku="${escapeHtml(it.sku)}" data-store="${escapeHtml(String(it.store_code || ''))}" onclick="retrySingleSkuPrice(this)" class="px-2.5 py-1 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-[11px] font-bold">Đẩy lại giá</button>` : `<span class="text-[11px] text-slate-400">${chCode === 'HARAVAN' ? 'Sửa trên Haravan' : 'Chỉ xem'}</span>`}
                     </td>
                 </tr>
             `;
@@ -427,29 +496,30 @@
         document.getElementById('modal-sync-event-detail')?.classList.add('hidden');
     }
 
-    async function triggerShopeeMartPriceScan() {
+    async function triggerMultiChannelPriceScan(channelCode = 'ALL') {
         const btn = document.getElementById('btn-scan-price-drift');
-        if (btn) { btn.disabled = true; btn.textContent = 'Đang quét giá live ShopeeMart...'; }
+        if (btn) { btn.disabled = true; btn.textContent = 'Đang quét giá live tất cả kênh...'; }
         try {
             const res = await authFetch('/api/v1/sync-monitor/scan-price-drift', {
                 method: 'POST',
-                body: JSON.stringify({}),
+                body: JSON.stringify({ channel_code: channelCode }),
             });
             const json = await res.json();
             if (!res.ok || !json.success) {
-                showToast(json.message || 'Quét lệch giá thất bại.', 'error');
+                showToast(json.message || 'Quét lệch giá đa kênh thất bại.', 'error');
                 return;
             }
-            showToast(json.message || 'Hoàn tất quét lệch giá ShopeeMart!', 'success');
+            showToast(json.message || 'Hoàn tất quét lệch giá đa kênh!', 'success');
             await refreshSyncMonitorAll();
         } catch (_) {
-            showToast('Lỗi kết nối khi quét lệch giá ShopeeMart.', 'error');
+            showToast('Lỗi kết nối khi quét lệch giá đa kênh.', 'error');
         } finally {
-            if (btn) { btn.disabled = false; btn.textContent = 'Quét lệch giá ShopeeMart ngay'; }
+            if (btn) { btn.disabled = false; btn.textContent = 'Quét lệch giá Đa Kênh ngay'; }
         }
     }
 
     async function retrySingleSkuPrice(btnEl) {
+        const channelCode = btnEl.dataset.channel || 'SHOPEEMART';
         const sku = btnEl.dataset.sku;
         const storeCode = btnEl.dataset.store || null;
         btnEl.disabled = true;
@@ -457,15 +527,15 @@
         try {
             const res = await authFetch('/api/v1/sync-monitor/retry-price', {
                 method: 'POST',
-                body: JSON.stringify({ channel_code: 'SHOPEEMART', sku, store_code: storeCode }),
+                body: JSON.stringify({ channel_code: channelCode, sku, store_code: storeCode }),
             });
             const json = await res.json();
             const d = (json && json.data) || {};
             if (res.ok && json.success && d.status === 'SUCCESS') {
-                showToast(`Đẩy lại giá SKU ${sku} thành công!`, 'success');
+                showToast(`Đẩy lại giá SKU ${sku} lên ${channelCode} thành công!`, 'success');
             } else {
                 const hint = d.error_source_label ? ` (${d.error_source_label})` : '';
-                showToast(`SKU ${sku} chưa cập nhật được${hint}. Đã ghi sự cố vào /system-status.`, 'error');
+                showToast(`SKU ${sku} trên ${channelCode} chưa cập nhật được${hint}. Đã ghi sự cố vào /system-status.`, 'error');
             }
             await refreshSyncMonitorAll();
         } catch (_) {

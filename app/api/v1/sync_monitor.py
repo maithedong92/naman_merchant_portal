@@ -14,6 +14,7 @@ router = APIRouter(prefix="/sync-monitor", tags=["Cross-Channel Sync Observabili
 
 
 class PriceDriftScanRequest(BaseModel):
+    channel_code: Optional[str] = Field(None, description="Mã kênh cần quét (ALL / SHOPEEMART / SHOPEEFOOD / HARAVAN / SHOPEE / GRAB)")
     store_code: Optional[str] = Field(None, description="Mã chi nhánh cần quét (bỏ trống = toàn bộ)")
 
 
@@ -85,19 +86,20 @@ async def list_sync_monitor_events(
 @router.post(
     "/scan-price-drift",
     response_model=APIResponse[Dict[str, Any]],
-    summary="Quét đối chiếu giá live ShopeeMart vs Poppies SSOT và ghi nhận sự cố /system-status",
+    summary="Quét đối chiếu giá live tất cả các kênh vs Poppies SSOT và ghi nhận sự cố /system-status",
 )
-async def scan_shopeemart_price_drift_endpoint(
+async def scan_all_channels_price_drift_endpoint(
     payload: PriceDriftScanRequest = PriceDriftScanRequest(),
     ctx: EffectiveAuthContext = Depends(require_permission("inventory.update_stock")),
     db: AsyncSession = Depends(get_db),
 ):
-    data = await sync_monitor_service.scan_shopeemart_price_drift(
+    data = await sync_monitor_service.scan_all_channels_price_drift(
         db,
         trigger_source=f"MANUAL:{ctx.username}",
+        channel_code=payload.channel_code,
         store_code=payload.store_code,
     )
-    return APIResponse.ok(data=data, message=data.get("summary") or "Hoàn tất quét lệch giá ShopeeMart.")
+    return APIResponse.ok(data=data, message=data.get("summary") or "Hoàn tất quét lệch giá đa kênh.")
 
 
 @router.post(

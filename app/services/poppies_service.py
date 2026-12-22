@@ -313,6 +313,7 @@ class PoppiesMasterDataSyncService(PoppiesMatchingMixin, PoppiesPricingGovernanc
         offset: int = 0,
         fetch_all: bool = False,
         max_pages: int = 25,
+        auto_propagate: bool = True,
     ) -> Dict[str, Any]:
         """
         Pull SKU snapshot from Poppies ERP and synchronize into local PostgreSQL database.
@@ -381,6 +382,7 @@ class PoppiesMasterDataSyncService(PoppiesMatchingMixin, PoppiesPricingGovernanc
         inventories_updated = 0
         channel_names_updated = 0
         pending_channel_names: Dict[Tuple[str, str], Tuple[Optional[str], Optional[str], str]] = {}
+        price_or_conv_changed_skus: List[str] = []
 
         if fetched_pages:
             # 2. Load physical stores & reference caches and lock StoreInventory rows in deterministic order
@@ -506,13 +508,25 @@ class PoppiesMasterDataSyncService(PoppiesMatchingMixin, PoppiesPricingGovernanc
                         prod_cache[sku_code] = product
                         products_created += 1
                     else:
+                        old_base_price = float(product.base_price or 0.0)
+                        old_conv_rate = normalize_conversion_rate(getattr(product, "conversion_rate", 1.0))
+                        new_conv_rate = (
+                            normalize_conversion_rate(raw_conv_rate)
+                            if raw_conv_rate is not None
+                            else old_conv_rate
+                        )
                         product.barcode = raw_barcode or product.barcode
                         product.name = product_name
                         product.unit = unit_name
                         product.base_price = base_price
                         if raw_conv_rate is not None:
-                            product.conversion_rate = normalize_conversion_rate(raw_conv_rate)
+                            product.conversion_rate = new_conv_rate
                             product.conversion_rate_source = conv_source
+                        if (
+                            abs(old_base_price - float(base_price or 0.0)) >= 1.0
+                            or abs(old_conv_rate - new_conv_rate) >= 0.0001
+                        ):
+                            price_or_conv_changed_skus.append(sku_code)
                         if image_url:
                             product.image_url = image_url
                         product.category_id = category.id
@@ -584,6 +598,38 @@ class PoppiesMasterDataSyncService(PoppiesMatchingMixin, PoppiesPricingGovernanc
 
             await db.commit()
 
+        unique_price_conv_changed = list(dict.fromkeys(price_or_conv_changed_skus))
+        propagated_channels: List[str] = []
+        if unique_price_conv_changed and auto_propagate:
+            logger.info(
+                f"Poppies Master Data sync detected {len(unique_price_conv_changed)} SKUs with changed "
+                f"base_price or conversion_rate -> auto-propagating to external channels."
+            )
+            try:
+                from app.modules.haravan.inventory_sync_service import haravan_inventory_sync_service
+
+                haravan_inventory_sync_service.schedule_debounced_skus(unique_price_conv_changed)
+            except Exception:
+                pass
+            for ext_ch in ("GRAB", "SHOPEEFOOD", "SHOPEEMART"):
+                try:
+                    if len(unique_price_conv_changed) > 200:
+                        await propagate_channel_menu_to_external_channel(
+                            db=db, raw_channel_code=ext_ch, branch_code=None
+                        )
+                    else:
+                        await propagate_skus_to_external_channel(
+                            db=db,
+                            raw_channel_code=ext_ch,
+                            skus=unique_price_conv_changed,
+                            branch_code=None,
+                        )
+                    propagated_channels.append(ext_ch)
+                except Exception as prop_ex:
+                    logger.warning(
+                        f"Auto-propagate after master data price/conversion_rate change failed on {ext_ch}: {prop_ex}"
+                    )
+
         elapsed = (datetime.now(timezone.utc) - start_time).total_seconds()
         result_summary = {
             "success": True,
@@ -592,6 +638,8 @@ class PoppiesMasterDataSyncService(PoppiesMatchingMixin, PoppiesPricingGovernanc
             "total_fetched": total_fetched,
             "products_created": products_created,
             "products_updated": products_updated,
+            "price_or_conv_changed": len(unique_price_conv_changed),
+            "propagated_channels": propagated_channels,
             "categories_created": categories_created,
             "inventories_updated": inventories_updated,
             "channel_names_updated": channel_names_updated,
