@@ -48,6 +48,14 @@
         ::-webkit-scrollbar-thumb:hover {
             background: #94A3B8;
         }
+        .ump-xl-flex {
+            display: none;
+        }
+        @media (min-width: 1440px) {
+            .ump-xl-flex {
+                display: flex;
+            }
+        }
     </style>
     {% block extra_head %}{% endblock %}
 </head>
@@ -96,10 +104,10 @@
             <div class="flex items-center justify-between h-16">
                 
                 <!-- Left: Brand & Navigation Items -->
-                <div class="flex items-center space-x-4 lg:space-x-6 min-w-0">
+                <div class="flex items-center space-x-3 lg:space-x-4 min-w-0">
                     <!-- Brand Logo -->
-                    <a href="{{ _default_route if _scope != 'UNASSIGNED' else '/admin/onboarding-pending' }}" class="flex items-center space-x-3 group shrink-0">
-                        <div class="w-10 h-10 rounded-2xl bg-gradient-to-tr from-emerald-800 to-emerald-600 flex items-center justify-center text-white font-black text-sm shadow-md shadow-emerald-900/10 group-hover:scale-105 transition-transform">
+                    <a href="{{ _default_route if _scope != 'UNASSIGNED' else '/admin/onboarding-pending' }}" class="flex items-center space-x-2.5 group shrink-0">
+                        <div class="w-9 h-9 rounded-2xl bg-gradient-to-tr from-emerald-800 to-emerald-600 flex items-center justify-center text-white font-black text-sm shadow-md shadow-emerald-900/10 group-hover:scale-105 transition-transform">
                             NA
                         </div>
                         <div class="hidden sm:block">
@@ -108,29 +116,54 @@
                         </div>
                     </a>
 
-                    <!-- Navigation Items (SSR SSOT) -->
+                    <!-- Navigation Items (SSR SSOT — System tools grouped in clean dropdown to prevent horizontal overflow) -->
+                    {% set _sys_keys = ['system_status', 'sync_monitor', 'backup_monitor'] %}
+                    {% set _has_any_sys = _scope != 'UNASSIGNED' and (
+                        _ssr_can_route('route.system_status', 'system.view_health')
+                        or _ssr_can_route('route.sync_monitor', 'system.view_health')
+                        or _ssr_can_route('route.backup_monitor', 'system.admin')
+                    ) %}
+                    {% set _sys_active = active_page in _sys_keys %}
                     <nav id="desktop-main-nav" class="hidden md:flex items-center space-x-1">
                         {% for page_key, href, label, req_cap, route_key, badge_kind, icon_d in _nav_items %}
-                            {% if _scope != 'UNASSIGNED' and _ssr_can_route(route_key, req_cap) %}
-                            <a href="{{ href }}" data-nav-cap="{{ req_cap }}" data-nav-route="{{ route_key }}" class="px-3 py-2 rounded-xl text-xs font-semibold transition-all relative flex items-center space-x-1.5 whitespace-nowrap {% if active_page == page_key %}bg-slate-900 text-white shadow-sm{% else %}text-slate-600 hover:text-slate-900 hover:bg-slate-100/80{% endif %}">
+                            {% if page_key not in _sys_keys and _scope != 'UNASSIGNED' and _ssr_can_route(route_key, req_cap) %}
+                            <a href="{{ href }}" data-nav-cap="{{ req_cap }}" data-nav-route="{{ route_key }}" class="px-2.5 py-2 rounded-xl text-xs font-semibold transition-all relative flex items-center space-x-1.5 whitespace-nowrap {% if active_page == page_key %}bg-slate-900 text-white shadow-sm{% else %}text-slate-600 hover:text-slate-900 hover:bg-slate-100/80{% endif %}">
                                 <svg class="w-4 h-4 opacity-75 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="{{ icon_d }}"/></svg>
                                 <span>{{ label }}</span>
                                 {% if badge_kind == 'orders_badge' %}
                                 <span id="nav-pending-orders-badge" class="hidden px-2 py-0.5 text-[10px] font-mono font-bold rounded-full bg-amber-400 text-slate-950 ml-1">0</span>
-                                {% elif badge_kind == 'error_badge' %}
-                                <span id="nav-error-badge" class="hidden px-2 py-0.5 text-[10px] font-mono font-bold rounded-full bg-rose-500 text-white ml-1">0</span>
                                 {% endif %}
                             </a>
+                            {% endif %}
+                            {% if page_key == 'reports' and _has_any_sys %}
+                            <div id="sys-nav-wrapper" class="relative">
+                                <button id="sys-nav-trigger" type="button" onclick="toggleSystemNavMenu(event)" aria-expanded="false" aria-controls="sys-nav-dropdown" class="px-2.5 py-2 rounded-xl text-xs font-semibold transition-all relative flex items-center space-x-1.5 whitespace-nowrap {% if _sys_active %}bg-slate-900 text-white shadow-sm{% else %}text-slate-600 hover:text-slate-900 hover:bg-slate-100/80{% endif %}">
+                                    <svg class="w-4 h-4 opacity-75 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M13 10V3L4 14h7v7l9-11h-7z"/></svg>
+                                    <span>Hệ thống</span>
+                                    <span id="nav-error-badge" class="hidden px-1.5 py-0.5 text-[10px] font-mono font-bold rounded-full bg-rose-500 text-white ml-1">0</span>
+                                    <svg class="w-3.5 h-3.5 opacity-75 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 9l-7 7-7-7"/></svg>
+                                </button>
+                                <div id="sys-nav-dropdown" class="hidden absolute mt-2 w-56 rounded-2xl bg-white border border-slate-200 shadow-xl p-1.5 z-50 space-y-1" style="left:0;">
+                                    {% for sp_key, s_href, s_label, s_cap, s_rkey, s_badge, s_icon in _nav_items %}
+                                        {% if sp_key in _sys_keys and _ssr_can_route(s_rkey, s_cap) %}
+                                        <a href="{{ s_href }}" data-nav-cap="{{ s_cap }}" data-nav-route="{{ s_rkey }}" class="flex items-center space-x-2.5 px-3 py-2 rounded-xl text-xs font-semibold transition-colors {% if active_page == sp_key %}bg-slate-900 text-white{% else %}text-slate-700 hover:bg-slate-100{% endif %}">
+                                            <svg class="w-4 h-4 opacity-75 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="{{ s_icon }}"/></svg>
+                                            <span>{% if sp_key == 'system_status' %}Trạng thái &amp; Sự cố{% elif sp_key == 'sync_monitor' %}Đồng bộ Đa kênh{% elif sp_key == 'backup_monitor' %}Sao lưu Backup{% else %}{{ s_label }}{% endif %}</span>
+                                        </a>
+                                        {% endif %}
+                                    {% endfor %}
+                                </div>
+                            </div>
                             {% endif %}
                         {% endfor %}
                     </nav>
                 </div>
 
                 <!-- Right: Status Indicator & User Profile Pill -->
-                <div class="flex items-center space-x-2.5 sm:space-x-3 shrink-0">
+                <div class="flex items-center space-x-2 sm:space-x-3 shrink-0">
                     <!-- Live Server & ERP Indicator -->
                     {% if _scope != 'UNASSIGNED' %}
-                    <div id="system-status-indicator" class="hidden lg:flex items-center space-x-2 px-3 py-1.5 rounded-xl bg-slate-100 border border-slate-200/80 text-xs font-semibold text-slate-700">
+                    <div id="system-status-indicator" class="ump-xl-flex items-center space-x-2 px-2.5 py-1.5 rounded-xl bg-slate-100 border border-slate-200/80 text-xs font-semibold text-slate-700 whitespace-nowrap">
                         <span class="w-2 h-2 rounded-full bg-emerald-500 animate-pulse"></span>
                         <span id="system-status-text">
                             {% if _scope == 'ALL_STORES' %}Toàn chuỗi ERP{% elif _allowed_stores|length > 1 %}{{ _allowed_stores|length }} Chi nhánh{% elif _primary_store %}CN {{ _primary_store }}{% else %}ERP Portal{% endif %}
@@ -660,6 +693,36 @@
                 }
             });
         }
+
+        function toggleSystemNavMenu(event) {
+            if (event) event.stopPropagation();
+            const menu = document.getElementById('sys-nav-dropdown');
+            const trigger = document.getElementById('sys-nav-trigger');
+            if (!menu || !trigger) return;
+            const willOpen = menu.classList.contains('hidden');
+            menu.classList.toggle('hidden', !willOpen);
+            trigger.setAttribute('aria-expanded', willOpen ? 'true' : 'false');
+        }
+
+        function closeSystemNavMenu() {
+            const menu = document.getElementById('sys-nav-dropdown');
+            const trigger = document.getElementById('sys-nav-trigger');
+            if (menu) menu.classList.add('hidden');
+            if (trigger) trigger.setAttribute('aria-expanded', 'false');
+        }
+
+        document.addEventListener('click', (e) => {
+            const wrapper = document.getElementById('sys-nav-wrapper');
+            if (wrapper && !wrapper.contains(e.target)) {
+                closeSystemNavMenu();
+            }
+        });
+
+        document.addEventListener('keydown', (e) => {
+            if (e.key === 'Escape') {
+                closeSystemNavMenu();
+            }
+        });
 
         // Auto load user profile & auth guard (verified via HttpOnly cookie session)
         document.addEventListener('DOMContentLoaded', async () => {
