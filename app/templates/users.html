@@ -228,8 +228,10 @@
                 </div>
             </div>
 
+            <div id="role-routes-container" class="space-y-3"></div>
+
             <div id="role-capabilities-container" class="space-y-4">
-                <div class="text-xs text-slate-400 py-8 text-center">Chọn một vai trò bên trái để xem chi tiết 22 quyền hạn.</div>
+                <div class="text-xs text-slate-400 py-8 text-center">Chọn một vai trò bên trái để xem chi tiết phân quyền trang và 22 quyền hạn.</div>
             </div>
         </div>
     </section>
@@ -411,6 +413,20 @@
                     </div>
                 </div>
 
+                <!-- Per-User Route Overrides (ALLOW / DENY / INHERIT) -->
+                <div id="edit-user-routes-panel" class="p-4 rounded-2xl bg-slate-50 border border-slate-200/80 space-y-2.5 text-xs">
+                    <div class="flex flex-wrap items-center justify-between gap-2">
+                        <div>
+                            <span class="font-extrabold text-slate-800 uppercase tracking-wide text-[11px]">Phân quyền Trang / Route riêng cho tài khoản (Override)</span>
+                            <p class="text-[11px] text-slate-500 mt-0.5">Mặc định kế thừa từ Vai trò. Chọn <strong>Mở riêng</strong> hoặc <strong>Chặn riêng</strong> nếu cần ngoại lệ cho nhân sự này.</p>
+                        </div>
+                        <button type="button" id="btn-reset-user-route-overrides" onclick="resetEditUserRouteOverrides()" class="px-2.5 py-1 rounded-lg bg-white border border-slate-200 hover:bg-slate-100 text-[11px] font-semibold text-slate-600">
+                            Đặt lại theo Role
+                        </button>
+                    </div>
+                    <div id="edit-user-routes-list" class="space-y-1.5 max-h-60 overflow-y-auto pr-1"></div>
+                </div>
+
                 <div>
                     <label class="block text-xs font-bold text-slate-700 mb-1">Lý do điều chỉnh (lưu vào RBAC Audit Log)</label>
                     <input id="edit-audit-reason" type="text" maxlength="500" placeholder="VD: Điều chuyển nhân sự về chi nhánh 10004..." class="w-full px-3 py-2 rounded-xl border border-slate-200 text-xs" />
@@ -588,11 +604,14 @@
         totalPages: 1,
         roles: [],
         capabilities: [],
+        routes: [],
         stores: [],
         selectedBulkUserIds: new Set(),
         selectedRoleCode: null,
         roleDraftPermissions: new Set(),
+        roleDraftRoutes: {},
         editingUser: null,
+        editRouteOverrides: {},
         searchTimer: null,
         qoAllRoles: [],
         qoAllowedRoles: [],
@@ -717,6 +736,7 @@
             const d = (json && json.data) || {};
             usersState.roles = Array.isArray(d.roles) ? d.roles : [];
             usersState.capabilities = Array.isArray(d.capabilities) ? d.capabilities : [];
+            usersState.routes = Array.isArray(d.routes) ? d.routes : [];
             if (!usersState.selectedRoleCode && usersState.roles.length > 0) {
                 usersState.selectedRoleCode = usersState.roles[0].code;
             }
@@ -888,6 +908,17 @@
                     <td class="py-3 px-3">
                         <div class="font-bold text-slate-800">${escapeHtml(u.role_name_vi || u.role_code || u.role)}</div>
                         <div class="text-[10px] font-mono text-slate-400">${escapeHtml(u.role_code || u.role)} • Rank ${uRank}</div>
+                        ${(() => {
+                            const ovs = u.route_overrides || {};
+                            const vals = Object.values(ovs);
+                            if (!vals.length) return '';
+                            const allowCnt = vals.filter(v => v === 'ALLOW').length;
+                            const denyCnt = vals.filter(v => v === 'DENY').length;
+                            const parts = [];
+                            if (allowCnt) parts.push(`+${allowCnt} mở`);
+                            if (denyCnt) parts.push(`-${denyCnt} chặn`);
+                            return `<div class="mt-1 inline-flex items-center px-1.5 py-0.5 rounded bg-emerald-50 text-emerald-700 border border-emerald-200 text-[10px] font-bold">🔀 Route riêng: ${parts.join(', ')}</div>`;
+                        })()}
                     </td>
                     <td class="py-3 px-3 space-y-1">
                         <div>${renderScopeBadgeHtml(u)}</div>
@@ -1019,6 +1050,7 @@
             document.getElementById('edit-new-password').value = '';
             document.getElementById('edit-audit-reason').value = '';
             document.getElementById('edit-all-stores-confirm-chk').checked = false;
+            usersState.editRouteOverrides = { ...(u.route_overrides || {}) };
 
             const lockEl = document.getElementById('edit-lockout-info');
             if (lockEl) {
@@ -1066,7 +1098,86 @@
         const hasWriteCaps = Boolean(roleObj && (roleObj.permissions || []).some(p => !p.endsWith('.view') && p !== 'reports.view_operational' && p !== 'reports.view_financial' && p !== 'inventory.cross_channel_inspect'));
         document.getElementById('edit-all-stores-confirm-wrap')?.classList.toggle('hidden', !(checkedScope === 'ALL_STORES' && hasWriteCaps));
 
+        renderEditUserRouteOverrides();
         renderEditEffectivePermissions();
+    }
+
+    function _computeRoleDefaultRouteAccess(roleObj, routeMeta) {
+        if (!roleObj || !routeMeta) return false;
+        if (roleObj.code === 'SUPER_ADMIN') return true;
+        const rOvs = roleObj.route_overrides || {};
+        if (Object.prototype.hasOwnProperty.call(rOvs, routeMeta.key)) {
+            return Boolean(rOvs[routeMeta.key]);
+        }
+        const effPerms = new Set(roleObj.effective_permissions || roleObj.permissions || []);
+        return effPerms.has(routeMeta.default_cap);
+    }
+
+    function setEditUserRouteOverride(routeKey, mode) {
+        if (!mode || mode === 'INHERIT') {
+            delete usersState.editRouteOverrides[routeKey];
+        } else {
+            usersState.editRouteOverrides[routeKey] = mode;
+        }
+        renderEditUserRouteOverrides();
+        renderEditEffectivePermissions();
+    }
+
+    function resetEditUserRouteOverrides() {
+        usersState.editRouteOverrides = {};
+        renderEditUserRouteOverrides();
+        renderEditEffectivePermissions();
+    }
+
+    function renderEditUserRouteOverrides() {
+        const listEl = document.getElementById('edit-user-routes-list');
+        const resetBtn = document.getElementById('btn-reset-user-route-overrides');
+        if (!listEl) return;
+
+        const roleCode = document.getElementById('edit-role-code')?.value;
+        const roleObj = usersState.roles.find(r => r.code === roleCode);
+        const isSuper = roleCode === 'SUPER_ADMIN';
+        if (resetBtn) resetBtn.classList.toggle('hidden', isSuper || Object.keys(usersState.editRouteOverrides || {}).length === 0);
+
+        if (isSuper) {
+            listEl.innerHTML = '<div class="p-2.5 rounded-xl bg-white border border-slate-200 text-[11px] text-slate-600">🔒 Vai trò <strong>SUPER_ADMIN</strong> luôn được phép truy cập toàn bộ các trang/route (không thể ghi đè chặn).</div>';
+            return;
+        }
+
+        if (!usersState.routes.length) {
+            listEl.innerHTML = '<div class="text-[11px] text-slate-400 py-2">Đang tải danh sách trang...</div>';
+            return;
+        }
+
+        listEl.innerHTML = usersState.routes.map(rt => {
+            const roleAllows = _computeRoleDefaultRouteAccess(roleObj, rt);
+            const currentOv = usersState.editRouteOverrides[rt.key] || 'INHERIT';
+            const itLocked = Boolean(rt.is_it_locked);
+            const rkSafe = escapeHtml(rt.key);
+
+            const btnCls = (target, activeCls) =>
+                currentOv === target
+                    ? activeCls
+                    : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-100';
+
+            return `
+                <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2 p-2.5 rounded-xl bg-white border border-slate-200">
+                    <div class="min-w-0">
+                        <div class="flex items-center gap-1.5 flex-wrap">
+                            <span class="font-bold text-slate-900">${escapeHtml(rt.label_vi)}</span>
+                            <code class="px-1.5 py-0.5 rounded bg-slate-100 text-slate-600 font-mono text-[10px]">${escapeHtml(rt.path)}</code>
+                            ${itLocked ? '<span class="px-1.5 py-0.5 rounded bg-rose-50 text-rose-700 border border-rose-200 text-[10px] font-bold">🔒 IT</span>' : ''}
+                        </div>
+                        <div class="text-[10px] text-slate-500 mt-0.5">Mặc định Role: <strong class="${roleAllows ? 'text-emerald-700' : 'text-slate-500'}">${roleAllows ? 'Được vào' : 'Không được vào'}</strong></div>
+                    </div>
+                    <div class="inline-flex items-center gap-1 shrink-0">
+                        <button type="button" data-rk="${rkSafe}" onclick="setEditUserRouteOverride(this.dataset.rk, 'INHERIT')" class="px-2 py-1 rounded-lg border text-[10px] font-bold transition-colors ${btnCls('INHERIT', 'bg-slate-900 text-white border-slate-900')}">Theo Role</button>
+                        <button type="button" data-rk="${rkSafe}" ${itLocked ? 'disabled title="Trang khóa IT, chỉ dành cho SUPER_ADMIN"' : ''} onclick="setEditUserRouteOverride(this.dataset.rk, 'ALLOW')" class="px-2 py-1 rounded-lg border text-[10px] font-bold transition-colors disabled:opacity-40 disabled:cursor-not-allowed ${btnCls('ALLOW', 'bg-emerald-600 text-white border-emerald-600')}">Mở riêng</button>
+                        <button type="button" data-rk="${rkSafe}" onclick="setEditUserRouteOverride(this.dataset.rk, 'DENY')" class="px-2 py-1 rounded-lg border text-[10px] font-bold transition-colors ${btnCls('DENY', 'bg-rose-600 text-white border-rose-200')}">Chặn riêng</button>
+                    </div>
+                </div>
+            `;
+        }).join('');
     }
 
     function renderEditEffectivePermissions() {
@@ -1085,7 +1196,33 @@
             container.innerHTML = '<div class="p-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-800 font-semibold">Tài khoản ở trạng thái Chưa gán chi nhánh (UNASSIGNED) chỉ truy cập màn hình chờ Onboarding cho tới khi được phân công chi nhánh.</div>';
             return;
         }
-        const perms = new Set((roleObj && roleObj.permissions) || []);
+
+        const routesSummary = usersState.routes.map(rt => {
+            const roleAllows = _computeRoleDefaultRouteAccess(roleObj, rt);
+            const ov = roleCode === 'SUPER_ADMIN' ? 'INHERIT' : (usersState.editRouteOverrides[rt.key] || 'INHERIT');
+            let allowed = roleAllows;
+            if (ov === 'ALLOW' && !rt.is_it_locked) allowed = true;
+            if (ov === 'DENY') allowed = false;
+            return { rt, allowed, ov };
+        });
+        const allowedRoutesHtml = routesSummary.map(({ rt, allowed, ov }) => {
+            const tag = ov === 'ALLOW'
+                ? '<span class="px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-800 text-[10px] font-bold">+ Mở riêng</span>'
+                : (ov === 'DENY' ? '<span class="px-1.5 py-0.5 rounded bg-rose-100 text-rose-700 text-[10px] font-bold">✕ Chặn riêng</span>' : '');
+            return `
+                <div class="flex items-center justify-between gap-2 text-[11px] ${allowed ? 'text-slate-700' : 'text-slate-400 line-through'}">
+                    <span class="truncate">${allowed ? '✓' : '✕'} ${escapeHtml(rt.label_vi)} <code class="font-mono text-[10px] text-slate-400">${escapeHtml(rt.path)}</code></span>
+                    ${tag}
+                </div>
+            `;
+        }).join('');
+
+        const perms = new Set((roleObj && (roleObj.effective_permissions || roleObj.permissions)) || []);
+        routesSummary.forEach(({ rt, allowed, ov }) => {
+            if (allowed && ov === 'ALLOW' && !rt.is_it_locked && rt.default_cap) {
+                perms.add(rt.default_cap);
+            }
+        });
         const grouped = {};
         usersState.capabilities.forEach(c => {
             if (!perms.has(c.key)) return;
@@ -1093,13 +1230,20 @@
             grouped[c.domain].push(c);
         });
 
-        const html = Object.keys(grouped).map(dom => `
+        const capsHtml = Object.keys(grouped).map(dom => `
             <div class="p-2.5 rounded-xl bg-white border border-slate-200/80 space-y-1">
                 <div class="font-extrabold text-[11px] text-slate-800">${escapeHtml(DOMAIN_LABELS_VI[dom] || dom)}</div>
-                ${grouped[dom].map(c => `<div class="flex items-center justify-between text-[11px] text-slate-600"><span>✓ ${escapeHtml(c.name_vi)}</span><span class="font-mono text-[10px] text-slate-400">${escapeHtml(c.scope_mode)}</span></div>`).join('')}
+                ${grouped[dom].map(c => `<div class="flex items-center justify-between text-[11px] text-slate-600"><span>✓ ${escapeHtml(c.label_vi || c.name_vi || c.key)}</span><span class="font-mono text-[10px] text-slate-400">${escapeHtml(c.scope_mode)}</span></div>`).join('')}
             </div>
         `).join('');
-        container.innerHTML = html || '<div class="text-slate-400 text-center py-4">Không có quyền hiệu lực.</div>';
+
+        const routeBoxHtml = usersState.routes.length ? `
+            <div class="p-2.5 rounded-xl bg-white border border-emerald-200 space-y-1">
+                <div class="font-extrabold text-[11px] text-emerald-800">Trang / Route được phép (${routesSummary.filter(x => x.allowed).length}/${routesSummary.length})</div>
+                ${allowedRoutesHtml}
+            </div>
+        ` : '';
+        container.innerHTML = (routeBoxHtml + capsHtml) || '<div class="text-slate-400 text-center py-4">Không có quyền hiệu lực.</div>';
     }
 
     function closeEditUserModal() {
@@ -1178,6 +1322,26 @@
                 if (!updRes.ok || !updJson.success) {
                     showToast(updJson.message || 'Đã lưu chi nhánh nhưng lỗi cập nhật hồ sơ.', 'error');
                     return;
+                }
+            }
+
+            // 3. Save per-user route overrides when changed (for non-SUPER_ADMIN)
+            if (roleCode !== 'SUPER_ADMIN') {
+                const prevOv = JSON.stringify(u.route_overrides || {});
+                const nextOv = JSON.stringify(usersState.editRouteOverrides || {});
+                if (prevOv !== nextOv) {
+                    const ovRes = await authFetch(`/api/v1/users/${encodeURIComponent(userId)}/route-overrides`, {
+                        method: 'PUT',
+                        body: JSON.stringify({
+                            overrides: usersState.editRouteOverrides || {},
+                            reason: reason,
+                        }),
+                    });
+                    const ovJson = await ovRes.json();
+                    if (!ovRes.ok || !ovJson.success) {
+                        showToast(ovJson.message || 'Đã lưu chi nhánh nhưng lỗi lưu phân quyền route riêng.', 'error');
+                        return;
+                    }
                 }
             }
 
@@ -1384,7 +1548,7 @@
                     </div>
                     <div class="flex items-center justify-between text-[11px] text-slate-500 mt-1">
                         <span class="font-mono">${escapeHtml(r.code)}</span>
-                        <span class="font-semibold text-emerald-700">${Number(r.active_users_count || 0)} nhân sự</span>
+                        <span class="font-semibold text-emerald-700">${(r.effective_routes || []).length}/${usersState.routes.length || 10} trang • ${Number(r.active_users_count || 0)} nhân sự</span>
                     </div>
                 </button>
             `;
@@ -1394,12 +1558,24 @@
         if (!role) return;
         usersState.selectedRoleCode = role.code;
         usersState.roleDraftPermissions = new Set(role.permissions || []);
+        const effSet = new Set(role.effective_routes || []);
+        const draftRoutes = {};
+        usersState.routes.forEach(rt => {
+            draftRoutes[rt.key] = effSet.has(rt.key);
+        });
+        usersState.roleDraftRoutes = draftRoutes;
         renderRoleCapabilitiesDetail(role);
     }
 
     function selectRoleForMatrix(code) {
         usersState.selectedRoleCode = code;
         renderRolesMasterDetail();
+    }
+
+    function onToggleRoleRoute(routeKey, isChecked) {
+        usersState.roleDraftRoutes[routeKey] = Boolean(isChecked);
+        const role = usersState.roles.find(r => r.code === usersState.selectedRoleCode);
+        if (role) renderRoleCapabilitiesDetail(role);
     }
 
     function renderRoleCapabilitiesDetail(role) {
@@ -1414,6 +1590,46 @@
         document.getElementById('role-readonly-pill')?.classList.toggle('hidden', canEditMatrix);
         document.getElementById('btn-save-role-matrix')?.classList.toggle('hidden', !canEditMatrix);
 
+        // 1. Render Route Permissions Grid
+        const routesContainer = document.getElementById('role-routes-container');
+        if (routesContainer) {
+            const allowedCnt = usersState.routes.filter(rt => Boolean(usersState.roleDraftRoutes[rt.key])).length;
+            routesContainer.innerHTML = usersState.routes.length ? `
+                <div class="rounded-2xl border border-emerald-200 overflow-hidden">
+                    <div class="px-4 py-2.5 bg-emerald-50 border-b border-emerald-200 flex flex-wrap items-center justify-between gap-2">
+                        <div>
+                            <div class="text-xs font-extrabold text-emerald-950">Phân quyền Truy cập Các Trang / Route (${allowedCnt}/${usersState.routes.length} trang)</div>
+                            <div class="text-[11px] text-emerald-800">Bật/tắt quyền mở từng trang trên thanh menu và chặn truy cập URL trực tiếp (HTTP 403).</div>
+                        </div>
+                        <span class="px-2 py-0.5 rounded-full bg-white border border-emerald-200 text-[10px] font-bold text-emerald-800">Áp dụng cho toàn Role</span>
+                    </div>
+                    <div class="grid grid-cols-1 sm:grid-cols-2 gap-2 p-2.5 bg-slate-50">
+                        ${usersState.routes.map(rt => {
+                            const checked = Boolean(usersState.roleDraftRoutes[rt.key]);
+                            const locked = Boolean(rt.is_it_locked) || !canEditMatrix;
+                            return `
+                                <label class="flex items-start justify-between gap-2.5 p-3 rounded-xl bg-white border border-slate-200 text-xs ${locked ? 'opacity-80' : 'hover:bg-slate-50 cursor-pointer'}">
+                                    <div class="flex items-start space-x-2.5 min-w-0">
+                                        <input type="checkbox" data-route="${escapeHtml(rt.key)}" ${checked ? 'checked' : ''} ${locked ? 'disabled' : ''} onchange="onToggleRoleRoute(this.dataset.route, this.checked)" class="mt-0.5 rounded border-slate-300 text-emerald-600 focus:ring-emerald-500" />
+                                        <div class="min-w-0">
+                                            <div class="font-bold text-slate-900 flex items-center gap-1.5 flex-wrap">
+                                                <span>${escapeHtml(rt.label_vi)}</span>
+                                                ${rt.is_it_locked ? '<span class="px-1.5 py-0.5 rounded bg-rose-50 text-rose-700 border border-rose-200 text-[10px] font-bold">🔒 Khóa IT</span>' : ''}
+                                            </div>
+                                            <div class="text-[10px] font-mono text-slate-500 mt-0.5">${escapeHtml(rt.path)}</div>
+                                            <div class="text-[11px] text-slate-500 mt-0.5 leading-snug">${escapeHtml(rt.description_vi)}</div>
+                                        </div>
+                                    </div>
+                                    <span class="px-2 py-0.5 rounded-full text-[10px] font-bold shrink-0 ${checked ? 'bg-emerald-50 text-emerald-700 border border-emerald-200' : 'bg-slate-100 text-slate-500 border border-slate-200'}">${checked ? 'Cho phép' : 'Bị chặn'}</span>
+                                </label>
+                            `;
+                        }).join('')}
+                    </div>
+                </div>
+            ` : '';
+        }
+
+        // 2. Render 22 Capabilities Grouped by Domain
         const grouped = {};
         usersState.capabilities.forEach(c => {
             if (!grouped[c.domain]) grouped[c.domain] = [];
@@ -1429,15 +1645,16 @@
                 <div class="divide-y divide-slate-100">
                     ${grouped[dom].map(cap => {
                         const checked = usersState.roleDraftPermissions.has(cap.key);
-                        const locked = Boolean(cap.it_locked) || !canEditMatrix;
+                        const isItLocked = Boolean(cap.is_it_locked || cap.it_locked);
+                        const locked = isItLocked || !canEditMatrix;
                         return `
                             <label class="flex items-start justify-between gap-3 px-4 py-2.5 text-xs ${locked ? 'opacity-80' : 'hover:bg-slate-50 cursor-pointer'}">
                                 <div class="flex items-start space-x-2.5">
                                     <input type="checkbox" data-cap="${escapeHtml(cap.key)}" ${checked ? 'checked' : ''} ${locked ? 'disabled' : ''} onchange="onToggleRoleCapability(this.dataset.cap, this.checked)" class="mt-0.5 rounded border-slate-300 text-emerald-600 focus:ring-emerald-500" />
                                     <div>
                                         <div class="font-bold text-slate-900 flex items-center gap-1.5 flex-wrap">
-                                            <span>${escapeHtml(cap.name_vi)}</span>
-                                            ${cap.it_locked ? '<span class="px-1.5 py-0.5 rounded bg-rose-50 text-rose-700 border border-rose-200 text-[10px] font-bold">🔒 Khóa IT</span>' : ''}
+                                            <span>${escapeHtml(cap.label_vi || cap.name_vi || cap.key)}</span>
+                                            ${isItLocked ? '<span class="px-1.5 py-0.5 rounded bg-rose-50 text-rose-700 border border-rose-200 text-[10px] font-bold">🔒 Khóa IT</span>' : ''}
                                         </div>
                                         <div class="text-[11px] text-slate-500 mt-0.5">
                                             <code class="font-mono text-slate-600">${escapeHtml(cap.key)}</code>
@@ -1476,13 +1693,23 @@
         const added = Array.from(draft).filter(x => !orig.has(x));
         const removed = Array.from(orig).filter(x => !draft.has(x));
 
+        const origRoutes = new Set(role.effective_routes || []);
+        const addedRoutes = usersState.routes
+            .filter(rt => Boolean(usersState.roleDraftRoutes[rt.key]) && !origRoutes.has(rt.key))
+            .map(rt => rt.path);
+        const removedRoutes = usersState.routes
+            .filter(rt => !Boolean(usersState.roleDraftRoutes[rt.key]) && origRoutes.has(rt.key))
+            .map(rt => rt.path);
+
         const box = document.getElementById('blast-radius-summary');
         box.innerHTML = `
             <div>Vai trò chỉnh sửa: <strong>${escapeHtml(role.name_vi)} (${escapeHtml(role.code)})</strong></div>
             <div>Số nhân sự đang hoạt động bị ảnh hưởng: <strong>${Number(role.active_users_count || 0)} tài khoản</strong></div>
-            <div>Quyền thêm mới (${added.length}): <span class="font-mono text-[11px]">${added.length ? added.map(escapeHtml).join(', ') : 'Không có'}</span></div>
-            <div>Quyền thu hồi (${removed.length}): <span class="font-mono text-[11px]">${removed.length ? removed.map(escapeHtml).join(', ') : 'Không có'}</span></div>
-            <div class="text-[11px] text-amber-800 pt-1 border-t border-amber-200">Lưu ý: Thu hồi quyền nhạy cảm sẽ tự động đăng xuất toàn bộ phiên của các nhân sự thuộc vai trò này.</div>
+            <div>Trang/Route mở thêm (${addedRoutes.length}): <span class="font-mono text-[11px] text-emerald-700">${addedRoutes.length ? addedRoutes.map(escapeHtml).join(', ') : 'Không có'}</span></div>
+            <div>Trang/Route thu hồi (${removedRoutes.length}): <span class="font-mono text-[11px] text-rose-700">${removedRoutes.length ? removedRoutes.map(escapeHtml).join(', ') : 'Không có'}</span></div>
+            <div>Quyền chi tiết thêm mới (${added.length}): <span class="font-mono text-[11px]">${added.length ? added.map(escapeHtml).join(', ') : 'Không có'}</span></div>
+            <div>Quyền chi tiết thu hồi (${removed.length}): <span class="font-mono text-[11px]">${removed.length ? removed.map(escapeHtml).join(', ') : 'Không có'}</span></div>
+            <div class="text-[11px] text-amber-800 pt-1 border-t border-amber-200">Lưu ý: Thu hồi trang/route hoặc quyền nhạy cảm sẽ tự động đăng xuất toàn bộ phiên của các nhân sự thuộc vai trò này.</div>
         `;
         document.getElementById('blast-radius-reason').value = '';
         document.getElementById('modal-blast-radius')?.classList.remove('hidden');
@@ -1498,11 +1725,18 @@
             showToast('Vui lòng nhập lý do thay đổi ma trận quyền.', 'error');
             return;
         }
+        const nonLockedRoutesPayload = {};
+        usersState.routes.forEach(rt => {
+            if (!rt.is_it_locked) {
+                nonLockedRoutesPayload[rt.key] = Boolean(usersState.roleDraftRoutes[rt.key]);
+            }
+        });
         try {
             const res = await authFetch(`/api/v1/users/roles/${encodeURIComponent(role.code)}/permissions`, {
                 method: 'PUT',
                 body: JSON.stringify({
                     permissions: Array.from(usersState.roleDraftPermissions),
+                    routes: nonLockedRoutesPayload,
                     reason: reason,
                 }),
             });

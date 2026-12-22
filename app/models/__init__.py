@@ -6,7 +6,14 @@ from app.models.inventory import StoreInventory, InventoryStockLog
 from app.models.order import UnifiedOrder, OrderItem, OrderStatusHistory, UnifiedOrderStatus
 from app.models.sync_log import SyncLog, WebhookAuditLog
 from app.models.user import User, UserRole, RefreshToken, AuditSecurityLog
-from app.models.rbac import Role, RolePermission, UserStore, RbacAuditLog
+from app.models.rbac import (
+    Role,
+    RolePermission,
+    RoleRoutePermission,
+    UserRouteOverride,
+    UserStore,
+    RbacAuditLog,
+)
 from app.models.operational_error import OperationalErrorLog, ErrorSeverity, ErrorStatus
 from app.models.haravan_order import HaravanOrder
 from app.models.haravan_customer import HaravanCustomer, HaravanCustomerSyncSetting
@@ -50,6 +57,8 @@ __all__ = [
     "AuditSecurityLog",
     "Role",
     "RolePermission",
+    "RoleRoutePermission",
+    "UserRouteOverride",
     "UserStore",
     "RbacAuditLog",
     "OperationalErrorLog",

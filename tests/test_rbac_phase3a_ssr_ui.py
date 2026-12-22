@@ -294,7 +294,7 @@ def test_ssr_templates_static_invariants_and_tailwind_coverage():
 
     users_html = Path("app/templates/users.html").read_text(encoding="utf-8")
     assert "Quản Lý Người Dùng & Phân Quyền Chi Nhánh" in users_html
-    assert users_html.count("/api/v1/users/${encodeURIComponent(userId)}") == 4
+    assert users_html.count("/api/v1/users/${encodeURIComponent(userId)}") == 5
     assert "naman_internal_app" not in users_html
     assert "users-tab-accounts" in users_html
     assert "users-tab-roles" in users_html

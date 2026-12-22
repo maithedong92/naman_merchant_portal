@@ -66,6 +66,23 @@ class BulkAssignStoresRequest(BaseModel):
 
 class RolePermissionsUpdateRequest(BaseModel):
     permissions: List[str] = Field(..., description="Danh sách 22 capability keys được gán cho vai trò")
+    routes: Optional[Dict[str, bool]] = Field(
+        None,
+        description="Tùy chọn map phân quyền route (route_key -> true/false) cập nhật đồng thời",
+    )
+    reason: Optional[str] = Field(None, max_length=500)
+
+
+class RoleRoutesUpdateRequest(BaseModel):
+    routes: Dict[str, bool] = Field(..., description="Map route_key -> cho phép truy cập (true/false)")
+    reason: Optional[str] = Field(None, max_length=500)
+
+
+class UserRouteOverridesUpdateRequest(BaseModel):
+    overrides: Dict[str, Optional[str]] = Field(
+        default_factory=dict,
+        description="Map route_key -> 'ALLOW' | 'DENY' | 'INHERIT'/null",
+    )
     reason: Optional[str] = Field(None, max_length=500)
 
 
@@ -114,6 +131,7 @@ async def update_role_permissions(
         actor_ctx=ctx,
         role_code=role_code,
         permissions=payload.permissions,
+        routes=payload.routes,
         reason=payload.reason,
         ip_address=ip_addr,
         user_agent=ua,
@@ -121,6 +139,35 @@ async def update_role_permissions(
     return APIResponse.ok(
         data=res,
         message=f"Đã cập nhật ma trận quyền cho vai trò {res['role_code']}.",
+    )
+
+
+@router.put(
+    "/roles/{role_code}/routes",
+    response_model=APIResponse[Dict[str, Any]],
+    summary="Cập nhật phân quyền các trang/route cho Vai trò (Chỉ SUPER_ADMIN)",
+)
+async def update_role_routes(
+    role_code: str,
+    payload: RoleRoutesUpdateRequest,
+    request: Request,
+    current_admin: User = Depends(require_super_admin),
+    db: AsyncSession = Depends(get_db),
+):
+    ctx = await authz_service.resolve_context(current_admin, db)
+    ip_addr, ua = get_client_ip_and_ua(request)
+    res = await authz_service.update_role_routes(
+        db,
+        actor_ctx=ctx,
+        role_code=role_code,
+        routes=payload.routes,
+        reason=payload.reason,
+        ip_address=ip_addr,
+        user_agent=ua,
+    )
+    return APIResponse.ok(
+        data=res,
+        message=f"Đã cập nhật phân quyền route cho vai trò {res['role_code']}.",
     )
 
 
@@ -706,6 +753,48 @@ async def assign_user_stores_endpoint(
     return APIResponse.ok(
         data=UserResponse.model_validate(updated_user),
         message=f"Đã cập nhật phạm vi chi nhánh cho tài khoản '{updated_user.username}'.",
+    )
+
+
+@router.get(
+    "/{user_id}/route-overrides",
+    response_model=APIResponse[Dict[str, Any]],
+    summary="Xem cấu hình ghi đè phân quyền route riêng của một tài khoản",
+)
+async def get_user_route_overrides_endpoint(
+    user_id: str,
+    ctx: EffectiveAuthContext = Depends(require_permission("users.view")),
+    db: AsyncSession = Depends(get_db),
+):
+    data = await authz_service.get_user_route_overrides(db, target_user_id=user_id)
+    return APIResponse.ok(data=data, message="Lấy phân quyền route riêng của tài khoản thành công.")
+
+
+@router.put(
+    "/{user_id}/route-overrides",
+    response_model=APIResponse[Dict[str, Any]],
+    summary="Cập nhật ghi đè phân quyền route riêng (ALLOW/DENY/INHERIT) cho một tài khoản",
+)
+async def update_user_route_overrides_endpoint(
+    user_id: str,
+    payload: UserRouteOverridesUpdateRequest,
+    request: Request,
+    ctx: EffectiveAuthContext = Depends(require_permission("users.manage")),
+    db: AsyncSession = Depends(get_db),
+):
+    ip_addr, ua = get_client_ip_and_ua(request)
+    res = await authz_service.update_user_route_overrides(
+        db,
+        actor_ctx=ctx,
+        target_user_id=user_id,
+        overrides=payload.overrides,
+        reason=payload.reason,
+        ip_address=ip_addr,
+        user_agent=ua,
+    )
+    return APIResponse.ok(
+        data=res,
+        message=f"Đã cập nhật phân quyền route riêng cho tài khoản '{res['username']}'.",
     )
 
 

@@ -405,7 +405,7 @@ def test_reports_inventory_users_system_status_hardening():
     users_html = _read_template("users.html")
     assert "naman_internal_app" not in users_html
     assert "`/api/v1/users/${userId}`" not in users_html
-    assert users_html.count("/api/v1/users/${encodeURIComponent(userId)}") == 4
+    assert users_html.count("/api/v1/users/${encodeURIComponent(userId)}") == 5
 
     sys_html = _read_template("system_status.html")
     assert "`/api/v1/system/errors/${errorId}/" not in sys_html

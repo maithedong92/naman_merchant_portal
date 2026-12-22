@@ -75,6 +75,12 @@ class Role(Base, TimestampMixin):
         cascade="all, delete-orphan",
         lazy="selectin",
     )
+    route_permissions = relationship(
+        "RoleRoutePermission",
+        back_populates="role",
+        cascade="all, delete-orphan",
+        lazy="selectin",
+    )
 
 
 class RolePermission(Base):
@@ -98,6 +104,74 @@ class RolePermission(Base):
     )
 
     role = relationship("Role", back_populates="permissions")
+
+
+class RoleRoutePermission(Base):
+    """Explicit role-level web route access override (row presence overrides default_cap)."""
+
+    __tablename__ = "role_route_permissions"
+
+    role_id: Mapped[str] = mapped_column(
+        String(36),
+        ForeignKey("roles.id", ondelete="CASCADE"),
+        primary_key=True,
+    )
+    route_key: Mapped[str] = mapped_column(
+        String(64),
+        primary_key=True,
+    )
+    is_allowed: Mapped[bool] = mapped_column(
+        Boolean,
+        nullable=False,
+        default=True,
+        server_default=text("true"),
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        default=lambda: datetime.now(timezone.utc),
+        onupdate=lambda: datetime.now(timezone.utc),
+        nullable=False,
+    )
+
+    role = relationship("Role", back_populates="route_permissions")
+
+
+class UserRouteOverride(Base):
+    """Per-user web route access override (`ALLOW` or `DENY`), taking precedence over Role defaults."""
+
+    __tablename__ = "user_route_overrides"
+
+    user_id: Mapped[str] = mapped_column(
+        String(36),
+        ForeignKey("users.id", ondelete="CASCADE"),
+        primary_key=True,
+    )
+    route_key: Mapped[str] = mapped_column(
+        String(64),
+        primary_key=True,
+    )
+    effect: Mapped[str] = mapped_column(
+        String(10),
+        nullable=False,
+        comment="ALLOW | DENY",
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        default=lambda: datetime.now(timezone.utc),
+        onupdate=lambda: datetime.now(timezone.utc),
+        nullable=False,
+    )
+    updated_by: Mapped[Optional[str]] = mapped_column(
+        String(36),
+        ForeignKey("users.id", ondelete="SET NULL"),
+        nullable=True,
+    )
+
+    user = relationship(
+        "User",
+        foreign_keys=[user_id],
+        back_populates="route_overrides",
+    )
 
 
 class UserStore(Base):

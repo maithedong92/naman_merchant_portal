@@ -126,6 +126,13 @@ class User(Base, TimestampMixin):
         cascade="all, delete-orphan",
         lazy="selectin",
     )
+    route_overrides = relationship(
+        "UserRouteOverride",
+        foreign_keys="UserRouteOverride.user_id",
+        back_populates="user",
+        cascade="all, delete-orphan",
+        lazy="selectin",
+    )
     refresh_tokens = relationship(
         "RefreshToken", back_populates="user", cascade="all, delete-orphan", lazy="noload"
     )

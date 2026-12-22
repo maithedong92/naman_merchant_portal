@@ -54,6 +54,7 @@
 <body class="min-h-full flex flex-col bg-slate-50 text-slate-900 antialiased">
 {% set _auth = auth_ctx | default({}, true) %}
 {% set _perms = _auth.get('permissions', []) %}
+{% set _allowed_routes = _auth.get('allowed_routes', None) %}
 {% set _scope = _auth.get('store_scope', 'UNASSIGNED') %}
 {% set _allowed_stores = _auth.get('allowed_stores', []) %}
 {% set _primary_store = _auth.get('primary_store_code') %}
@@ -62,15 +63,16 @@
 {% set _full_name = _auth.get('full_name') or (current_user.full_name if current_user is defined and current_user else 'Tài khoản') %}
 {% set _auth_source = _auth.get('auth_source', 'LOCAL') %}
 {% macro _ssr_can(cap) %}{{ '1' if (can is defined and can(cap)) or (cap in _perms) else '' }}{% endmacro %}
+{% macro _ssr_can_route(rkey, cap) %}{{ '1' if (can_route is defined and can_route(rkey)) or (_allowed_routes is not none and rkey in _allowed_routes) or (_allowed_routes is none and _ssr_can(cap)) else '' }}{% endmacro %}
 {% set _nav_items = [
-    ('dashboard', _default_route if _default_route == '/admin' else '/admin', 'Tổng quan', 'channels.view', None, 'M4 6a2 2 0 012-2h2a2 2 0 012 2v2a2 2 0 01-2 2H6a2 2 0 01-2-2V6zM14 6a2 2 0 012-2h2a2 2 0 012 2v2a2 2 0 01-2 2h-2a2 2 0 01-2-2V6zM4 16a2 2 0 012-2h2a2 2 0 012 2v2a2 2 0 01-2 2H6a2 2 0 01-2-2v-2zM14 16a2 2 0 012-2h2a2 2 0 012 2v2a2 2 0 01-2 2h-2a2 2 0 01-2-2v-2z'),
-    ('orders', '/admin/orders', 'Điều phối đơn', 'orders.view', 'orders_badge', 'M16 11V7a4 4 0 00-8 0v4M5 9h14l1 12H4L5 9z'),
-    ('inventory', '/admin/inventory', 'Kho & Tồn ERP', 'inventory.view', None, 'M20 7l-8-4-8 4m16 0l-8 4m8-4v10l-8 4m0-10L4 7m8 4v10M4 7v10l8 4'),
-    ('promotions', '/admin/promotions', 'Khuyến mãi', 'promotions.view', None, 'M7 7h.01M7 3h5c.512 0 1.024.195 1.414.586l7 7a2 2 0 010 2.828l-7 7a2 2 0 01-2.828 0l-7-7A1.994 1.994 0 013 12V7a4 4 0 014-4z'),
-    ('reports', '/admin/reports', 'Báo cáo', 'reports.view_operational', None, 'M9 19v-6a2 2 0 00-2-2H5a2 2 0 00-2 2v6a2 2 0 002 2h2a2 2 0 002-2zm0 0V9a2 2 0 012-2h2a2 2 0 012 2v10m-6 0a2 2 0 002 2h2a2 2 0 002-2m0 0V5a2 2 0 012-2h2a2 2 0 012 2v14a2 2 0 01-2 2h-2a2 2 0 01-2-2z'),
-    ('system_status', '/system-status', 'Hệ thống', 'system.view_health', 'error_badge', 'M13 10V3L4 14h7v7l9-11h-7z'),
-    ('backup_monitor', '/admin/backup-monitor', 'Backup', 'system.admin', None, 'M4 7v10c0 2.21 3.582 4 8 4s8-1.79 8-4V7M4 7c0 2.21 3.582 4 8 4s8-1.79 8-4M4 7c0-2.21 3.582-4 8-4s8 1.79 8 4m0 5c0 2.21-3.582 4-8 4s-8-1.79-8-4'),
-    ('users', '/admin/users', 'Phân quyền', 'users.view', None, 'M12 4.354a4 4 0 110 5.292M15 21H3v-1a6 6 0 0112 0v1zm0 0h6v-1a6 6 0 00-9-5.197M13 7a4 4 0 11-8 0 4 4 0 018 0z')
+    ('dashboard', _default_route if _default_route == '/admin' else '/admin', 'Tổng quan', 'channels.view', 'route.admin_dashboard', None, 'M4 6a2 2 0 012-2h2a2 2 0 012 2v2a2 2 0 01-2 2H6a2 2 0 01-2-2V6zM14 6a2 2 0 012-2h2a2 2 0 012 2v2a2 2 0 01-2 2h-2a2 2 0 01-2-2V6zM4 16a2 2 0 012-2h2a2 2 0 012 2v2a2 2 0 01-2 2H6a2 2 0 01-2-2v-2zM14 16a2 2 0 012-2h2a2 2 0 012 2v2a2 2 0 01-2 2h-2a2 2 0 01-2-2v-2z'),
+    ('orders', '/admin/orders', 'Điều phối đơn', 'orders.view', 'route.orders', 'orders_badge', 'M16 11V7a4 4 0 00-8 0v4M5 9h14l1 12H4L5 9z'),
+    ('inventory', '/admin/inventory', 'Kho & Tồn ERP', 'inventory.view', 'route.inventory', None, 'M20 7l-8-4-8 4m16 0l-8 4m8-4v10l-8 4m0-10L4 7m8 4v10M4 7v10l8 4'),
+    ('promotions', '/admin/promotions', 'Khuyến mãi', 'promotions.view', 'route.promotions', None, 'M7 7h.01M7 3h5c.512 0 1.024.195 1.414.586l7 7a2 2 0 010 2.828l-7 7a2 2 0 01-2.828 0l-7-7A1.994 1.994 0 013 12V7a4 4 0 014-4z'),
+    ('reports', '/admin/reports', 'Báo cáo', 'reports.view_operational', 'route.reports', None, 'M9 19v-6a2 2 0 00-2-2H5a2 2 0 00-2 2v6a2 2 0 002 2h2a2 2 0 002-2zm0 0V9a2 2 0 012-2h2a2 2 0 012 2v10m-6 0a2 2 0 002 2h2a2 2 0 002-2m0 0V5a2 2 0 012-2h2a2 2 0 012 2v14a2 2 0 01-2 2h-2a2 2 0 01-2-2z'),
+    ('system_status', '/system-status', 'Hệ thống', 'system.view_health', 'route.system_status', 'error_badge', 'M13 10V3L4 14h7v7l9-11h-7z'),
+    ('backup_monitor', '/admin/backup-monitor', 'Backup', 'system.admin', 'route.backup_monitor', None, 'M4 7v10c0 2.21 3.582 4 8 4s8-1.79 8-4V7M4 7c0 2.21 3.582 4 8 4s8-1.79 8-4M4 7c0-2.21 3.582-4 8-4s8 1.79 8 4m0 5c0 2.21-3.582 4-8 4s-8-1.79-8-4'),
+    ('users', '/admin/users', 'Phân quyền', 'users.view', 'route.users', None, 'M12 4.354a4 4 0 110 5.292M15 21H3v-1a6 6 0 0112 0v1zm0 0h6v-1a6 6 0 00-9-5.197M13 7a4 4 0 11-8 0 4 4 0 018 0z')
 ] %}
 
     <!-- Sticky Authorization Version Change Banner (Non-blocking) -->
@@ -107,9 +109,9 @@
 
                     <!-- Navigation Items (SSR SSOT) -->
                     <nav id="desktop-main-nav" class="hidden md:flex items-center space-x-1">
-                        {% for page_key, href, label, req_cap, badge_kind, icon_d in _nav_items %}
-                            {% if _scope != 'UNASSIGNED' and _ssr_can(req_cap) %}
-                            <a href="{{ href }}" data-nav-cap="{{ req_cap }}" class="px-3 py-2 rounded-xl text-xs font-semibold transition-all relative flex items-center space-x-1.5 whitespace-nowrap {% if active_page == page_key %}bg-slate-900 text-white shadow-sm{% else %}text-slate-600 hover:text-slate-900 hover:bg-slate-100/80{% endif %}">
+                        {% for page_key, href, label, req_cap, route_key, badge_kind, icon_d in _nav_items %}
+                            {% if _scope != 'UNASSIGNED' and _ssr_can_route(route_key, req_cap) %}
+                            <a href="{{ href }}" data-nav-cap="{{ req_cap }}" data-nav-route="{{ route_key }}" class="px-3 py-2 rounded-xl text-xs font-semibold transition-all relative flex items-center space-x-1.5 whitespace-nowrap {% if active_page == page_key %}bg-slate-900 text-white shadow-sm{% else %}text-slate-600 hover:text-slate-900 hover:bg-slate-100/80{% endif %}">
                                 <svg class="w-4 h-4 opacity-75 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="{{ icon_d }}"/></svg>
                                 <span>{{ label }}</span>
                                 {% if badge_kind == 'orders_badge' %}
@@ -182,9 +184,9 @@
                     <div class="text-xs font-bold text-slate-900">{{ _full_name }}</div>
                     <div class="text-[11px] font-semibold text-slate-500 mt-0.5">{{ _role_name_vi }}</div>
                 </div>
-                {% for page_key, href, label, req_cap, badge_kind, icon_d in _nav_items %}
-                    {% if _scope != 'UNASSIGNED' and _ssr_can(req_cap) %}
-                    <a href="{{ href }}" data-nav-cap="{{ req_cap }}" class="flex items-center justify-between px-3 py-2.5 rounded-xl text-xs font-semibold transition-all {% if active_page == page_key %}bg-slate-900 text-white shadow-sm{% else %}text-slate-600 hover:text-slate-900 hover:bg-slate-100{% endif %}">
+                {% for page_key, href, label, req_cap, route_key, badge_kind, icon_d in _nav_items %}
+                    {% if _scope != 'UNASSIGNED' and _ssr_can_route(route_key, req_cap) %}
+                    <a href="{{ href }}" data-nav-cap="{{ req_cap }}" data-nav-route="{{ route_key }}" class="flex items-center justify-between px-3 py-2.5 rounded-xl text-xs font-semibold transition-all {% if active_page == page_key %}bg-slate-900 text-white shadow-sm{% else %}text-slate-600 hover:text-slate-900 hover:bg-slate-100{% endif %}">
                         <span class="flex items-center space-x-2.5">
                             <svg class="w-4 h-4 opacity-75 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="{{ icon_d }}"/></svg>
                             <span>{{ label }}</span>

@@ -154,6 +154,7 @@ class UserResponse(BaseModel):
     failed_login_attempts: int = 0
     locked_until: Optional[datetime] = None
     allowed_stores: List[AllowedStoreItem] = Field(default_factory=list)
+    route_overrides: Dict[str, str] = Field(default_factory=dict)
     primary_store_code: Optional[str] = None
     default_route: Optional[str] = None
     last_login_at: Optional[datetime] = None
@@ -247,6 +248,15 @@ class UserResponse(BaseModel):
         if store_scope == "UNASSIGNED":
             default_route = "/admin/onboarding-pending"
 
+        route_overrides_rel = _safe_orm_attr(data, "route_overrides", None)
+        route_overrides_map: Dict[str, str] = {}
+        if route_overrides_rel:
+            for uo in route_overrides_rel:
+                rk = getattr(uo, "route_key", None)
+                eff = getattr(uo, "effect", None)
+                if rk and eff:
+                    route_overrides_map[str(rk)] = str(eff).upper()
+
         return {
             "id": data.id,
             "username": data.username,
@@ -272,6 +282,7 @@ class UserResponse(BaseModel):
             "failed_login_attempts": int(getattr(data, "failed_login_attempts", 0) or 0),
             "locked_until": getattr(data, "locked_until", None),
             "allowed_stores": allowed_stores,
+            "route_overrides": route_overrides_map,
             "primary_store_code": primary_store_code,
             "default_route": default_route or "/admin",
             "last_login_at": getattr(data, "last_login_at", None),

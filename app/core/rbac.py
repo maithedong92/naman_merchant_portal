@@ -493,6 +493,198 @@ ROLE_PRESET_MAP: Dict[str, RolePresetDef] = {r.code: r for r in ROLE_PRESETS}
 ROLE_DEFAULT_ROUTES: Dict[str, str] = {r.code: r.default_route for r in ROLE_PRESETS}
 
 
+# ==============================================================================
+# Canonical Protected Web Routes Registry (Role Route Matrix + User Overrides)
+# ==============================================================================
+
+
+@dataclass(frozen=True)
+class RoutePermissionDef:
+    key: str
+    path: str
+    label_vi: str
+    description_vi: str
+    group: str
+    group_label_vi: str
+    default_cap: str
+    is_it_locked: bool = False
+
+
+WEB_ROUTES: Tuple[RoutePermissionDef, ...] = (
+    RoutePermissionDef(
+        key="route.admin_dashboard",
+        path="/admin",
+        label_vi="Tổng quan & Kết nối Kênh bán",
+        description_vi="Bảng điều khiển tích hợp đa kênh (ShopeeFood, GrabMart, ShopeeMart, Shopee Mall).",
+        group="operations",
+        group_label_vi="Vận hành & Kênh bán",
+        default_cap="channels.view",
+        is_it_locked=False,
+    ),
+    RoutePermissionDef(
+        key="route.orders",
+        path="/admin/orders",
+        label_vi="Điều phối Đơn hàng Đa kênh",
+        description_vi="Xử lý đơn hàng đa sàn, Haravan, tạo đơn nhanh và quản lý vận đơn.",
+        group="operations",
+        group_label_vi="Vận hành & Kênh bán",
+        default_cap="orders.view",
+        is_it_locked=False,
+    ),
+    RoutePermissionDef(
+        key="route.inventory",
+        path="/admin/inventory",
+        label_vi="Kho & Tồn kho ERP",
+        description_vi="Tra cứu và cập nhật tồn kho đa kênh theo chi nhánh.",
+        group="catalog",
+        group_label_vi="Kho & Danh mục",
+        default_cap="inventory.view",
+        is_it_locked=False,
+    ),
+    RoutePermissionDef(
+        key="route.stock_check",
+        path="/admin/stock-check",
+        label_vi="Kiểm Tồn Đa Sàn theo SKU",
+        description_vi="Đối chiếu tồn kho trực tiếp từng SKU trên Arito, Haravan và các sàn.",
+        group="catalog",
+        group_label_vi="Kho & Danh mục",
+        default_cap="inventory.cross_channel_inspect",
+        is_it_locked=False,
+    ),
+    RoutePermissionDef(
+        key="route.promotions",
+        path="/admin/promotions",
+        label_vi="Chương trình Khuyến mãi",
+        description_vi="Theo dõi và đồng bộ chương trình khuyến mãi từ Poppies lên sàn.",
+        group="catalog",
+        group_label_vi="Kho & Danh mục",
+        default_cap="promotions.view",
+        is_it_locked=False,
+    ),
+    RoutePermissionDef(
+        key="route.reports",
+        path="/admin/reports",
+        label_vi="Báo cáo & Đối soát",
+        description_vi="Báo cáo vận hành đơn hàng, doanh thu và xuất file Excel/CSV.",
+        group="governance",
+        group_label_vi="Báo cáo & Nhân sự",
+        default_cap="reports.view_operational",
+        is_it_locked=False,
+    ),
+    RoutePermissionDef(
+        key="route.users",
+        path="/admin/users",
+        label_vi="Nhân sự & Phân quyền",
+        description_vi="Quản trị tài khoản, phạm vi chi nhánh, ma trận vai trò và phân quyền trang.",
+        group="governance",
+        group_label_vi="Báo cáo & Nhân sự",
+        default_cap="users.view",
+        is_it_locked=False,
+    ),
+    RoutePermissionDef(
+        key="route.system_status",
+        path="/system-status",
+        label_vi="Sức khỏe Hệ thống & Sự cố",
+        description_vi="Giám sát kết nối dịch vụ, lỗi vận hành và báo cáo rà soát hằng ngày.",
+        group="system",
+        group_label_vi="Hệ thống & IT",
+        default_cap="system.view_health",
+        is_it_locked=False,
+    ),
+    RoutePermissionDef(
+        key="route.backup_monitor",
+        path="/admin/backup-monitor",
+        label_vi="Backup & Phục hồi DB",
+        description_vi="Quản trị sao lưu PostgreSQL 2 tầng (Local & Google Drive Offsite).",
+        group="system",
+        group_label_vi="Hệ thống & IT",
+        default_cap="system.admin",
+        is_it_locked=True,
+    ),
+    RoutePermissionDef(
+        key="route.haravan_decoy",
+        path="/admin/haravan-decoy",
+        label_vi="Đơn Nhiễu Chống Rò Rỉ Haravan",
+        description_vi="Giám sát và cấu hình luồng tạo/hủy đơn nhiễu bảo vệ dữ liệu Haravan.",
+        group="system",
+        group_label_vi="Hệ thống & IT",
+        default_cap="system.admin",
+        is_it_locked=True,
+    ),
+)
+
+WEB_ROUTE_MAP: Dict[str, RoutePermissionDef] = {r.key: r for r in WEB_ROUTES}
+WEB_ROUTE_BY_PATH: Dict[str, RoutePermissionDef] = {r.path: r for r in WEB_ROUTES}
+ALL_ROUTE_KEYS: FrozenSet[str] = frozenset(WEB_ROUTE_MAP.keys())
+IT_LOCKED_ROUTES: FrozenSet[str] = frozenset(r.key for r in WEB_ROUTES if r.is_it_locked)
+VALID_ROUTE_OVERRIDE_EFFECTS: FrozenSet[str] = frozenset({"ALLOW", "DENY"})
+
+
+def compute_effective_routes(
+    *,
+    role_code: str,
+    effective_active: bool,
+    store_scope: str,
+    base_permissions: FrozenSet[str],
+    role_route_map: Optional[Dict[str, bool]] = None,
+    user_override_map: Optional[Dict[str, str]] = None,
+) -> Tuple[FrozenSet[str], Set[str]]:
+    """
+    Compute effective allowed route keys and any non-IT-locked view capabilities
+    implicitly required by explicit ALLOW route grants.
+
+    Precedence:
+    1. Inactive or UNASSIGNED -> empty (only onboarding-pending)
+    2. SUPER_ADMIN -> all routes (immutable anti-lockout)
+    3. Per-user override (DENY > ALLOW)
+    4. Role explicit route override (role_route_permissions)
+    5. Default fallback via route.default_cap in base_permissions
+    """
+    if not effective_active or str(store_scope or "").upper() == "UNASSIGNED":
+        return frozenset(), set()
+
+    if role_code == "SUPER_ADMIN":
+        return ALL_ROUTE_KEYS, set()
+
+    r_map = role_route_map or {}
+    u_map = user_override_map or {}
+    has_sys_admin = "system.admin" in base_permissions
+    allowed: Set[str] = set()
+    granted_view_caps: Set[str] = set()
+
+    for route in WEB_ROUTES:
+        u_eff = str(u_map.get(route.key) or "").upper()
+        explicit_allow = False
+        if u_eff == "DENY":
+            is_allowed = False
+        elif u_eff == "ALLOW":
+            if route.is_it_locked and not has_sys_admin:
+                is_allowed = False
+            else:
+                is_allowed = True
+                explicit_allow = True
+        elif route.key in r_map:
+            r_allow = bool(r_map[route.key])
+            if r_allow and route.is_it_locked and not has_sys_admin:
+                is_allowed = False
+            else:
+                is_allowed = r_allow
+                explicit_allow = r_allow
+        else:
+            is_allowed = route.default_cap in base_permissions
+
+        if is_allowed:
+            allowed.add(route.key)
+            if (
+                explicit_allow
+                and not route.is_it_locked
+                and route.default_cap not in IT_LOCKED_CAPABILITIES
+            ):
+                granted_view_caps.add(route.default_cap)
+
+    return frozenset(allowed), granted_view_caps
+
+
 def deterministic_role_id(role_code: str) -> str:
     """Return a stable 36-char UUIDv5 for a canonical seeded role code."""
     return str(uuid.uuid5(uuid.NAMESPACE_DNS, f"naman.rbac.role.{role_code}"))

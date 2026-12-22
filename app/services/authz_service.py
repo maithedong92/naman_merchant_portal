@@ -23,18 +23,32 @@ from app.core.exceptions import (
 )
 from app.core.rbac import (
     ALL_CAPABILITY_KEYS,
+    ALL_ROUTE_KEYS,
     CAPABILITY_MAP,
     IT_LOCKED_CAPABILITIES,
+    IT_LOCKED_ROUTES,
     ROLE_PRESET_MAP,
     ROLE_PRESETS,
     SENSITIVE_CAPABILITIES,
     ScopeMode,
+    VALID_ROUTE_OVERRIDE_EFFECTS,
+    WEB_ROUTES,
+    WEB_ROUTE_BY_PATH,
+    WEB_ROUTE_MAP,
+    compute_effective_routes,
     ensure_rbac_seeded,
     expand_implied_permissions,
     map_legacy_role_to_v2_code,
 )
 from app.models.channel import Channel
-from app.models.rbac import RbacAuditLog, Role, RolePermission, UserStore
+from app.models.rbac import (
+    RbacAuditLog,
+    Role,
+    RolePermission,
+    RoleRoutePermission,
+    UserRouteOverride,
+    UserStore,
+)
 from app.models.store import Store, StoreChannelMapping
 from app.models.user import RefreshToken, User, UserRole
 from app.services.poppies_channels import get_channel_family_codes
@@ -160,6 +174,8 @@ class EffectiveAuthContext:
     needs_scope_review: bool
     is_active: bool
     portal_disabled: bool
+    allowed_routes: Optional[FrozenSet[str]] = None
+    route_overrides: Tuple[Tuple[str, str], ...] = ()
 
     @property
     def scope_filter(self) -> StoreScopeFilter:
@@ -180,6 +196,19 @@ class EffectiveAuthContext:
         if cap.scope_mode == ScopeMode.GLOBAL_ONLY and self.store_scope != "ALL_STORES":
             return False
         return permission in self.permissions
+
+    def can_access_route(self, route_key_or_path: str) -> bool:
+        if not self.is_active or self.portal_disabled or self.store_scope == "UNASSIGNED":
+            return False
+        raw = str(route_key_or_path or "").strip()
+        route_def = WEB_ROUTE_MAP.get(raw) or WEB_ROUTE_BY_PATH.get(raw)
+        if route_def is None:
+            return False
+        if self.role_code == "SUPER_ADMIN":
+            return True
+        if self.allowed_routes is not None:
+            return route_def.key in self.allowed_routes
+        return self.can(route_def.default_cap)
 
     def can_any(self, *permissions: str) -> bool:
         return any(self.can(p) for p in permissions)
@@ -299,6 +328,12 @@ class EffectiveAuthContext:
         )
 
     def to_public_dict(self) -> Dict[str, Any]:
+        eff_routes = (
+            sorted(self.allowed_routes)
+            if self.allowed_routes is not None
+            else sorted(r.key for r in WEB_ROUTES if self.can_access_route(r.key))
+        )
+        eff_paths = [WEB_ROUTE_MAP[k].path for k in eff_routes if k in WEB_ROUTE_MAP]
         return {
             "user_id": self.user_id,
             "username": self.username,
@@ -307,6 +342,9 @@ class EffectiveAuthContext:
             "role_name_vi": self.role_name_vi,
             "role_rank": self.role_rank,
             "permissions": sorted(self.permissions),
+            "allowed_routes": eff_routes,
+            "allowed_route_paths": eff_paths,
+            "route_overrides": dict(self.route_overrides),
             "store_scope": self.store_scope,
             "allowed_stores": [dict(s) for s in self.allowed_stores],
             "allowed_store_codes": sorted(self.allowed_store_codes),
@@ -466,12 +504,35 @@ class AuthZService:
             if not raw_perms and role_code in ROLE_PRESET_MAP:
                 raw_perms = set(ROLE_PRESET_MAP[role_code].permissions)
             effective_active = bool(is_active and not portal_disabled and bool(role_obj.is_active))
-            permissions = expand_implied_permissions(raw_perms) if effective_active else frozenset()
+            base_perms = expand_implied_permissions(raw_perms) if effective_active else frozenset()
             raw_scope = str(getattr(user, "store_scope", None) or "UNASSIGNED").upper()
             if raw_scope not in ("ALL_STORES", "SELECTED_STORES", "UNASSIGNED"):
                 raw_scope = "UNASSIGNED"
             store_scope: Literal["ALL_STORES", "SELECTED_STORES", "UNASSIGNED"] = (
                 raw_scope if effective_active else "UNASSIGNED"  # type: ignore[assignment]
+            )
+            role_route_map = {
+                str(rr.route_key): bool(rr.is_allowed)
+                for rr in (_safe_loaded_attr(role_obj, "route_permissions", None) or [])
+                if getattr(rr, "route_key", None)
+            }
+            user_override_map = {
+                str(uo.route_key): str(uo.effect).upper()
+                for uo in (_safe_loaded_attr(user, "route_overrides", None) or [])
+                if getattr(uo, "route_key", None) and getattr(uo, "effect", None)
+            }
+            allowed_routes, granted_view_caps = compute_effective_routes(
+                role_code=role_code,
+                effective_active=effective_active,
+                store_scope=store_scope,
+                base_permissions=base_perms,
+                role_route_map=role_route_map,
+                user_override_map=user_override_map,
+            )
+            permissions = (
+                expand_implied_permissions(raw_perms | granted_view_caps)
+                if effective_active
+                else frozenset()
             )
             allowed_stores_list: List[Dict[str, Any]] = []
             allowed_ids: Set[str] = set()
@@ -523,6 +584,8 @@ class AuthZService:
                 needs_scope_review=needs_scope_review,
                 is_active=is_active,
                 portal_disabled=portal_disabled,
+                allowed_routes=allowed_routes,
+                route_overrides=tuple(sorted(user_override_map.items())),
             )
 
         return self._build_legacy_sync_context(
@@ -672,11 +735,15 @@ class AuthZService:
         if db is not None and (
             role_obj is None
             or _safe_loaded_attr(role_obj, "permissions", None) is None
+            or _safe_loaded_attr(role_obj, "route_permissions", None) is None
         ):
             try:
                 res = await db.execute(
                     select(Role)
-                    .options(selectinload(Role.permissions))
+                    .options(
+                        selectinload(Role.permissions),
+                        selectinload(Role.route_permissions),
+                    )
                     .where(Role.id == role_id)
                 )
                 fetched_role = res.scalar_one_or_none()
@@ -744,7 +811,7 @@ class AuthZService:
                 raw_perms.update(preset.permissions)
 
         effective_active = bool(is_active and not portal_disabled and role_is_active)
-        permissions = expand_implied_permissions(raw_perms) if effective_active else frozenset()
+        base_permissions = expand_implied_permissions(raw_perms) if effective_active else frozenset()
 
         raw_scope = str(getattr(user, "store_scope", None) or "UNASSIGNED").upper()
         if raw_scope not in ("ALL_STORES", "SELECTED_STORES", "UNASSIGNED"):
@@ -753,6 +820,58 @@ class AuthZService:
 
         if not effective_active:
             store_scope = "UNASSIGNED"
+
+        # Load role-level route overrides and per-user route overrides
+        role_route_map: Dict[str, bool] = {}
+        role_routes_rel = _safe_loaded_attr(role_obj, "route_permissions", None)
+        if role_routes_rel is not None:
+            for rr in role_routes_rel:
+                rk = getattr(rr, "route_key", None)
+                if rk:
+                    role_route_map[str(rk)] = bool(getattr(rr, "is_allowed", True))
+        elif db is not None:
+            try:
+                rr_res = await db.execute(
+                    select(RoleRoutePermission).where(RoleRoutePermission.role_id == role_id)
+                )
+                for rr in rr_res.scalars().all():
+                    if getattr(rr, "route_key", None):
+                        role_route_map[str(rr.route_key)] = bool(rr.is_allowed)
+            except Exception:
+                pass
+
+        user_override_map: Dict[str, str] = {}
+        user_overrides_rel = _safe_loaded_attr(user, "route_overrides", None)
+        if user_overrides_rel is not None:
+            for uo in user_overrides_rel:
+                rk = getattr(uo, "route_key", None)
+                eff = getattr(uo, "effect", None)
+                if rk and eff:
+                    user_override_map[str(rk)] = str(eff).upper()
+        elif db is not None:
+            try:
+                uo_res = await db.execute(
+                    select(UserRouteOverride).where(UserRouteOverride.user_id == user_id)
+                )
+                for uo in uo_res.scalars().all():
+                    if getattr(uo, "route_key", None) and getattr(uo, "effect", None):
+                        user_override_map[str(uo.route_key)] = str(uo.effect).upper()
+            except Exception:
+                pass
+
+        allowed_routes, granted_view_caps = compute_effective_routes(
+            role_code=role_code,
+            effective_active=effective_active,
+            store_scope=store_scope,
+            base_permissions=base_permissions,
+            role_route_map=role_route_map,
+            user_override_map=user_override_map,
+        )
+        permissions = (
+            expand_implied_permissions(raw_perms | granted_view_caps)
+            if effective_active
+            else frozenset()
+        )
 
         allowed_stores_list: List[Dict[str, Any]] = []
         allowed_ids: Set[str] = set()
@@ -835,6 +954,8 @@ class AuthZService:
             needs_scope_review=needs_scope_review,
             is_active=is_active,
             portal_disabled=portal_disabled,
+            allowed_routes=allowed_routes,
+            route_overrides=tuple(sorted(user_override_map.items())),
         )
 
     async def _resolve_legacy_fallback_context(
@@ -1557,15 +1678,17 @@ class AuthZService:
         actor_ctx: EffectiveAuthContext,
         role_code: str,
         permissions: List[str],
+        routes: Optional[Dict[str, bool]] = None,
         reason: Optional[str] = None,
         ip_address: Optional[str] = None,
         user_agent: Optional[str] = None,
     ) -> Dict[str, Any]:
         """
-        Q2 Option A: SUPER_ADMIN (system.admin) only toggles non-IT-locked operational capabilities.
+        Q2 Option A: SUPER_ADMIN (system.admin) only toggles non-IT-locked operational capabilities
+        and web route permissions.
         - 403 ROLE_IMMUTABLE on SUPER_ADMIN
-        - 403 CAPABILITY_IT_LOCKED if trying to grant/revoke system.admin or users.manage
-        - Bumps role.updated_at; Tier-2 hard session kill if any sensitive capability was revoked
+        - 403 CAPABILITY_IT_LOCKED if trying to grant/revoke system.admin, users.manage, or IT-locked routes
+        - Bumps role.updated_at; Tier-2 hard session kill if any sensitive capability or route was revoked
         - Atomic RbacAuditLog
         """
         actor_ctx.require_permission("system.admin")
@@ -1575,7 +1698,10 @@ class AuthZService:
         role_row = (
             await db.execute(
                 select(Role)
-                .options(selectinload(Role.permissions))
+                .options(
+                    selectinload(Role.permissions),
+                    selectinload(Role.route_permissions),
+                )
                 .where(Role.code == code_upper)
                 .with_for_update()
             )
@@ -1609,15 +1735,70 @@ class AuthZService:
         revoked_keys = old_effective - new_effective
         revoked_sensitive = sorted(revoked_keys & SENSITIVE_CAPABILITIES)
 
+        old_route_map = {
+            str(rr.route_key): bool(rr.is_allowed)
+            for rr in (role_row.route_permissions or [])
+        }
+        old_effective_routes, _ = compute_effective_routes(
+            role_code=role_row.code,
+            effective_active=bool(role_row.is_active),
+            store_scope="ALL_STORES",
+            base_permissions=old_effective,
+            role_route_map=old_route_map,
+        )
+
+        new_route_map: Dict[str, bool] = dict(old_route_map)
+        if routes is not None:
+            unknown_routes = sorted(set(routes.keys()) - ALL_ROUTE_KEYS)
+            if unknown_routes:
+                raise BadRequestError(f"Mã trang/route không hợp lệ: {', '.join(unknown_routes)}.")
+            has_sys_admin = "system.admin" in new_effective
+            cleaned_routes: Dict[str, bool] = {}
+            for rk, allow_flag in routes.items():
+                is_allow = bool(allow_flag)
+                if rk in IT_LOCKED_ROUTES and is_allow and not has_sys_admin:
+                    err = ForbiddenError(
+                        f"Trang '{rk}' bị khóa ở cấp quản trị IT (system.admin), không thể cấp cho vai trò {role_row.code}."
+                    )
+                    err.error_code = "CAPABILITY_IT_LOCKED"
+                    raise err
+                cleaned_routes[rk] = is_allow
+            new_route_map = cleaned_routes
+
+        new_effective_routes, _ = compute_effective_routes(
+            role_code=role_row.code,
+            effective_active=bool(role_row.is_active),
+            store_scope="ALL_STORES",
+            base_permissions=new_effective,
+            role_route_map=new_route_map,
+        )
+        revoked_routes = sorted(old_effective_routes - new_effective_routes)
+
         now_utc = datetime.now(timezone.utc)
         await db.execute(delete(RolePermission).where(RolePermission.role_id == role_row.id))
         await db.flush()
         for pk in sorted(requested_set):
             db.add(RolePermission(role_id=role_row.id, permission_key=pk, created_at=now_utc))
+
+        if routes is not None:
+            await db.execute(
+                delete(RoleRoutePermission).where(RoleRoutePermission.role_id == role_row.id)
+            )
+            await db.flush()
+            for rk in sorted(new_route_map.keys()):
+                db.add(
+                    RoleRoutePermission(
+                        role_id=role_row.id,
+                        route_key=rk,
+                        is_allowed=bool(new_route_map[rk]),
+                        updated_at=now_utc,
+                    )
+                )
+
         role_row.updated_at = now_utc
 
         killed_users_count = 0
-        if revoked_sensitive:
+        if revoked_sensitive or revoked_routes:
             killed_users_count = await self.bulk_kill_role_sessions(db, role_row.id, now=now_utc)
 
         await self.record_rbac_audit(
@@ -1627,11 +1808,19 @@ class AuthZService:
             target_id=str(role_row.id),
             target_label=role_row.code,
             action="ROLE_PERMISSIONS_UPDATED",
-            before_json={"permissions": sorted(current_direct_set), "effective": sorted(old_effective)},
+            before_json={
+                "permissions": sorted(current_direct_set),
+                "effective": sorted(old_effective),
+                "routes": old_route_map,
+                "effective_routes": sorted(old_effective_routes),
+            },
             after_json={
                 "permissions": sorted(requested_set),
                 "effective": sorted(new_effective),
+                "routes": new_route_map,
+                "effective_routes": sorted(new_effective_routes),
                 "revoked_sensitive": revoked_sensitive,
+                "revoked_routes": revoked_routes,
                 "sessions_killed": killed_users_count,
             },
             reason=reason,
@@ -1643,8 +1832,221 @@ class AuthZService:
             "role_code": role_row.code,
             "permissions": sorted(requested_set),
             "effective_permissions": sorted(new_effective),
+            "route_overrides": new_route_map,
+            "effective_routes": sorted(new_effective_routes),
             "revoked_sensitive": revoked_sensitive,
+            "revoked_routes": revoked_routes,
             "sessions_killed": killed_users_count,
+            "updated_at": now_utc.isoformat(),
+        }
+
+    async def update_role_routes(
+        self,
+        db: AsyncSession,
+        *,
+        actor_ctx: EffectiveAuthContext,
+        role_code: str,
+        routes: Dict[str, bool],
+        reason: Optional[str] = None,
+        ip_address: Optional[str] = None,
+        user_agent: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """Update explicit web route permissions for a Role without modifying its capability list."""
+        actor_ctx.require_permission("system.admin")
+        await ensure_rbac_seeded(db)
+
+        code_upper = role_code.strip().upper()
+        role_row = (
+            await db.execute(
+                select(Role)
+                .options(selectinload(Role.permissions))
+                .where(Role.code == code_upper)
+            )
+        ).scalar_one_or_none()
+        if role_row is None:
+            raise NotFoundError("Role", code_upper)
+        current_perms = sorted({rp.permission_key for rp in (role_row.permissions or [])})
+        return await self.update_role_permissions(
+            db,
+            actor_ctx=actor_ctx,
+            role_code=code_upper,
+            permissions=current_perms,
+            routes=routes,
+            reason=reason,
+            ip_address=ip_address,
+            user_agent=user_agent,
+        )
+
+    async def get_user_route_overrides(
+        self,
+        db: AsyncSession,
+        *,
+        target_user_id: str,
+    ) -> Dict[str, Any]:
+        user = (
+            await db.execute(
+                select(User)
+                .options(
+                    selectinload(User.rbac_role).selectinload(Role.permissions),
+                    selectinload(User.rbac_role).selectinload(Role.route_permissions),
+                    selectinload(User.route_overrides),
+                    selectinload(User.assigned_stores).selectinload(UserStore.store),
+                )
+                .where(User.id == target_user_id)
+            )
+        ).scalar_one_or_none()
+        if user is None:
+            raise NotFoundError("User", target_user_id)
+        ctx = await self.resolve_context(user, db)
+        overrides = {
+            str(uo.route_key): str(uo.effect).upper()
+            for uo in (user.route_overrides or [])
+        }
+        return {
+            "user_id": str(user.id),
+            "username": user.username,
+            "role_code": ctx.role_code,
+            "store_scope": ctx.store_scope,
+            "overrides": overrides,
+            "effective_routes": sorted(ctx.allowed_routes or ()),
+        }
+
+    async def update_user_route_overrides(
+        self,
+        db: AsyncSession,
+        *,
+        actor_ctx: EffectiveAuthContext,
+        target_user_id: str,
+        overrides: Dict[str, Optional[str]],
+        reason: Optional[str] = None,
+        ip_address: Optional[str] = None,
+        user_agent: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """
+        Set per-user web route overrides (`ALLOW` | `DENY` | `INHERIT`/None).
+        - Requires `users.manage` and Strict Dominance (`actor.role_rank > target.role_rank`).
+        - Rejects mutating SUPER_ADMIN (`403 ROLE_IMMUTABLE`).
+        - Rejects `ALLOW` on IT-locked routes unless target has `system.admin` (`403 CAPABILITY_IT_LOCKED`).
+        - Bumps `user.authz_version`, kills sessions if any route is newly denied, records RbacAuditLog.
+        """
+        actor_ctx.require_permission("users.manage")
+        target_user = (
+            await db.execute(
+                select(User)
+                .options(
+                    selectinload(User.rbac_role).selectinload(Role.permissions),
+                    selectinload(User.rbac_role).selectinload(Role.route_permissions),
+                    selectinload(User.route_overrides),
+                    selectinload(User.assigned_stores).selectinload(UserStore.store),
+                )
+                .where(User.id == target_user_id)
+                .with_for_update()
+            )
+        ).scalar_one_or_none()
+        if target_user is None:
+            raise NotFoundError("User", target_user_id)
+
+        target_ctx_before = await self.resolve_context(target_user, db)
+        if target_ctx_before.role_code == "SUPER_ADMIN":
+            err = ForbiddenError("Không thể ghi đè route riêng cho tài khoản SUPER_ADMIN.")
+            err.error_code = "ROLE_IMMUTABLE"
+            raise err
+
+        if not actor_ctx.can("system.admin") and actor_ctx.role_rank <= target_ctx_before.role_rank:
+            raise ForbiddenError(
+                f"Không đủ thứ bậc để chỉnh sửa phân quyền route cho tài khoản có vai trò ngang hoặc cao hơn ({target_ctx_before.role_code})."
+            )
+
+        unknown_routes = sorted(set(overrides.keys()) - ALL_ROUTE_KEYS)
+        if unknown_routes:
+            raise BadRequestError(f"Mã trang/route không hợp lệ: {', '.join(unknown_routes)}.")
+
+        has_sys_admin = "system.admin" in target_ctx_before.permissions
+
+        cleaned_overrides: Dict[str, str] = {}
+        for rk, raw_eff in overrides.items():
+            eff = str(raw_eff or "").strip().upper()
+            if not eff or eff == "INHERIT":
+                continue
+            if eff not in VALID_ROUTE_OVERRIDE_EFFECTS:
+                raise BadRequestError(
+                    f"Trạng thái ghi đè '{raw_eff}' cho route '{rk}' không hợp lệ (chỉ nhận ALLOW, DENY hoặc INHERIT)."
+                )
+            if eff == "ALLOW" and rk in IT_LOCKED_ROUTES and not has_sys_admin:
+                err = ForbiddenError(
+                    f"Trang '{rk}' bị khóa ở cấp quản trị IT (system.admin), không thể mở riêng cho tài khoản '{target_user.username}'."
+                )
+                err.error_code = "CAPABILITY_IT_LOCKED"
+                raise err
+            cleaned_overrides[rk] = eff
+
+        before_map = {
+            str(uo.route_key): str(uo.effect).upper()
+            for uo in (
+                await db.execute(
+                    select(UserRouteOverride).where(UserRouteOverride.user_id == target_user.id)
+                )
+            ).scalars().all()
+        }
+
+        now_utc = datetime.now(timezone.utc)
+        await db.execute(
+            delete(UserRouteOverride).where(UserRouteOverride.user_id == target_user.id)
+        )
+        await db.flush()
+        for rk, eff in sorted(cleaned_overrides.items()):
+            db.add(
+                UserRouteOverride(
+                    user_id=str(target_user.id),
+                    route_key=rk,
+                    effect=eff,
+                    updated_at=now_utc,
+                    updated_by=actor_ctx.user_id,
+                )
+            )
+
+        target_user.authz_version = int(getattr(target_user, "authz_version", 1) or 1) + 1
+        target_user.updated_at = now_utc
+
+        # Reload overrides & evaluate whether any previously accessible route was revoked
+        await db.flush()
+        await db.refresh(target_user, attribute_names=["route_overrides"])
+        target_ctx_after = await self.resolve_context(target_user, db)
+
+        before_routes = set(target_ctx_before.allowed_routes or ())
+        after_routes = set(target_ctx_after.allowed_routes or ())
+        revoked_routes = sorted(before_routes - after_routes)
+        if revoked_routes:
+            await self.kill_user_sessions(db, target_user, now=now_utc)
+
+        await self.record_rbac_audit(
+            db,
+            actor_ctx=actor_ctx,
+            target_type="USER",
+            target_id=str(target_user.id),
+            target_label=target_user.username,
+            action="USER_ROUTE_OVERRIDES_UPDATED",
+            before_json={
+                "overrides": before_map,
+                "effective_routes": sorted(before_routes),
+            },
+            after_json={
+                "overrides": cleaned_overrides,
+                "effective_routes": sorted(after_routes),
+                "revoked_routes": revoked_routes,
+            },
+            reason=reason,
+            ip_address=ip_address,
+            user_agent=user_agent,
+        )
+        await db.commit()
+        return {
+            "user_id": str(target_user.id),
+            "username": target_user.username,
+            "overrides": cleaned_overrides,
+            "effective_routes": sorted(after_routes),
+            "revoked_routes": revoked_routes,
+            "authz_version": target_user.authz_version,
             "updated_at": now_utc.isoformat(),
         }
 
@@ -1657,7 +2059,10 @@ class AuthZService:
         roles = (
             await db.execute(
                 select(Role)
-                .options(selectinload(Role.permissions))
+                .options(
+                    selectinload(Role.permissions),
+                    selectinload(Role.route_permissions),
+                )
                 .order_by(Role.role_rank.desc(), Role.code.asc())
             )
         ).scalars().all()
@@ -1673,6 +2078,18 @@ class AuthZService:
         for r in roles:
             direct = sorted({rp.permission_key for rp in (r.permissions or [])})
             effective = sorted(expand_implied_permissions(direct))
+            route_overrides = {
+                str(rr.route_key): bool(rr.is_allowed)
+                for rr in (r.route_permissions or [])
+                if getattr(rr, "route_key", None)
+            }
+            eff_routes, _ = compute_effective_routes(
+                role_code=r.code,
+                effective_active=True,
+                store_scope="ALL_STORES",
+                base_permissions=frozenset(effective),
+                role_route_map=route_overrides,
+            )
             role_items.append(
                 {
                     "id": str(r.id),
@@ -1687,6 +2104,8 @@ class AuthZService:
                     "default_route": r.default_route,
                     "permissions": direct,
                     "effective_permissions": effective,
+                    "route_overrides": route_overrides,
+                    "effective_routes": sorted(eff_routes),
                     "active_users_count": user_counts.get(str(r.id), 0),
                     "updated_at": r.updated_at.isoformat() if r.updated_at else None,
                 }
@@ -1705,7 +2124,20 @@ class AuthZService:
             }
             for c in CAPABILITY_MAP.values()
         ]
-        return {"roles": role_items, "capabilities": capabilities}
+        routes_meta = [
+            {
+                "key": rt.key,
+                "path": rt.path,
+                "label_vi": rt.label_vi,
+                "description_vi": rt.description_vi,
+                "group": rt.group,
+                "group_label_vi": rt.group_label_vi,
+                "default_cap": rt.default_cap,
+                "is_it_locked": rt.is_it_locked,
+            }
+            for rt in WEB_ROUTES
+        ]
+        return {"roles": role_items, "capabilities": capabilities, "routes": routes_meta}
 
     async def get_users_summary(self, db: AsyncSession) -> Dict[str, int]:
         total = int((await db.execute(select(func.count(User.id)))).scalar() or 0)

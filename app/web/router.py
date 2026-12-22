@@ -15,7 +15,7 @@ from app.core.config import get_settings
 from app.core.database import get_optional_db
 from app.core.exceptions import UnauthorizedError
 from app.core.security import decode_token
-from app.models.rbac import UserStore
+from app.models.rbac import Role, UserStore
 from app.models.user import User
 from app.services.authz_service import EffectiveAuthContext, authz_service
 
@@ -57,8 +57,10 @@ async def _get_authenticated_web_user(
             select(User)
             .options(
                 selectinload(User.store),
-                selectinload(User.rbac_role),
+                selectinload(User.rbac_role).selectinload(Role.permissions),
+                selectinload(User.rbac_role).selectinload(Role.route_permissions),
                 selectinload(User.assigned_stores).selectinload(UserStore.store),
+                selectinload(User.route_overrides),
             )
             .where(User.id == user_id)
         )
@@ -144,16 +146,19 @@ async def _resolve_web_authz(
 
 
 _FALLBACK_LANDING_CANDIDATES = (
-    ("/admin", "channels.view"),
-    ("/admin/orders", "orders.view"),
-    ("/admin/inventory", "inventory.view"),
-    ("/admin/reports", "reports.view_operational"),
-    ("/admin/promotions", "promotions.view"),
-    ("/admin/users", "users.view"),
-    ("/admin/system-status", "system.view_health"),
+    ("/admin", "route.admin_dashboard", "channels.view"),
+    ("/admin/orders", "route.orders", "orders.view"),
+    ("/admin/inventory", "route.inventory", "inventory.view"),
+    ("/admin/stock-check", "route.stock_check", "inventory.cross_channel_inspect"),
+    ("/admin/reports", "route.reports", "reports.view_operational"),
+    ("/admin/promotions", "route.promotions", "promotions.view"),
+    ("/admin/users", "route.users", "users.view"),
+    ("/system-status", "route.system_status", "system.view_health"),
+    ("/admin/backup-monitor", "route.backup_monitor", "system.admin"),
+    ("/admin/haravan-decoy", "route.haravan_decoy", "system.admin"),
 )
 
-_ROUTE_REQUIRED_CAP_MAP = dict(_FALLBACK_LANDING_CANDIDATES)
+_ROUTE_KEY_BY_PATH = {path: rkey for path, rkey, _ in _FALLBACK_LANDING_CANDIDATES}
 
 
 def _resolve_landing_route(
@@ -161,16 +166,16 @@ def _resolve_landing_route(
     *,
     exclude_path: Optional[str] = None,
 ) -> Optional[str]:
-    """Resolve a permitted landing route, preventing self-redirect loops when a role's default capability is revoked."""
+    """Resolve a permitted landing route, preventing self-redirect loops when a role/user route is revoked."""
     if ctx.store_scope == "UNASSIGNED":
         return "/admin/onboarding-pending"
     preferred = ctx.default_route or "/admin/orders"
     if preferred != exclude_path:
-        req_cap = _ROUTE_REQUIRED_CAP_MAP.get(preferred)
-        if req_cap is None or ctx.can(req_cap):
+        rkey = _ROUTE_KEY_BY_PATH.get(preferred)
+        if rkey is None or ctx.can_access_route(rkey):
             return preferred
-    for route, req_cap in _FALLBACK_LANDING_CANDIDATES:
-        if route != exclude_path and ctx.can(req_cap):
+    for route, rkey, _ in _FALLBACK_LANDING_CANDIDATES:
+        if route != exclude_path and ctx.can_access_route(rkey):
             return route
     return None
 
@@ -182,6 +187,7 @@ async def _render_protected_page(
     active_page: str,
     required_caps: Iterable[str] = (),
     *,
+    route_key: Optional[str] = None,
     extra_context: Optional[dict] = None,
 ) -> HTMLResponse | RedirectResponse:
     """
@@ -189,10 +195,10 @@ async def _render_protected_page(
     1. Authenticate cookie -> 302 /admin/login?redirect=...
     2. Resolve EffectiveAuthContext -> attach X-Authz-Version
     3. UNASSIGNED store_scope -> 302 /admin/onboarding-pending
-    4. Required capability check:
-       - /admin -> 302 ctx.default_route
+    4. Route & capability check:
+       - /admin -> 302 ctx.default_route / permitted fallback
        - explicit protected route -> HTTP 403 HTML
-    5. Inject current_user, auth_ctx, can into Jinja context.
+    5. Inject current_user, auth_ctx, can, can_route into Jinja context.
     """
     user = await _get_authenticated_web_user(request, db)
     if not user:
@@ -208,7 +214,12 @@ async def _render_protected_page(
         )
 
     caps_tuple = tuple(required_caps)
-    if caps_tuple and not any(ctx.can(cap) for cap in caps_tuple):
+    if route_key:
+        allowed_page = ctx.can_access_route(route_key)
+    else:
+        allowed_page = (not caps_tuple) or any(ctx.can(cap) for cap in caps_tuple)
+
+    if not allowed_page:
         if request.url.path == "/admin":
             fallback = _resolve_landing_route(ctx, exclude_path="/admin")
             if fallback and fallback != request.url.path:
@@ -217,7 +228,7 @@ async def _render_protected_page(
                     status_code=302,
                     headers=NO_STORE_HEADERS,
                 )
-        return _render_forbidden_html(ctx, caps_tuple)
+        return _render_forbidden_html(ctx, (route_key,) if route_key else caps_tuple)
 
     template_ctx = {
         "request": request,
@@ -225,6 +236,7 @@ async def _render_protected_page(
         "current_user": user,
         "auth_ctx": ctx.to_public_dict(),
         "can": ctx.can,
+        "can_route": ctx.can_access_route,
         "app_name": settings.APP_NAME,
         "app_version": settings.APP_VERSION,
         "environment": settings.ENVIRONMENT,
@@ -297,6 +309,7 @@ async def admin_dashboard(
         "admin_dashboard.html",
         "dashboard",
         required_caps=("channels.view",),
+        route_key="route.admin_dashboard",
         extra_context={"debug": settings.DEBUG},
     )
 
@@ -314,6 +327,7 @@ async def system_status_page(
         "system_status.html",
         "system_status",
         required_caps=("system.view_health",),
+        route_key="route.system_status",
     )
 
 
@@ -330,6 +344,7 @@ async def backup_monitor_page(
         "backup_monitor.html",
         "backup_monitor",
         required_caps=("system.admin",),
+        route_key="route.backup_monitor",
     )
 
 
@@ -346,6 +361,7 @@ async def backup_gdrive_guide_page(
         "backup_gdrive_guide.html",
         "backup_monitor",
         required_caps=("system.admin",),
+        route_key="route.backup_monitor",
     )
 
 
@@ -362,6 +378,7 @@ async def orders_dispatch_page(
         "orders.html",
         "orders",
         required_caps=("orders.view",),
+        route_key="route.orders",
     )
 
 
@@ -378,6 +395,7 @@ async def reports_analytics_page(
         "reports.html",
         "reports",
         required_caps=("reports.view_operational",),
+        route_key="route.reports",
     )
 
 
@@ -394,6 +412,7 @@ async def inventory_page(
         "inventory.html",
         "inventory",
         required_caps=("inventory.view",),
+        route_key="route.inventory",
     )
 
 
@@ -410,6 +429,7 @@ async def cross_channel_stock_check_page(
         "stock_check.html",
         "inventory",
         required_caps=("inventory.cross_channel_inspect",),
+        route_key="route.stock_check",
     )
 
 
@@ -426,6 +446,7 @@ async def promotions_page(
         "promotions.html",
         "promotions",
         required_caps=("promotions.view",),
+        route_key="route.promotions",
     )
 
 
@@ -442,6 +463,7 @@ async def users_management_page(
         "users.html",
         "users",
         required_caps=("users.view",),
+        route_key="route.users",
     )
 
 
@@ -458,6 +480,7 @@ async def haravan_decoy_page(
         "haravan_decoy.html",
         "haravan_decoy",
         required_caps=("system.admin",),
+        route_key="route.haravan_decoy",
     )
 
 
