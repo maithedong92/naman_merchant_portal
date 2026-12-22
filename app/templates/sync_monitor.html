@@ -308,7 +308,10 @@
                     <td class="py-2.5 px-3 text-right font-mono font-bold text-emerald-700">${smFmtVnd(it.expected_price)}</td>
                     <td class="py-2.5 px-3 text-right font-mono font-bold text-slate-800">${diffSign}${smFmtVnd(it.diff_vnd)} <span class="text-[10px] text-slate-500">(${diffSign}${it.diff_pct}%)</span></td>
                     <td class="py-2.5 px-3">
-                        <div>${smSourceBadge(it.error_source, it.error_source)}</div>
+                        <div class="flex flex-wrap items-center gap-1">
+                            ${smSourceBadge(it.error_source, it.error_source)}
+                            ${(it.forced_oos || it.error_source === 'PLATFORM_PROMO_LOCK') ? '<span class="inline-flex px-2 py-0.5 rounded-md border bg-rose-50 text-rose-700 border-rose-200 font-bold text-[10px]">Tự chuyển hết hàng (tồn=0) khi khóa giá</span>' : ''}
+                        </div>
                         <div class="text-[11px] text-slate-600 mt-0.5">${escapeHtml(it.reason_vi || '')}</div>
                     </td>
                     <td class="py-2.5 px-3 text-right whitespace-nowrap">

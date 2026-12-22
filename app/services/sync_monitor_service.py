@@ -21,7 +21,7 @@ logger = logging.getLogger("naman_portal.sync_monitor")
 ERROR_SOURCE_META: Dict[str, Dict[str, str]] = {
     "PLATFORM_PROMO_LOCK": {
         "label_vi": "Sàn khóa sửa giá do đang chạy CTKM",
-        "suggestion_vi": "Gỡ SKU khỏi chương trình khuyến mãi đang chạy trên sàn hoặc chờ hết CTKM rồi đẩy lại giá.",
+        "suggestion_vi": "UMP đã tự động chuyển SKU sang HẾT HÀNG (tồn = 0) để bảo vệ giá cho tới khi CTKM kết thúc và đồng bộ giá thành công.",
     },
     "PLATFORM_PRODUCT_LOCK": {
         "label_vi": "Sàn tạm khóa chỉnh sửa sản phẩm",
@@ -167,6 +167,99 @@ def classify_sync_error(
         ERROR_SOURCE_META["UMP_ADAPTER_ERROR"]["label_vi"],
         ErrorSeverity.ERROR,
     )
+
+
+def is_promo_price_lock_error(error_text: Optional[str]) -> bool:
+    """True when the error indicates the platform rejected a price update due to an active promotion."""
+    if not error_text:
+        return False
+    src, _, _ = classify_sync_error(error_text)
+    return src == "PLATFORM_PROMO_LOCK"
+
+
+def _promo_lock_key(channel_code: str, shop_id: Optional[str]) -> str:
+    ch = str(channel_code or "").strip().upper()
+    sid = str(shop_id or "default").strip() or "default"
+    return f"{ch}:{sid}"
+
+
+def get_promo_price_lock(
+    prod_obj: Any,
+    channel_code: str,
+    shop_id: Optional[str],
+) -> Optional[Dict[str, Any]]:
+    """Return active promo-price-lock OOS hold metadata for `(channel_code, shop_id)` if present."""
+    if prod_obj is None:
+        return None
+    meta = getattr(prod_obj, "metadata_json", None)
+    if not isinstance(meta, dict):
+        return None
+    locks = meta.get("promo_price_lock_oos")
+    if not isinstance(locks, dict):
+        return None
+    entry = locks.get(_promo_lock_key(channel_code, shop_id))
+    return dict(entry) if isinstance(entry, dict) else None
+
+
+def set_promo_price_lock(
+    prod_obj: Any,
+    channel_code: str,
+    shop_id: Optional[str],
+    *,
+    target_price: Optional[float],
+    reason: str,
+) -> bool:
+    """Persist promo-price-lock OOS hold on `Product.metadata_json` so stock stays 0 until price sync succeeds."""
+    if prod_obj is None:
+        return False
+    from sqlalchemy.orm.attributes import flag_modified
+
+    meta = dict(getattr(prod_obj, "metadata_json", None) or {})
+    locks = dict(meta.get("promo_price_lock_oos") or {})
+    locks[_promo_lock_key(channel_code, shop_id)] = {
+        "target_price": float(round(float(target_price))) if target_price is not None else None,
+        "locked_at": datetime.now(timezone.utc).isoformat(),
+        "reason": str(reason or "PLATFORM_PROMO_LOCK")[:300],
+    }
+    meta["promo_price_lock_oos"] = locks
+    prod_obj.metadata_json = meta
+    try:
+        flag_modified(prod_obj, "metadata_json")
+    except Exception:
+        pass
+    return True
+
+
+def clear_promo_price_lock(
+    prod_obj: Any,
+    channel_code: str,
+    shop_id: Optional[str],
+) -> bool:
+    """Clear promo-price-lock OOS hold once price synchronization succeeds."""
+    if prod_obj is None:
+        return False
+    meta = getattr(prod_obj, "metadata_json", None)
+    if not isinstance(meta, dict):
+        return False
+    locks = meta.get("promo_price_lock_oos")
+    key = _promo_lock_key(channel_code, shop_id)
+    if not isinstance(locks, dict) or key not in locks:
+        return False
+    from sqlalchemy.orm.attributes import flag_modified
+
+    new_meta = dict(meta)
+    new_locks = dict(locks)
+    new_locks.pop(key, None)
+    if new_locks:
+        new_meta["promo_price_lock_oos"] = new_locks
+    else:
+        new_meta.pop("promo_price_lock_oos", None)
+    prod_obj.metadata_json = new_meta
+    try:
+        flag_modified(prod_obj, "metadata_json")
+    except Exception:
+        pass
+    return True
 
 
 def _normalize_module_for_incident(channel_code: str) -> str:

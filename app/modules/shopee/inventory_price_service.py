@@ -787,13 +787,16 @@ class ShopeeCatalogPriceStockService:
             preview_rows: List[Dict[str, Any]] = []
             unchanged_count = 0
 
+            from app.services.sync_monitor_service import get_promo_price_lock
+
             for m in mappings:
                 prod = prod_by_id.get(str(m.product_id))
                 if prod is None or not prod.sku:
                     continue
                 sku = str(prod.sku).strip()
                 cpm = cpm_by_pid.get(str(prod.id))
-                is_enabled = bool(prod.is_active) and (True if cpm is None else bool(cpm.is_enabled))
+                is_promo_locked = get_promo_price_lock(prod, "SHOPEE", sid) is not None
+                is_enabled = bool(prod.is_active) and (True if cpm is None else bool(cpm.is_enabled)) and (not is_promo_locked)
                 conv_rate = normalize_conversion_rate(getattr(prod, "conversion_rate", 1.0))
 
                 seller_stock_entries: List[Dict[str, Any]] = []
@@ -1035,18 +1038,22 @@ class ShopeeCatalogPriceStockService:
                 ).scalars().all()
                 cpm_by_pid = {str(c.product_id): c for c in cpms}
 
+            from app.services.sync_monitor_service import (
+                clear_promo_price_lock,
+                is_promo_price_lock_error,
+                set_promo_price_lock,
+            )
+
             by_item: Dict[int, List[Tuple[ShopeeItemMapping, float]]] = {}
             preview_rows: List[Dict[str, Any]] = []
             blocked_anomalies: List[Dict[str, Any]] = []
+            promo_locked_drifted: List[Tuple[ShopeeItemMapping, Product, float]] = []
             skipped_promo_locked = 0
             unchanged_count = 0
 
             for m in mappings:
                 prod = prod_by_id.get(str(m.product_id))
                 if prod is None or not prod.sku:
-                    continue
-                if bool(m.has_ongoing_promotion):
-                    skipped_promo_locked += 1
                     continue
 
                 cpm = cpm_by_pid.get(str(prod.id))
@@ -1057,6 +1064,17 @@ class ShopeeCatalogPriceStockService:
                 )
                 conv_rate = normalize_conversion_rate(getattr(prod, "conversion_rate", 1.0))
                 target_price = float(round(float(raw_price or 0.0) * conv_rate))
+
+                if bool(m.has_ongoing_promotion):
+                    skipped_promo_locked += 1
+                    cur_p = m.current_shopee_price
+                    if (
+                        target_price >= float(MIN_SAFE_CHANNEL_PRICE_VND)
+                        and cur_p is not None
+                        and abs(target_price - round(float(cur_p))) >= 1
+                    ):
+                        promo_locked_drifted.append((m, prod, target_price))
+                    continue
 
                 # Guardrail 1: Minimum safe floor (1,000 VND)
                 if target_price < float(MIN_SAFE_CHANNEL_PRICE_VND):
@@ -1093,6 +1111,7 @@ class ShopeeCatalogPriceStockService:
 
                 if not force_all and cur_price is not None and abs(target_price - round(float(cur_price))) < 1:
                     unchanged_count += 1
+                    clear_promo_price_lock(prod, "SHOPEE", sid)
                     continue
 
                 by_item.setdefault(int(m.item_id), []).append((m, target_price))
@@ -1124,6 +1143,37 @@ class ShopeeCatalogPriceStockService:
             errors: List[Dict[str, Any]] = []
             now_utc = datetime.now(timezone.utc)
 
+            forced_oos_count = 0
+
+            async def _force_shopee_mall_oos(m_obj: ShopeeItemMapping, p_obj: Optional[Product], target_p: float, reason_text: str) -> bool:
+                nonlocal forced_oos_count
+                set_promo_price_lock(p_obj, "SHOPEE", sid, target_price=target_p, reason=reason_text)
+                try:
+                    oos_entry: Dict[str, Any] = {"stock": 0}
+                    if setting.default_location_id:
+                        oos_entry["location_id"] = str(setting.default_location_id).strip()
+                    await self.client.update_stock(
+                        int(m_obj.item_id),
+                        [{"model_id": int(m_obj.model_id), "seller_stock": [oos_entry]}],
+                        shop_id=sid,
+                    )
+                    m_obj.current_shopee_stock = 0
+                    m_obj.last_pushed_stock = 0
+                    forced_oos_count += 1
+                    return True
+                except Exception as oos_ex:
+                    logger.warning(f"Shopee Mall OOS hold update_stock failed for item {m_obj.item_id}: {oos_ex}")
+                    return False
+
+            if not effective_dry_run and promo_locked_drifted:
+                for m_lock, p_lock, t_price in promo_locked_drifted:
+                    reason_txt = (
+                        f"Cannot update price because ongoing promotion is active on Shopee Mall "
+                        f"(live={m_lock.current_shopee_price}, target={t_price})"
+                    )
+                    await _force_shopee_mall_oos(m_lock, p_lock, t_price, reason_txt)
+                    m_lock.last_sync_error = reason_txt[:500]
+
             if not effective_dry_run and by_item:
                 for item_id, entries in by_item.items():
                     price_list_payload = [
@@ -1141,12 +1191,23 @@ class ShopeeCatalogPriceStockService:
                                 )
 
                         for m, price_val in entries:
+                            p_obj = prod_by_id.get(str(m.product_id))
                             err_msg = fail_by_model.get(int(m.model_id))
                             if err_msg:
+                                did_oos = False
+                                if is_promo_price_lock_error(err_msg):
+                                    did_oos = await _force_shopee_mall_oos(m, p_obj, price_val, err_msg)
                                 failed_count += 1
                                 m.last_sync_status = "FAILED"
                                 m.last_sync_error = err_msg[:500]
-                                errors.append({"item_id": item_id, "model_id": int(m.model_id), "sku": m.matched_sku, "error": err_msg})
+                                errors.append({
+                                    "item_id": item_id,
+                                    "model_id": int(m.model_id),
+                                    "sku": m.matched_sku,
+                                    "expected_price": price_val,
+                                    "forced_oos": did_oos,
+                                    "error": err_msg,
+                                })
                             else:
                                 pushed_count += 1
                                 m.current_shopee_price = float(price_val)
@@ -1154,13 +1215,25 @@ class ShopeeCatalogPriceStockService:
                                 m.last_pushed_at = now_utc
                                 m.last_sync_status = "SUCCESS"
                                 m.last_sync_error = None
+                                clear_promo_price_lock(p_obj, "SHOPEE", sid)
                     except Exception as ex:
                         err_text = str(ex)[:500]
-                        for m, _ in entries:
+                        is_plock = is_promo_price_lock_error(err_text)
+                        for m, price_val in entries:
+                            p_obj = prod_by_id.get(str(m.product_id))
+                            did_oos = False
+                            if is_plock:
+                                did_oos = await _force_shopee_mall_oos(m, p_obj, price_val, err_text)
                             failed_count += 1
                             m.last_sync_status = "FAILED"
                             m.last_sync_error = err_text
-                        errors.append({"item_id": item_id, "error": err_text})
+                            errors.append({
+                                "item_id": item_id,
+                                "model_id": int(m.model_id),
+                                "sku": m.matched_sku,
+                                "forced_oos": did_oos,
+                                "error": err_text,
+                            })
 
                 setting.last_price_sync_at = now_utc
                 setting.last_error = errors[0]["error"] if errors else None
@@ -1223,6 +1296,11 @@ class ShopeeCatalogPriceStockService:
                         summary_message=(
                             f"Shopee Mall sync giá: {pushed_count} OK, {failed_count} lỗi API, "
                             f"{len(blocked_anomalies)} chặn bất thường"
+                            + (
+                                f" · Đã tự chuyển hết hàng (tồn=0) {forced_oos_count} SKU do sàn khóa giá CTKM."
+                                if forced_oos_count > 0
+                                else ""
+                            )
                         ),
                         root_cause_detail=err_msg,
                         error_source="UMP_PRICE_GUARD" if (blocked_anomalies and not errors) else None,
@@ -1243,6 +1321,7 @@ class ShopeeCatalogPriceStockService:
                 "blocked_anomalies": len(blocked_anomalies),
                 "blocked_samples": blocked_anomalies[:50],
                 "skipped_promo_locked": skipped_promo_locked,
+                "forced_oos_count": forced_oos_count,
                 "failed": failed_count,
                 "errors": errors[:50],
                 "preview": preview_rows,

@@ -440,3 +440,251 @@ def test_scan_shopeemart_price_drift_handles_orm_channel_product_mapping():
 
     asyncio.run(_run())
 
+
+def test_shopeemart_promo_price_lock_forces_oos_holds_stock_zero_and_auto_restores_on_unlock():
+    """
+    End-to-end lifecycle for PLATFORM_PROMO_LOCK OOS guard on ShopeeMart:
+    1. Price push fails with promo lock -> immediately pushes stock=0 & persists promo_price_lock_oos.
+    2. Subsequent stock-only sync (available_stock=20) retries price FIRST -> still locked -> holds stock=0 (never restores 20!).
+    3. Promo ends & next sync retries price -> update_price succeeds -> clears lock & restores stock=20 automatically!
+    """
+    from app.models.channel import Channel
+    from app.models.product import ChannelProductMapping, Product
+    from app.modules.shopeemart.adapter import ShopeeMartChannelAdapter
+    from app.modules.shopeemart.service import shopeemart_client
+    from app.services.channel_service import channel_service
+    from app.services.sync_monitor_service import get_promo_price_lock
+
+    async def _run():
+        engine = create_async_engine("sqlite+aiosqlite:///:memory:")
+        async with engine.begin() as conn:
+            await conn.run_sync(
+                lambda sync_conn: Base.metadata.create_all(
+                    sync_conn,
+                    tables=[
+                        Channel.__table__,
+                        Product.__table__,
+                        ChannelProductMapping.__table__,
+                        ChannelSyncEvent.__table__,
+                        OperationalErrorLog.__table__,
+                    ],
+                )
+            )
+        factory = async_sessionmaker(engine, class_=AsyncSession, expire_on_commit=False)
+        try:
+            async with factory() as db:
+                ch = Channel(id="ch-sm-lock", code="SHOPEEMART", name="ShopeeMart", is_active=True)
+                prod = Product(
+                    id="prod-promo-lock",
+                    sku="290024798000",
+                    name="Rượu vang Odfjell",
+                    base_price=864900.0,
+                    conversion_rate=1.0,
+                    is_active=True,
+                    metadata_json={"shopee_items_by_shop": {"1925850296": 58172230962}},
+                )
+                db.add_all([ch, prod])
+                await db.commit()
+
+                adapter = ShopeeMartChannelAdapter()
+                stock_calls = []
+
+                async def _fake_update_stock(*, shop_id, item_id, stock_list, **kwargs):
+                    stock_calls.append({"shop_id": shop_id, "item_id": item_id, "stock": stock_list[0]["seller_stock"][0]["stock"]})
+                    return {"error": "", "response": {}}
+
+                promo_err = RuntimeError(
+                    "product.error_update_price_fail: Cannot update price for variation because the product has promotion"
+                )
+
+                with (
+                    patch.object(channel_service, "is_feature_enabled", new=AsyncMock(return_value=True)),
+                    patch.object(shopeemart_client, "hydrate_from_db", new=AsyncMock()),
+                    patch.object(shopeemart_client, "_pick_best_shop_id", return_value="1925850296"),
+                    patch.object(shopeemart_client, "get_mart_shop_id", return_value=""),
+                    patch.object(type(shopeemart_client), "is_configured", property(lambda self: True)),
+                    patch.object(shopeemart_client, "update_stock", new=AsyncMock(side_effect=_fake_update_stock)),
+                    patch.object(shopeemart_client, "update_price", new=AsyncMock(side_effect=promo_err)) as mock_price,
+                ):
+                    # Step 1: Initial push with stock=15 & new price=864900 hits PLATFORM_PROMO_LOCK
+                    res1 = await adapter.sync_inventory(
+                        store_id="st-10006",
+                        partner_store_id="1925850296",
+                        stock_items=[{"sku": "290024798000", "available_stock": 15, "price": 864900.0}],
+                        db=db,
+                    )
+                    assert res1.success is False
+                    assert "290024798000" in (res1.details.get("forced_oos_skus") or [])
+                    # Last update_stock call MUST be stock=0 (forced OOS!)
+                    assert stock_calls[-1]["stock"] == 0
+                    # Lock MUST be persisted on Product.metadata_json
+                    p_ref = (await db.execute(select(Product).where(Product.sku == "290024798000"))).scalar_one()
+                    lock = get_promo_price_lock(p_ref, "SHOPEEMART", "1925850296")
+                    assert lock is not None
+                    assert lock["target_price"] == 864900.0
+
+                    # Step 2: Subsequent stock-only sync (available_stock=20, price=None) while STILL locked
+                    stock_calls.clear()
+                    res2 = await adapter.sync_inventory(
+                        store_id="st-10006",
+                        partner_store_id="1925850296",
+                        stock_items=[{"sku": "290024798000", "available_stock": 20}],
+                        db=db,
+                    )
+                    assert res2.success is False
+                    # MUST NEVER flash stock=20; ONLY pushes stock=0!
+                    assert len(stock_calls) == 1
+                    assert stock_calls[0]["stock"] == 0
+                    assert mock_price.await_count == 2
+
+                # Step 3: Promotion ends -> update_price succeeds -> lock cleared & stock=20 restored!
+                stock_calls.clear()
+                with (
+                    patch.object(channel_service, "is_feature_enabled", new=AsyncMock(return_value=True)),
+                    patch.object(shopeemart_client, "hydrate_from_db", new=AsyncMock()),
+                    patch.object(shopeemart_client, "_pick_best_shop_id", return_value="1925850296"),
+                    patch.object(shopeemart_client, "get_mart_shop_id", return_value=""),
+                    patch.object(type(shopeemart_client), "is_configured", property(lambda self: True)),
+                    patch.object(shopeemart_client, "update_stock", new=AsyncMock(side_effect=_fake_update_stock)),
+                    patch.object(shopeemart_client, "update_price", new=AsyncMock(return_value={"error": ""})),
+                ):
+                    res3 = await adapter.sync_inventory(
+                        store_id="st-10006",
+                        partner_store_id="1925850296",
+                        stock_items=[{"sku": "290024798000", "available_stock": 20}],
+                        db=db,
+                    )
+                    assert res3.success is True
+                    assert len(stock_calls) == 1
+                    assert stock_calls[0]["stock"] == 20
+                    p_unlocked = (await db.execute(select(Product).where(Product.sku == "290024798000"))).scalar_one()
+                    assert get_promo_price_lock(p_unlocked, "SHOPEEMART", "1925850296") is None
+        finally:
+            await engine.dispose()
+
+    asyncio.run(_run())
+
+
+def test_shopee_mall_promo_price_lock_holds_stock_zero_until_price_sync_succeeds(tmp_path, monkeypatch):
+    """Shopee Mall sync_price promo lock must push stock=0 & hold stock=0 in sync_stock until price sync succeeds."""
+    from app.models.channel import Channel
+    from app.models.inventory import StoreInventory
+    from app.models.product import ChannelProductMapping, Product
+    from app.models.shopee_mapping import ShopeeItemMapping, ShopeeSyncSetting
+    from app.models.sync_log import SyncLog
+    from app.modules.shopee.client import ShopeeMallClient
+    from app.modules.shopee.inventory_price_service import ShopeeCatalogPriceStockService
+    from app.services.sync_monitor_service import get_promo_price_lock
+
+    monkeypatch.setattr("app.modules.shopee.client.SHOPEE_CREDENTIALS_STORE_PATH", tmp_path / "creds.json")
+    monkeypatch.setattr("app.modules.shopee.client.SHOPEE_TOKEN_STORE_PATH", tmp_path / "tokens.json")
+
+    async def _run():
+        engine = create_async_engine("sqlite+aiosqlite:///:memory:")
+        async with engine.begin() as conn:
+            await conn.run_sync(
+                lambda sync_conn: Base.metadata.create_all(
+                    sync_conn,
+                    tables=[
+                        Channel.__table__,
+                        Store.__table__,
+                        Product.__table__,
+                        ChannelProductMapping.__table__,
+                        StoreInventory.__table__,
+                        ShopeeSyncSetting.__table__,
+                        ShopeeItemMapping.__table__,
+                        SyncLog.__table__,
+                        ChannelSyncEvent.__table__,
+                        OperationalErrorLog.__table__,
+                    ],
+                )
+            )
+        factory = async_sessionmaker(engine, class_=AsyncSession, expire_on_commit=False)
+        try:
+            async with factory() as db:
+                ch = Channel(id="ch-mall", code="SHOPEE", name="Shopee Mall", is_active=True)
+                st = Store(id="st-10008", code="10008", name="Nam An 10008", is_active=True)
+                prod = Product(
+                    id="prod-mall-1",
+                    sku="SKU_MALL_LOCK",
+                    name="Test Mall Product",
+                    base_price=120000.0,
+                    conversion_rate=1.0,
+                    is_active=True,
+                )
+                inv = StoreInventory(
+                    id="inv-mall-1",
+                    store_id=st.id,
+                    product_id=prod.id,
+                    sku="SKU_MALL_LOCK",
+                    total_stock=25.0,
+                    available_stock=25.0,
+                )
+                mapping = ShopeeItemMapping(
+                    id="map-mall-1",
+                    shop_id="777888",
+                    item_id=9001,
+                    model_id=9002,
+                    matched_sku="SKU_MALL_LOCK",
+                    product_id=prod.id,
+                    item_status="NORMAL",
+                    current_shopee_price=100000.0,
+                    current_shopee_stock=25,
+                    has_ongoing_promotion=False,
+                    sync_eligible=True,
+                )
+                db.add_all([ch, st, prod, inv, mapping])
+                await db.commit()
+
+                client = ShopeeMallClient()
+                client.default_shop_id = "777888"
+                stock_pushes = []
+
+                async def _mock_update_stock(item_id, stock_list, shop_id=None):
+                    stock_pushes.append(stock_list[0]["seller_stock"][0]["stock"])
+                    return {"response": {"success_list": [{"model_id": 9002}], "failure_list": []}}
+
+                client.update_stock = AsyncMock(side_effect=_mock_update_stock)
+                client.update_price = AsyncMock(
+                    return_value={
+                        "response": {
+                            "success_list": [],
+                            "failure_list": [{"model_id": 9002, "failed_reason": "Cannot update price because the product has promotion"}],
+                        }
+                    }
+                )
+                svc = ShopeeCatalogPriceStockService(client=client)
+                await svc.update_settings(db, {"shop_id": "777888", "source_store_codes": ["10008"]})
+
+                # 1. Price sync hits promo lock -> pushes stock=0 & sets lock
+                r1 = await svc.sync_price(db, dry_run=False)
+                assert r1["failed"] == 1
+                assert r1["forced_oos_count"] == 1
+                assert stock_pushes[-1] == 0
+                p_ref = (await db.execute(select(Product).where(Product.sku == "SKU_MALL_LOCK"))).scalar_one()
+                assert get_promo_price_lock(p_ref, "SHOPEE", "777888") is not None
+
+                # 2. Periodic sync_stock while locked -> MUST hold stock=0 (NOT restore 25!)
+                stock_pushes.clear()
+                await svc.sync_stock(db, dry_run=False, force_all=True)
+                assert stock_pushes == [0]
+
+                # 3. Promo ends -> sync_price succeeds -> clears lock -> sync_stock restores 25!
+                client.update_price = AsyncMock(
+                    return_value={"response": {"success_list": [{"model_id": 9002}], "failure_list": []}}
+                )
+                r2 = await svc.sync_price(db, dry_run=False)
+                assert r2["pushed"] == 1
+                p_ref2 = (await db.execute(select(Product).where(Product.sku == "SKU_MALL_LOCK"))).scalar_one()
+                assert get_promo_price_lock(p_ref2, "SHOPEE", "777888") is None
+
+                stock_pushes.clear()
+                await svc.sync_stock(db, dry_run=False, force_all=True)
+                assert stock_pushes == [25]
+        finally:
+            await engine.dispose()
+
+    asyncio.run(_run())
+
+
+

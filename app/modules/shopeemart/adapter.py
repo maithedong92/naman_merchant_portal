@@ -589,11 +589,20 @@ class ShopeeMartChannelAdapter(BaseChannelAdapter):
             skipped_disabled = 0
             titles_updated = 0
             price_errors: List[str] = []
+            promo_locked_oos_items: List[Dict[str, Any]] = []
+            menu_metadata_changed = False
             title_errors: List[str] = []
             blocked_anomalies: List[Dict[str, Any]] = []
 
             mapped_entries: List[Dict[str, Any]] = scan["mapped_items"]
             if push_prices and not is_mart_target and mapped_entries:
+                from app.services.sync_monitor_service import (
+                    clear_promo_price_lock,
+                    is_promo_price_lock_error,
+                    set_promo_price_lock,
+                    sync_monitor_service,
+                )
+
                 is_ch_active, has_partner_pricing, map_by_pid = await load_channel_governance_for_products(
                     db=db,
                     raw_channel_code="SHOPEEMART",
@@ -655,12 +664,54 @@ class ShopeeMartChannelAdapter(BaseChannelAdapter):
                                     prices_updated += 1
                                 else:
                                     prices_unchanged += 1
+                            if clear_promo_price_lock(prod, "SHOPEEMART", effective_shop_id):
+                                menu_metadata_changed = True
                         except Exception as p_ex:
                             err_s = str(p_ex)
                             if self._is_same_price_error(err_s):
                                 prices_unchanged += 1
+                                if clear_promo_price_lock(prod, "SHOPEEMART", effective_shop_id):
+                                    menu_metadata_changed = True
                             else:
-                                price_errors.append(f"{prod.sku}: {err_s}")
+                                forced_oos = False
+                                if is_promo_price_lock_error(err_s):
+                                    set_promo_price_lock(
+                                        prod,
+                                        "SHOPEEMART",
+                                        effective_shop_id,
+                                        target_price=target_price,
+                                        reason=err_s,
+                                    )
+                                    menu_metadata_changed = True
+                                    oos_mids = (
+                                        [int(m["model_id"]) for m in entry.get("models") or [] if m.get("model_id")]
+                                        if entry.get("has_model")
+                                        else [0]
+                                    ) or [0]
+                                    try:
+                                        await shopeemart_client.update_stock(
+                                            shop_id=effective_shop_id,
+                                            item_id=entry["item_id"],
+                                            stock_list=[
+                                                {"model_id": int(mid), "seller_stock": [{"stock": 0}]}
+                                                for mid in oos_mids
+                                            ],
+                                        )
+                                        forced_oos = True
+                                    except Exception as oos_ex:
+                                        logger.warning(
+                                            f"Không thể tự set tồn = 0 cho SKU '{prod.sku}' khi bị khóa giá CTKM trên ShopeeMart: {oos_ex}"
+                                        )
+                                    promo_locked_oos_items.append({
+                                        "sku": str(prod.sku),
+                                        "item_id": int(entry["item_id"]),
+                                        "expected_price": float(round(target_price)),
+                                        "forced_oos": forced_oos,
+                                        "error_message": err_s[:300],
+                                    })
+                                price_errors.append(
+                                    f"{prod.sku}: {err_s}" + (" [ĐÃ CHUYỂN HẾT HÀNG TỒN=0]" if forced_oos else "")
+                                )
                                 if "oauth" in err_s.lower() or "error_auth" in err_s.lower():
                                     break
 
@@ -680,6 +731,37 @@ class ShopeeMartChannelAdapter(BaseChannelAdapter):
                                 titles_updated += 1
                             except Exception as t_ex:
                                 title_errors.append(f"{prod.sku}: {t_ex}")
+
+                if menu_metadata_changed:
+                    try:
+                        await db.commit()
+                    except Exception as meta_ex:
+                        logger.warning(f"Failed to commit promo_price_lock_oos updates in sync_menu: {meta_ex}")
+
+                if promo_locked_oos_items:
+                    try:
+                        await sync_monitor_service.record_sync_event(
+                            db=None,
+                            channel_code="SHOPEEMART",
+                            store_code=str(partner_store_id or effective_shop_id),
+                            sync_type="PRICE",
+                            status="PARTIAL" if prices_updated > 0 else "FAILED",
+                            sku=promo_locked_oos_items[0]["sku"],
+                            sku_count=prices_updated + len(promo_locked_oos_items),
+                            success_count=prices_updated,
+                            failed_count=len(promo_locked_oos_items),
+                            trigger_source="SHOPEEMART_MENU_SYNC",
+                            error_source="PLATFORM_PROMO_LOCK",
+                            summary_message=(
+                                f"ShopeeMart shop #{effective_shop_id} khóa sửa giá do CTKM ({len(promo_locked_oos_items)} SKU) "
+                                f"→ đã tự động chuyển HẾT HÀNG (tồn = 0) chờ đồng bộ giá thành công."
+                            ),
+                            root_cause_detail=promo_locked_oos_items[0]["error_message"],
+                            items_sample=promo_locked_oos_items[:50],
+                            endpoint="/api/v2/product/update_price",
+                        )
+                    except Exception:
+                        pass
 
             if blocked_anomalies and db is not None:
                 await log_price_anomalies_blocked(
@@ -1008,10 +1090,22 @@ class ShopeeMartChannelAdapter(BaseChannelAdapter):
                 except Exception as load_ex:
                     logger.warning(f"Could not load shopee_item_id from products: {load_ex}")
 
+            from app.services.sync_monitor_service import (
+                clear_promo_price_lock,
+                get_promo_price_lock,
+                is_promo_price_lock_error,
+                set_promo_price_lock,
+            )
+
+            has_any_promo_lock = any(
+                get_promo_price_lock(p, "SHOPEEMART", effective_shop_id) is not None
+                for p in prod_by_sku.values()
+            )
             is_ch_active = True
+            has_partner_pricing = False
             map_by_pid: Dict[str, Any] = {}
-            if has_price_updates and prod_by_sku and shopeemart_client.is_configured:
-                is_ch_active, _, map_by_pid = await load_channel_governance_for_products(
+            if (has_price_updates or has_any_promo_lock) and prod_by_sku and shopeemart_client.is_configured:
+                is_ch_active, has_partner_pricing, map_by_pid = await load_channel_governance_for_products(
                     db=db,
                     raw_channel_code="SHOPEEMART",
                     product_ids=[str(p.id) for p in prod_by_sku.values()],
@@ -1082,6 +1176,8 @@ class ShopeeMartChannelAdapter(BaseChannelAdapter):
 
             updated_ok = 0
             prices_updated = 0
+            forced_oos_skus: List[str] = []
+            promo_unlocked_skus: List[str] = []
             last_resp: Dict[str, Any] = {}
             stale_pruned_skus: List[str] = []
             metadata_changed = False
@@ -1089,11 +1185,139 @@ class ShopeeMartChannelAdapter(BaseChannelAdapter):
             price_error_items: List[Dict[str, Any]] = []
             is_mart_target = bool(mart_shop_id and str(effective_shop_id) == str(mart_shop_id))
 
+            async def _push_shopeemart_price(
+                *,
+                shop_id: str,
+                item_id: int,
+                sku: str,
+                prod_obj: Optional[Product],
+                mids: List[int],
+                target_p: float,
+            ) -> Tuple[bool, List[int], Optional[str], bool]:
+                """Attempt price update (with model_id auto-discovery). Returns `(ok, updated_mids, err_msg, meta_dirty)`."""
+                meta_dirty = False
+                cur_mids = list(mids)
+                try:
+                    if cur_mids != [0]:
+                        await shopeemart_client.update_price(
+                            shop_id=shop_id,
+                            item_id=item_id,
+                            price_list=[{"model_id": int(mid), "original_price": target_p} for mid in cur_mids],
+                        )
+                    else:
+                        await shopeemart_client.update_price(
+                            shop_id=shop_id,
+                            item_id=item_id,
+                            original_price=target_p,
+                        )
+                    return True, cur_mids, None, meta_dirty
+                except Exception as p_ex:
+                    p_err = str(p_ex)
+                    if self._is_same_price_error(p_err):
+                        return True, cur_mids, None, meta_dirty
+                    if self._is_model_required_error(p_err) and cur_mids == [0]:
+                        try:
+                            fetched = await self._fetch_and_cache_shop_models(
+                                shop_id=shop_id, item_id=item_id, prod_obj=prod_obj
+                            )
+                            retry_plist = self._build_target_price_list(
+                                fetched, target_p, sku, only_changed=False
+                            )
+                            if retry_plist:
+                                meta_dirty = True
+                                cur_mids = [m["model_id"] for m in retry_plist]
+                                await shopeemart_client.update_price(
+                                    shop_id=shop_id,
+                                    item_id=item_id,
+                                    price_list=retry_plist,
+                                )
+                                return True, cur_mids, None, meta_dirty
+                        except Exception as p_retry_ex:
+                            if self._is_same_price_error(str(p_retry_ex)):
+                                return True, cur_mids, None, meta_dirty
+                            return False, cur_mids, str(p_retry_ex), meta_dirty
+                    return False, cur_mids, p_err, meta_dirty
+
             for entry in mapped_entries:
                 entry_sku = str(entry.get("seller_sku") or "")
                 entry_item_id = int(entry["item_id"])
                 prod_obj = prod_by_sku.get(entry_sku)
                 entry_mids: List[int] = list(entry.get("model_ids") or [0])
+                mapping_obj = map_by_pid.get(str(prod_obj.id)) if prod_obj else None
+                is_sku_enabled = bool(
+                    is_ch_active
+                    and (prod_obj.is_active if prod_obj else True)
+                    and (mapping_obj.is_enabled if mapping_obj is not None else True)
+                )
+
+                # If this SKU is currently held OUT-OF-STOCK due to a prior PLATFORM_PROMO_LOCK,
+                # retry update_price FIRST before pushing stock so stock NEVER flashes > 0 until price sync succeeds!
+                existing_promo_lock = (
+                    get_promo_price_lock(prod_obj, "SHOPEEMART", effective_shop_id)
+                    if not is_mart_target
+                    else None
+                )
+                effective_seller_stock = entry["seller_stock"]
+                price_already_handled = False
+
+                if existing_promo_lock is not None and is_sku_enabled:
+                    lock_raw_price = entry.get("price")
+                    if lock_raw_price is None and prod_obj is not None:
+                        has_custom = bool(
+                            has_partner_pricing
+                            and mapping_obj is not None
+                            and mapping_obj.custom_price is not None
+                            and float(mapping_obj.custom_price) > 0
+                        )
+                        erp_p = float(mapping_obj.custom_price) if has_custom else float(prod_obj.base_price or 0.0)
+                        lock_raw_price = compute_channel_sale_price(erp_p, getattr(prod_obj, "conversion_rate", 1.0))
+                    if (lock_raw_price is None or float(lock_raw_price) < MIN_SAFE_CHANNEL_PRICE_VND) and existing_promo_lock.get("target_price"):
+                        lock_raw_price = float(existing_promo_lock["target_price"])
+
+                    if lock_raw_price is not None and float(lock_raw_price) >= MIN_SAFE_CHANNEL_PRICE_VND:
+                        target_lock_p = float(round(float(lock_raw_price)))
+                        p_ok, entry_mids, p_err, p_dirty = await _push_shopeemart_price(
+                            shop_id=effective_shop_id,
+                            item_id=entry_item_id,
+                            sku=entry_sku,
+                            prod_obj=prod_obj,
+                            mids=entry_mids,
+                            target_p=target_lock_p,
+                        )
+                        if p_dirty:
+                            metadata_changed = True
+                        price_already_handled = True
+                        if p_ok:
+                            prices_updated += 1
+                            if clear_promo_price_lock(prod_obj, "SHOPEEMART", effective_shop_id):
+                                metadata_changed = True
+                            promo_unlocked_skus.append(entry_sku)
+                            logger.info(
+                                f"Đã mở khóa giá CTKM thành công cho SKU '{entry_sku}' trên ShopeeMart shop #{effective_shop_id} "
+                                f"({target_lock_p:,.0f}đ) -> khôi phục tồn kho thật."
+                            )
+                        else:
+                            # Still locked or price update failed: keep stock = 0 (OUT OF STOCK) until price sync succeeds!
+                            effective_seller_stock = [{"stock": 0}]
+                            if p_err and is_promo_price_lock_error(p_err):
+                                set_promo_price_lock(
+                                    prod_obj,
+                                    "SHOPEEMART",
+                                    effective_shop_id,
+                                    target_price=target_lock_p,
+                                    reason=p_err,
+                                )
+                                metadata_changed = True
+                            forced_oos_skus.append(entry_sku)
+                            err_text = p_err or "Promo price lock active"
+                            item_errors.append(f"{entry_sku} (price): {err_text} [GIỮ HẾT HÀNG TỒN=0]")
+                            price_error_items.append({
+                                "sku": entry_sku,
+                                "item_id": entry_item_id,
+                                "expected_price": target_lock_p,
+                                "forced_oos": True,
+                                "error_message": err_text[:300],
+                            })
 
                 stock_pushed = False
                 try:
@@ -1101,7 +1325,7 @@ class ShopeeMartChannelAdapter(BaseChannelAdapter):
                         shop_id=effective_shop_id,
                         item_id=entry_item_id,
                         stock_list=[
-                            {"model_id": int(mid), "seller_stock": entry["seller_stock"]}
+                            {"model_id": int(mid), "seller_stock": effective_seller_stock}
                             for mid in entry_mids
                         ],
                     )
@@ -1138,7 +1362,7 @@ class ShopeeMartChannelAdapter(BaseChannelAdapter):
                                     shop_id=effective_shop_id,
                                     item_id=entry_item_id,
                                     stock_list=[
-                                        {"model_id": int(mid), "seller_stock": entry["seller_stock"]}
+                                        {"model_id": int(mid), "seller_stock": effective_seller_stock}
                                         for mid in entry_mids
                                     ],
                                 )
@@ -1155,16 +1379,10 @@ class ShopeeMartChannelAdapter(BaseChannelAdapter):
                     ):
                         break
 
-                if not stock_pushed or not has_price_updates or is_mart_target:
+                if price_already_handled or not stock_pushed or not has_price_updates or is_mart_target:
                     continue
 
                 raw_price = entry.get("price")
-                mapping_obj = map_by_pid.get(str(prod_obj.id)) if prod_obj else None
-                is_sku_enabled = bool(
-                    is_ch_active
-                    and (prod_obj.is_active if prod_obj else True)
-                    and (mapping_obj.is_enabled if mapping_obj is not None else True)
-                )
                 if not is_sku_enabled or raw_price is None:
                     continue
                 if float(raw_price) < MIN_SAFE_CHANNEL_PRICE_VND:
@@ -1177,58 +1395,58 @@ class ShopeeMartChannelAdapter(BaseChannelAdapter):
                     continue
 
                 target_p = float(round(float(raw_price)))
-                try:
-                    if entry_mids != [0]:
-                        await shopeemart_client.update_price(
-                            shop_id=effective_shop_id,
-                            item_id=entry_item_id,
-                            price_list=[{"model_id": int(mid), "original_price": target_p} for mid in entry_mids],
-                        )
-                    else:
-                        await shopeemart_client.update_price(
-                            shop_id=effective_shop_id,
-                            item_id=entry_item_id,
-                            original_price=target_p,
-                        )
+                p_ok, entry_mids, p_err, p_dirty = await _push_shopeemart_price(
+                    shop_id=effective_shop_id,
+                    item_id=entry_item_id,
+                    sku=entry_sku,
+                    prod_obj=prod_obj,
+                    mids=entry_mids,
+                    target_p=target_p,
+                )
+                if p_dirty:
+                    metadata_changed = True
+                if p_ok:
                     prices_updated += 1
-                except Exception as p_ex:
-                    p_err = str(p_ex)
-                    if self._is_same_price_error(p_err):
-                        continue
-                    if self._is_model_required_error(p_err) and entry_mids == [0]:
+                    if clear_promo_price_lock(prod_obj, "SHOPEEMART", effective_shop_id):
+                        metadata_changed = True
+                elif p_err:
+                    forced_oos = False
+                    if is_promo_price_lock_error(p_err):
+                        set_promo_price_lock(
+                            prod_obj,
+                            "SHOPEEMART",
+                            effective_shop_id,
+                            target_price=target_p,
+                            reason=p_err,
+                        )
+                        metadata_changed = True
                         try:
-                            fetched = await self._fetch_and_cache_shop_models(
-                                shop_id=effective_shop_id, item_id=entry_item_id, prod_obj=prod_obj
+                            await shopeemart_client.update_stock(
+                                shop_id=effective_shop_id,
+                                item_id=entry_item_id,
+                                stock_list=[
+                                    {"model_id": int(mid), "seller_stock": [{"stock": 0}]}
+                                    for mid in entry_mids
+                                ],
                             )
-                            retry_plist = self._build_target_price_list(
-                                fetched, target_p, entry_sku, only_changed=False
+                            forced_oos = True
+                            forced_oos_skus.append(entry_sku)
+                            logger.warning(
+                                f"ShopeeMart shop #{effective_shop_id} khóa giá CTKM SKU '{entry_sku}' "
+                                f"-> đã tự chuyển HẾT HÀNG (tồn = 0) chờ mở khóa giá."
                             )
-                            if retry_plist:
-                                metadata_changed = True
-                                entry_mids = [m["model_id"] for m in retry_plist]
-                                await shopeemart_client.update_price(
-                                    shop_id=effective_shop_id,
-                                    item_id=entry_item_id,
-                                    price_list=retry_plist,
-                                )
-                                prices_updated += 1
-                                continue
-                        except Exception as p_retry_ex:
-                            if not self._is_same_price_error(str(p_retry_ex)):
-                                err_str = str(p_retry_ex)
-                                item_errors.append(f"{entry_sku} (price): {err_str}")
-                                price_error_items.append({
-                                    "sku": entry_sku,
-                                    "item_id": entry_item_id,
-                                    "expected_price": target_p,
-                                    "error_message": err_str[:300],
-                                })
-                            continue
-                    item_errors.append(f"{entry_sku} (price): {p_err}")
+                        except Exception as oos_ex:
+                            logger.error(
+                                f"Lỗi khi tự chuyển tồn = 0 cho SKU '{entry_sku}' sau PLATFORM_PROMO_LOCK: {oos_ex}"
+                            )
+                    item_errors.append(
+                        f"{entry_sku} (price): {p_err}" + (" [ĐÃ CHUYỂN HẾT HÀNG TỒN=0]" if forced_oos else "")
+                    )
                     price_error_items.append({
                         "sku": entry_sku,
                         "item_id": entry_item_id,
                         "expected_price": target_p,
+                        "forced_oos": forced_oos,
                         "error_message": p_err[:300],
                     })
                     if "oauth" in p_err.lower() or "error_auth" in p_err.lower() or "hết hạn" in p_err.lower():
@@ -1269,7 +1487,12 @@ class ShopeeMartChannelAdapter(BaseChannelAdapter):
                         trigger_source="SHOPEEMART_SYNC",
                         summary_message=(
                             f"Lỗi cập nhật giá ShopeeMart shop #{effective_shop_id}: "
-                            f"{len(price_error_items)} SKU lỗi ({first_pe.get('sku')}), {prices_updated} SKU thành công."
+                            f"{len(price_error_items)} SKU lỗi ({first_pe.get('sku')}), {prices_updated} SKU thành công"
+                            + (
+                                f" · Đã tự chuyển hết hàng (tồn=0) {len(forced_oos_skus)} SKU do sàn khóa giá CTKM."
+                                if forced_oos_skus
+                                else "."
+                            )
                         ),
                         root_cause_detail=first_pe.get("error_message"),
                         items_sample=price_error_items[:50],
@@ -1328,6 +1551,8 @@ class ShopeeMartChannelAdapter(BaseChannelAdapter):
                         "stale_pruned_skus": stale_pruned_skus,
                         "prices_updated": prices_updated,
                         "price_errors_count": len(price_error_items),
+                        "forced_oos_skus": forced_oos_skus,
+                        "promo_unlocked_skus": promo_unlocked_skus,
                         "errors": item_errors[:5],
                     },
                 )
