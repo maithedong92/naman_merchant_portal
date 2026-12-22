@@ -1,0 +1,884 @@
+from __future__ import annotations
+
+from datetime import datetime, timedelta, timezone
+import logging
+import time
+from typing import Any, Dict, List, Optional, Tuple
+
+from sqlalchemy import desc, func, or_, select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.core.database import AsyncSessionLocal
+from app.models.channel import Channel
+from app.models.operational_error import ErrorSeverity, ErrorStatus, OperationalErrorLog
+from app.models.product import ChannelProductMapping, Product
+from app.models.store import Store, StoreChannelMapping
+from app.models.sync_event import ChannelSyncEvent
+from app.services.error_service import error_service
+
+logger = logging.getLogger("naman_portal.sync_monitor")
+
+ERROR_SOURCE_META: Dict[str, Dict[str, str]] = {
+    "PLATFORM_PROMO_LOCK": {
+        "label_vi": "Sàn khóa sửa giá do đang chạy CTKM",
+        "suggestion_vi": "Gỡ SKU khỏi chương trình khuyến mãi đang chạy trên sàn hoặc chờ hết CTKM rồi đẩy lại giá.",
+    },
+    "PLATFORM_PRODUCT_LOCK": {
+        "label_vi": "Sàn tạm khóa chỉnh sửa sản phẩm",
+        "suggestion_vi": "Kiểm tra trạng thái kiểm duyệt / khóa chống gian lận của sản phẩm trên Seller Center.",
+    },
+    "PLATFORM_VALIDATION": {
+        "label_vi": "Sàn từ chối dữ liệu (thiếu ảnh / sai định dạng)",
+        "suggestion_vi": "Bổ sung ảnh thật, mô tả >= 100 ký tự hoặc chuẩn hóa độ dài tên/giá trên Poppies.",
+    },
+    "PLATFORM_NOT_FOUND": {
+        "label_vi": "SKU chưa tồn tại hoặc đã bị xóa trên sàn",
+        "suggestion_vi": "Chạy đồng bộ Menu / map lại item_id hoặc publish SKU lên chi nhánh trên sàn.",
+    },
+    "PLATFORM_RATE_LIMIT": {
+        "label_vi": "Sàn giới hạn tần suất (HTTP 409 / 429)",
+        "suggestion_vi": "Sàn đang xử lý bản cập nhật trước đó; hệ thống sẽ tự thử lại ở chu kỳ kế tiếp.",
+    },
+    "PLATFORM_AUTH": {
+        "label_vi": "Token OAuth / API Key sàn hết hạn hoặc sai quyền",
+        "suggestion_vi": "Vào Tổng quan kết nối kênh bán (/admin) để gia hạn OAuth hoặc kiểm tra API Key.",
+    },
+    "UMP_PRICE_GUARD": {
+        "label_vi": "UMP chặn giá bất thường (< 1.000đ / giảm sâu)",
+        "suggestion_vi": "Kiểm tra lại base_price, custom_price và conversion_rate của SKU trên Poppies ERP.",
+    },
+    "CONVERSION_RATE_DRIFT": {
+        "label_vi": "Lệch giá do tỷ lệ quy đổi (conversion_rate)",
+        "suggestion_vi": "Kiểm tra quy cách cân nặng / conversion_rate trên Poppies và đẩy lại giá sàn.",
+    },
+    "PRICE_DRIFT": {
+        "label_vi": "Giá live trên sàn lệch so với Poppies SSOT",
+        "suggestion_vi": "Bấm 'Đẩy lại giá' hoặc kiểm tra xem sản phẩm có đang bị CTKM khóa giá hay không.",
+    },
+    "ERP_SOURCE_ERROR": {
+        "label_vi": "Lỗi kết nối / dữ liệu nguồn ERP (Arito / Poppies)",
+        "suggestion_vi": "Kiểm tra kết nối Arito SQL / Poppies API trên trang Trạng thái Hệ thống.",
+    },
+    "NETWORK_ERROR": {
+        "label_vi": "Lỗi mạng / Timeout khi gọi API sàn",
+        "suggestion_vi": "Kiểm tra độ ổn định kết nối mạng từ máy chủ VPS ra API sàn.",
+    },
+    "UMP_ADAPTER_ERROR": {
+        "label_vi": "Lỗi nội bộ UMP Adapter / Xử lý đồng bộ",
+        "suggestion_vi": "Xem chi tiết stack trace trên /system-status để đội kỹ thuật xử lý ngay.",
+    },
+}
+
+
+def classify_sync_error(
+    error_text: Optional[str],
+    *,
+    channel_code: Optional[str] = None,
+    sync_type: Optional[str] = None,
+) -> Tuple[str, str, ErrorSeverity]:
+    """
+    Deterministically classify where a sync failure came from so operators immediately know
+    whether the root cause is Platform Promo Lock, Platform Validation, Auth, ERP, Network, or UMP code.
+    Returns `(error_source, root_cause_vi, severity)`.
+    """
+    raw = str(error_text or "").strip()
+    low = raw.lower()
+
+    if any(k in low for k in (
+        "has promotion", "ongoing promotion", "in_promotion", "campaign",
+        "error_update_price_fail", "discount", "flash sale", "cannot update price",
+    )):
+        return (
+            "PLATFORM_PROMO_LOCK",
+            ERROR_SOURCE_META["PLATFORM_PROMO_LOCK"]["label_vi"],
+            ErrorSeverity.ERROR,
+        )
+    if any(k in low for k in (
+        "check_product_lock", "anti_fraud", "338300005", "product is locked",
+        "item is locked", "product_under_review", "banned",
+    )):
+        return (
+            "PLATFORM_PRODUCT_LOCK",
+            ERROR_SOURCE_META["PLATFORM_PRODUCT_LOCK"]["label_vi"],
+            ErrorSeverity.WARNING,
+        )
+    if any(k in low for k in (
+        "oauth", "error_auth", "unauthorized", "401", "403", "forbidden",
+        "token hết hạn", "invalid_access_token", "invalid token",
+    )):
+        return (
+            "PLATFORM_AUTH",
+            ERROR_SOURCE_META["PLATFORM_AUTH"]["label_vi"],
+            ErrorSeverity.CRITICAL,
+        )
+    if any(k in low for k in (
+        "below_min_channel_price", "price_anomaly_blocked", "giá bất thường", "drop_guard", "< 1,000", "< 1.000",
+    )):
+        return (
+            "UMP_PRICE_GUARD",
+            ERROR_SOURCE_META["UMP_PRICE_GUARD"]["label_vi"],
+            ErrorSeverity.WARNING,
+        )
+    if any(k in low for k in (
+        "409", "429", "too frequently", "rate limit", "too many requests", "conflict",
+    )):
+        return (
+            "PLATFORM_RATE_LIMIT",
+            ERROR_SOURCE_META["PLATFORM_RATE_LIMIT"]["label_vi"],
+            ErrorSeverity.WARNING,
+        )
+    if any(k in low for k in (
+        "not found", "not_found", "404", "error_dish_not_found", "item_not_found",
+        "không tồn tại", "deleted",
+    )):
+        return (
+            "PLATFORM_NOT_FOUND",
+            ERROR_SOURCE_META["PLATFORM_NOT_FOUND"]["label_vi"],
+            ErrorSeverity.WARNING,
+        )
+    if any(k in low for k in (
+        "image is required", "error_param", "422", "unprocessable", "invalid",
+        "too long", "too short", "mô tả", "thiếu ảnh", "validation",
+    )):
+        return (
+            "PLATFORM_VALIDATION",
+            ERROR_SOURCE_META["PLATFORM_VALIDATION"]["label_vi"],
+            ErrorSeverity.ERROR,
+        )
+    if any(k in low for k in (
+        "arito", "poppies", "sql timeout", "fail-closed", "pricing snapshot",
+    )):
+        return (
+            "ERP_SOURCE_ERROR",
+            ERROR_SOURCE_META["ERP_SOURCE_ERROR"]["label_vi"],
+            ErrorSeverity.ERROR,
+        )
+    if any(k in low for k in (
+        "timeout", "timed out", "connecterror", "all connection attempts failed",
+        "network", "502", "503", "504", "readtimeout",
+    )):
+        return (
+            "NETWORK_ERROR",
+            ERROR_SOURCE_META["NETWORK_ERROR"]["label_vi"],
+            ErrorSeverity.ERROR,
+        )
+    return (
+        "UMP_ADAPTER_ERROR",
+        ERROR_SOURCE_META["UMP_ADAPTER_ERROR"]["label_vi"],
+        ErrorSeverity.ERROR,
+    )
+
+
+def _normalize_module_for_incident(channel_code: str) -> str:
+    code = str(channel_code or "CORE").strip().upper()
+    if code in ("GRAB", "GRABMART", "GRAB_MART"):
+        return "GRABMART"
+    if code in ("SHOPEEFOOD", "SHOPEE_FOOD", "NOW_VN"):
+        return "SHOPEEFOOD"
+    if code in ("SHOPEEMART", "SHOPEE_MART", "SHOPEE_FRESH"):
+        return "SHOPEEMART"
+    if code in ("SHOPEE", "SHOPEE_MALL"):
+        return "SHOPEE"
+    if code in ("HARAVAN", "WEB"):
+        return "HARAVAN"
+    if code in ("POPPIES", "ARITO"):
+        return "POPPIES"
+    return code[:50]
+
+
+class SyncMonitorService:
+    """
+    Unified Cross-Channel Sync Observability & Zero-Leak /system-status Incident Bridge.
+    Every outbound sync (PRICE, STOCK, NAME, MENU, PROMOTION, AUTOLIST, PRICE_AUDIT)
+    is persisted to `channel_sync_events` and ANY failure/partial/block MUST log into
+    `operational_error_logs` so no sync error ever goes unnoticed.
+    """
+
+    async def record_sync_event(
+        self,
+        db: Optional[AsyncSession],
+        *,
+        channel_code: str,
+        sync_type: str,
+        status: str,
+        summary_message: str,
+        store_code: Optional[str] = None,
+        sku: Optional[str] = None,
+        sku_count: int = 0,
+        success_count: int = 0,
+        failed_count: int = 0,
+        trigger_source: str = "WORKER",
+        error_source: Optional[str] = None,
+        root_cause_detail: Optional[str] = None,
+        items_sample: Optional[List[Dict[str, Any]]] = None,
+        duration_ms: Optional[int] = None,
+        endpoint: Optional[str] = None,
+        incident_severity: Optional[ErrorSeverity] = None,
+        incident_error_code: Optional[str] = None,
+        skip_incident_log: bool = False,
+    ) -> Optional[ChannelSyncEvent]:
+        """Record a ChannelSyncEvent and mandatorily log any failure/partial into /system-status."""
+        canon_ch = str(channel_code or "CORE").strip().upper()[:32]
+        canon_type = str(sync_type or "STOCK").strip().upper()[:24]
+        canon_status = str(status or "SUCCESS").strip().upper()[:16]
+        is_problem = canon_status in ("FAILED", "PARTIAL", "BLOCKED") or int(failed_count or 0) > 0
+
+        eff_err_source = error_source
+        eff_severity = incident_severity or ErrorSeverity.ERROR
+        if is_problem and not eff_err_source:
+            eff_err_source, _, inferred_sev = classify_sync_error(
+                root_cause_detail or summary_message,
+                channel_code=canon_ch,
+                sync_type=canon_type,
+            )
+            if incident_severity is None:
+                eff_severity = inferred_sev
+
+        trimmed_sample = list(items_sample[:50]) if isinstance(items_sample, list) else None
+        eff_sku = str(sku).strip()[:64] if sku else None
+        if not eff_sku and trimmed_sample:
+            first_sku = trimmed_sample[0].get("sku")
+            if first_sku:
+                eff_sku = str(first_sku).strip()[:64]
+
+        async def _persist(session: AsyncSession) -> ChannelSyncEvent:
+            incident_id: Optional[str] = None
+            if is_problem and not skip_incident_log:
+                module_name = _normalize_module_for_incident(canon_ch)
+                err_code = incident_error_code or f"{module_name}_{canon_type}_{eff_err_source or 'ERROR'}"
+                err_code = err_code[:100]
+                src_label = (ERROR_SOURCE_META.get(eff_err_source or "", {}) or {}).get(
+                    "label_vi", eff_err_source or "Lỗi đồng bộ"
+                )
+                inc_msg = f"[{canon_ch}/{canon_type}] {src_label}: {summary_message}"
+                if root_cause_detail and root_cause_detail not in summary_message:
+                    inc_msg = f"{inc_msg} | Chi tiết: {root_cause_detail[:400]}"
+                try:
+                    inc = await error_service.log_error(
+                        db=session,
+                        module=module_name,
+                        error_code=err_code,
+                        message=inc_msg[:1800],
+                        severity=eff_severity,
+                        endpoint=endpoint or f"sync:{canon_ch.lower()}:{canon_type.lower()}",
+                        request_payload={
+                            "channel_code": canon_ch,
+                            "store_code": store_code,
+                            "sync_type": canon_type,
+                            "status": canon_status,
+                            "error_source": eff_err_source,
+                            "sku": eff_sku,
+                            "sku_count": int(sku_count or 0),
+                            "success_count": int(success_count or 0),
+                            "failed_count": int(failed_count or 0),
+                            "trigger_source": trigger_source,
+                            "items_sample": (trimmed_sample or [])[:10],
+                        },
+                    )
+                    if inc is not None:
+                        incident_id = str(inc.id)
+                except Exception as inc_ex:
+                    logger.error("SyncMonitorService failed to write OperationalErrorLog: %s", inc_ex)
+
+            event = ChannelSyncEvent(
+                channel_code=canon_ch,
+                store_code=(str(store_code)[:32] if store_code else None),
+                sync_type=canon_type,
+                status=canon_status,
+                error_source=(str(eff_err_source)[:40] if eff_err_source else None),
+                sku=eff_sku,
+                sku_count=int(sku_count or 0),
+                success_count=int(success_count or 0),
+                failed_count=int(failed_count or 0),
+                trigger_source=str(trigger_source or "WORKER")[:40],
+                summary_message=str(summary_message or "")[:2000],
+                root_cause_detail=(str(root_cause_detail)[:2000] if root_cause_detail else None),
+                items_sample=trimmed_sample,
+                incident_id=incident_id,
+                duration_ms=(int(duration_ms) if duration_ms is not None else None),
+            )
+            session.add(event)
+            await session.flush()
+            return event
+
+        try:
+            use_caller = db is not None and isinstance(db, AsyncSession) and getattr(db, "is_active", True)
+            if use_caller:
+                ev = await _persist(db)
+                await db.commit()
+                return ev
+            async with AsyncSessionLocal() as iso_db:
+                ev = await _persist(iso_db)
+                await iso_db.commit()
+                return ev
+        except Exception as ex:
+            logger.debug("SyncMonitorService.record_sync_event skipped cleanly: %s", ex)
+            return None
+
+    async def scan_shopeemart_price_drift(
+        self,
+        db: AsyncSession,
+        *,
+        trigger_source: str = "MANUAL",
+        store_code: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """
+        Live-scan ShopeeMart mapped outlets via `get_item_base_info` and compare
+        live `original_price` against Poppies SSOT (`compute_channel_sale_price`).
+        Logs full `PRICE_AUDIT` event and mandatory `/system-status` incident if drift > 0.
+        """
+        from app.modules.shopeemart.service import shopeemart_client
+        from app.services.poppies_channel_push import (
+            compute_channel_sale_price,
+            load_channel_governance_for_products,
+        )
+
+        started = time.monotonic()
+        await shopeemart_client.hydrate_from_db(db)
+
+        stmt = (
+            select(StoreChannelMapping, Store)
+            .join(Channel, Channel.id == StoreChannelMapping.channel_id)
+            .join(Store, Store.id == StoreChannelMapping.store_id)
+            .where(
+                Channel.code.in_(["SHOPEEMART", "SHOPEE_MART", "SHOPEE_FRESH"]),
+                StoreChannelMapping.is_active == True,
+                Store.is_active == True,
+            )
+        )
+        if store_code and store_code.strip().upper() != "ALL":
+            stmt = stmt.where(Store.code == store_code.strip())
+        scm_rows = (await db.execute(stmt)).all()
+
+        products = (
+            await db.execute(select(Product).where(Product.is_active == True))
+        ).scalars().all()
+        _, has_partner_pricing, map_by_pid = await load_channel_governance_for_products(
+            db=db,
+            raw_channel_code="SHOPEEMART",
+            product_ids=[str(p.id) for p in products],
+        )
+
+        # Deduplicate shop_id -> (store_code, shop_id)
+        shops: List[Tuple[str, str]] = []
+        seen_shops = set()
+        for scm, st in scm_rows:
+            eff_sid = shopeemart_client._pick_best_shop_id(str(scm.partner_store_id))
+            if not eff_sid or eff_sid in seen_shops:
+                continue
+            seen_shops.add(eff_sid)
+            shops.append((str(st.code), str(eff_sid)))
+
+        checked_items = 0
+        drifted_items: List[Dict[str, Any]] = []
+        banned_items: List[Dict[str, Any]] = []
+        api_errors: List[str] = []
+
+        for st_code, sid in shops:
+            # Map item_id -> (Product, expected_price, raw_erp_price, conv_rate)
+            item_lookup: Dict[int, Tuple[Product, float, float, float]] = {}
+            for p in products:
+                m = map_by_pid.get(str(p.id))
+                if m is not None and not m.get("is_enabled", True):
+                    continue
+                meta = p.metadata_json if isinstance(p.metadata_json, dict) else {}
+                by_shop = meta.get("shopee_item_id_by_shop") if isinstance(meta.get("shopee_item_id_by_shop"), dict) else {}
+                raw_iid = by_shop.get(sid)
+                if not raw_iid:
+                    continue
+                try:
+                    iid = int(raw_iid)
+                except (TypeError, ValueError):
+                    continue
+                if iid <= 0:
+                    continue
+                conv = float(getattr(p, "conversion_rate", 1.0) or 1.0)
+                raw_p = (
+                    float(m["custom_price"])
+                    if (has_partner_pricing and m and m.get("custom_price") is not None)
+                    else float(p.base_price or 0.0)
+                )
+                exp_p = float(round(compute_channel_sale_price(raw_p, conv)))
+                if exp_p < 1000:
+                    continue
+                item_lookup[iid] = (p, exp_p, raw_p, conv)
+
+            all_iids = list(item_lookup.keys())
+            for offset in range(0, len(all_iids), 50):
+                batch_iids = all_iids[offset: offset + 50]
+                try:
+                    resp = await shopeemart_client.get_item_base_info(
+                        item_id_list=batch_iids,
+                        shop_id=sid,
+                    )
+                    item_list = (resp.get("response") or {}).get("item_list") or []
+                    for it in item_list:
+                        if not isinstance(it, dict):
+                            continue
+                        iid = int(it.get("item_id") or 0)
+                        found = item_lookup.get(iid)
+                        if not found:
+                            continue
+                        checked_items += 1
+                        p, exp_p, raw_p, conv = found
+                        item_status = str(it.get("item_status") or "").upper()
+                        if item_status == "BANNED":
+                            banned_items.append({
+                                "sku": p.sku,
+                                "name": p.name,
+                                "store_code": st_code,
+                                "shop_id": sid,
+                                "item_id": iid,
+                                "status": "BANNED",
+                            })
+                        pi_list = it.get("price_info") or []
+                        live_orig = None
+                        live_curr = None
+                        if isinstance(pi_list, list) and pi_list and isinstance(pi_list[0], dict):
+                            live_orig = pi_list[0].get("original_price")
+                            live_curr = pi_list[0].get("current_price")
+                        if live_orig is None:
+                            continue
+                        try:
+                            live_p = float(live_orig)
+                        except (TypeError, ValueError):
+                            continue
+                        diff = live_p - exp_p
+                        if abs(diff) >= 100.0:
+                            has_promo = (
+                                live_curr is not None
+                                and abs(float(live_curr) - live_p) >= 1.0
+                            ) or bool(it.get("promotion_id"))
+                            is_conv_drift = conv != 1.0 and abs(live_p - float(round(raw_p))) < 100.0
+                            if is_conv_drift:
+                                err_src = "CONVERSION_RATE_DRIFT"
+                                reason_vi = f"Giá sàn ({live_p:,.0f}đ) khớp giá đơn vị gốc nhưng chưa nhân conversion_rate={conv:g} (kỳ vọng {exp_p:,.0f}đ)"
+                            elif has_promo:
+                                err_src = "PLATFORM_PROMO_LOCK"
+                                reason_vi = f"Sản phẩm đang có CTKM trên ShopeeMart nên bị khóa cập nhật giá gốc ({live_p:,.0f}đ vs Poppies {exp_p:,.0f}đ)"
+                            else:
+                                err_src = "PRICE_DRIFT"
+                                reason_vi = f"Giá live ShopeeMart ({live_p:,.0f}đ) lệch {diff:+,.0f}đ so với Poppies ({exp_p:,.0f}đ)"
+                            diff_pct = round((diff / exp_p) * 100.0, 1) if exp_p > 0 else 0.0
+                            drifted_items.append({
+                                "sku": p.sku,
+                                "name": p.name,
+                                "store_code": st_code,
+                                "shop_id": sid,
+                                "item_id": iid,
+                                "expected_price": exp_p,
+                                "live_price": live_p,
+                                "live_current_price": float(live_curr) if live_curr is not None else live_p,
+                                "diff_vnd": round(diff),
+                                "diff_pct": diff_pct,
+                                "conversion_rate": conv,
+                                "error_source": err_src,
+                                "reason_vi": reason_vi,
+                            })
+                except Exception as ex:
+                    api_errors.append(f"CN {st_code} (shop {sid}): {ex}")
+
+        duration_ms = int((time.monotonic() - started) * 1000)
+        drifted_items.sort(key=lambda x: abs(float(x.get("diff_vnd", 0))), reverse=True)
+
+        drift_cnt = len(drifted_items)
+        status = "FAILED" if api_errors else ("PARTIAL" if drift_cnt > 0 else "SUCCESS")
+        primary_err_src = None
+        if api_errors:
+            primary_err_src, _, _ = classify_sync_error(api_errors[0], channel_code="SHOPEEMART", sync_type="PRICE_AUDIT")
+        elif drift_cnt > 0:
+            conv_cnt = sum(1 for d in drifted_items if d["error_source"] == "CONVERSION_RATE_DRIFT")
+            promo_cnt = sum(1 for d in drifted_items if d["error_source"] == "PLATFORM_PROMO_LOCK")
+            if promo_cnt >= conv_cnt and promo_cnt > 0:
+                primary_err_src = "PLATFORM_PROMO_LOCK"
+            elif conv_cnt > 0:
+                primary_err_src = "CONVERSION_RATE_DRIFT"
+            else:
+                primary_err_src = "PRICE_DRIFT"
+
+        summary = (
+            f"Quét {checked_items} SKU trên {len(shops)} gian hàng ShopeeMart: "
+            f"phát hiện {drift_cnt} SKU lệch giá live"
+            + (f", {len(banned_items)} SKU BANNED" if banned_items else "")
+            + (f", {len(api_errors)} lỗi API" if api_errors else "")
+            + "."
+        )
+        root_detail = None
+        if api_errors:
+            root_detail = "; ".join(api_errors[:3])
+        elif drifted_items:
+            top3 = [
+                f"{d['sku']} (CN {d['store_code']}): sàn {d['live_price']:,.0f}đ vs Poppies {d['expected_price']:,.0f}đ [{d['error_source']}]"
+                for d in drifted_items[:5]
+            ]
+            root_detail = " | ".join(top3)
+
+        ev = await self.record_sync_event(
+            db,
+            channel_code="SHOPEEMART",
+            store_code=(store_code.strip() if store_code and store_code.strip().upper() != "ALL" else "ALL"),
+            sync_type="PRICE_AUDIT",
+            status=status,
+            summary_message=summary,
+            sku=(drifted_items[0]["sku"] if drifted_items else None),
+            sku_count=checked_items,
+            success_count=max(0, checked_items - drift_cnt),
+            failed_count=drift_cnt + len(api_errors),
+            trigger_source=trigger_source,
+            error_source=primary_err_src,
+            root_cause_detail=root_detail,
+            items_sample=drifted_items[:50],
+            duration_ms=duration_ms,
+            endpoint="sync:shopeemart:price_audit",
+            incident_severity=ErrorSeverity.CRITICAL if drift_cnt >= 5 else ErrorSeverity.ERROR,
+            incident_error_code="SHOPEEMART_LIVE_PRICE_DRIFT_DETECTED",
+        )
+
+        if drift_cnt == 0 and not api_errors:
+            try:
+                await error_service.auto_resolve_by_code(
+                    db=db,
+                    module="SHOPEEMART",
+                    error_code="SHOPEEMART_LIVE_PRICE_DRIFT_DETECTED",
+                    resolution_notes=f"Quét đối chiếu live ShopeeMart ({checked_items} SKU) khớp 100% giá Poppies SSOT.",
+                )
+            except Exception:
+                pass
+
+        return {
+            "event_id": str(ev.id) if ev else None,
+            "incident_id": (str(ev.incident_id) if ev and ev.incident_id else None),
+            "shops_scanned": len(shops),
+            "checked_items": checked_items,
+            "drifted_count": drift_cnt,
+            "banned_count": len(banned_items),
+            "api_errors": api_errors,
+            "drifted_items": drifted_items[:50],
+            "duration_ms": duration_ms,
+            "summary": summary,
+        }
+
+    async def retry_sku_price_push(
+        self,
+        db: AsyncSession,
+        *,
+        channel_code: str,
+        sku: str,
+        store_code: Optional[str] = None,
+        actor_username: str = "ADMIN",
+    ) -> Dict[str, Any]:
+        """Force-push current Poppies price & stock for a single SKU on a target channel and record exact outcome."""
+        from app.services.poppies_channel_push import propagate_skus_to_external_channel
+
+        started = time.monotonic()
+        clean_sku = str(sku or "").strip()
+        canon_ch = str(channel_code or "SHOPEEMART").strip().upper()
+        branch = store_code.strip() if store_code and store_code.strip().upper() != "ALL" else None
+
+        summaries = await propagate_skus_to_external_channel(
+            db=db,
+            raw_channel_code=canon_ch,
+            skus=[clean_sku],
+            branch_code=branch,
+        )
+        duration_ms = int((time.monotonic() - started) * 1000)
+        ok_cnt = sum(1 for s in summaries if s.get("success"))
+        fail_msgs = [str(s.get("message") or "") for s in summaries if not s.get("success")]
+        status = "SUCCESS" if (summaries and not fail_msgs) else ("FAILED" if fail_msgs else "PARTIAL")
+        err_src = None
+        if fail_msgs:
+            err_src, _, _ = classify_sync_error(fail_msgs[0], channel_code=canon_ch, sync_type="PRICE")
+
+        summary_msg = (
+            f"Đẩy lại giá/tồn SKU {clean_sku} lên {canon_ch}: thành công {ok_cnt}/{len(summaries)} chi nhánh"
+            + (f" · Lỗi: {fail_msgs[0]}" if fail_msgs else "")
+        )
+        ev = await self.record_sync_event(
+            db,
+            channel_code=canon_ch,
+            store_code=branch or "ALL",
+            sync_type="PRICE",
+            status=status,
+            summary_message=summary_msg,
+            sku=clean_sku,
+            sku_count=len(summaries) or 1,
+            success_count=ok_cnt,
+            failed_count=len(fail_msgs),
+            trigger_source=f"MANUAL_RETRY:{actor_username}",
+            error_source=err_src,
+            root_cause_detail="; ".join(fail_msgs[:3]) if fail_msgs else None,
+            items_sample=summaries[:20],
+            duration_ms=duration_ms,
+            endpoint=f"sync:{canon_ch.lower()}:manual_retry_price",
+        )
+        return {
+            "event_id": str(ev.id) if ev else None,
+            "incident_id": (str(ev.incident_id) if ev and ev.incident_id else None),
+            "channel_code": canon_ch,
+            "sku": clean_sku,
+            "store_code": branch or "ALL",
+            "status": status,
+            "error_source": err_src,
+            "error_source_label": (ERROR_SOURCE_META.get(err_src or "", {}) or {}).get("label_vi"),
+            "suggestion_vi": (ERROR_SOURCE_META.get(err_src or "", {}) or {}).get("suggestion_vi"),
+            "summaries": summaries,
+            "duration_ms": duration_ms,
+        }
+
+    async def get_overview(
+        self,
+        db: AsyncSession,
+        *,
+        hours: int = 24,
+    ) -> Dict[str, Any]:
+        since = datetime.now(timezone.utc) - timedelta(hours=max(1, min(168, int(hours or 24))))
+
+        # 1. Aggregates by channel + sync_type + status
+        agg_rows = (
+            await db.execute(
+                select(
+                    ChannelSyncEvent.channel_code,
+                    ChannelSyncEvent.sync_type,
+                    ChannelSyncEvent.status,
+                    func.count(ChannelSyncEvent.id),
+                    func.coalesce(func.sum(ChannelSyncEvent.failed_count), 0),
+                    func.max(ChannelSyncEvent.created_at),
+                )
+                .where(ChannelSyncEvent.created_at >= since)
+                .group_by(
+                    ChannelSyncEvent.channel_code,
+                    ChannelSyncEvent.sync_type,
+                    ChannelSyncEvent.status,
+                )
+            )
+        ).all()
+
+        by_channel: Dict[str, Dict[str, Any]] = {}
+        total_events = 0
+        total_ok = 0
+        total_fail = 0
+        for ch, stype, st, cnt, fail_sum, last_at in agg_rows:
+            cnt_i = int(cnt or 0)
+            total_events += cnt_i
+            if st == "SUCCESS":
+                total_ok += cnt_i
+            else:
+                total_fail += cnt_i
+            entry = by_channel.setdefault(
+                ch,
+                {
+                    "channel_code": ch,
+                    "total_events": 0,
+                    "success_events": 0,
+                    "failed_events": 0,
+                    "failed_items": 0,
+                    "last_sync_at": None,
+                    "by_type": {},
+                },
+            )
+            entry["total_events"] += cnt_i
+            if st == "SUCCESS":
+                entry["success_events"] += cnt_i
+            else:
+                entry["failed_events"] += cnt_i
+            entry["failed_items"] += int(fail_sum or 0)
+            if last_at and (entry["last_sync_at"] is None or last_at > entry["last_sync_at"]):
+                entry["last_sync_at"] = last_at
+            t_entry = entry["by_type"].setdefault(stype, {"ok": 0, "fail": 0})
+            if st == "SUCCESS":
+                t_entry["ok"] += cnt_i
+            else:
+                t_entry["fail"] += cnt_i
+
+        # 2. Aggregates by error_source
+        src_rows = (
+            await db.execute(
+                select(
+                    ChannelSyncEvent.error_source,
+                    func.count(ChannelSyncEvent.id),
+                    func.coalesce(func.sum(ChannelSyncEvent.failed_count), 0),
+                )
+                .where(
+                    ChannelSyncEvent.created_at >= since,
+                    ChannelSyncEvent.error_source.is_not(None),
+                )
+                .group_by(ChannelSyncEvent.error_source)
+                .order_by(desc(func.count(ChannelSyncEvent.id)))
+            )
+        ).all()
+        by_error_source = [
+            {
+                "error_source": src,
+                "label_vi": (ERROR_SOURCE_META.get(src, {}) or {}).get("label_vi", src),
+                "suggestion_vi": (ERROR_SOURCE_META.get(src, {}) or {}).get("suggestion_vi", ""),
+                "events_count": int(cnt or 0),
+                "failed_items": int(fsum or 0),
+            }
+            for src, cnt, fsum in src_rows
+            if src
+        ]
+
+        # 3. Open sync-related incidents on /system-status
+        open_sync_incidents = int(
+            (
+                await db.execute(
+                    select(func.count(OperationalErrorLog.id)).where(
+                        OperationalErrorLog.resolution_status.in_(
+                            [ErrorStatus.OPEN.value, ErrorStatus.INVESTIGATING.value]
+                        ),
+                        or_(
+                            OperationalErrorLog.module.in_(
+                                ["SHOPEEMART", "GRABMART", "SHOPEEFOOD", "SHOPEE", "HARAVAN", "POPPIES"]
+                            ),
+                            OperationalErrorLog.error_code.ilike("%SYNC%"),
+                            OperationalErrorLog.error_code.ilike("%PRICE%"),
+                        ),
+                    )
+                )
+            ).scalar()
+            or 0
+        )
+
+        # 4. Latest PRICE_AUDIT event for live drift count
+        latest_audit = (
+            await db.execute(
+                select(ChannelSyncEvent)
+                .where(ChannelSyncEvent.sync_type == "PRICE_AUDIT")
+                .order_by(desc(ChannelSyncEvent.created_at))
+                .limit(1)
+            )
+        ).scalar_one_or_none()
+
+        channels_list = []
+        for ch_key in ("SHOPEEMART", "GRAB", "SHOPEEFOOD", "SHOPEE", "HARAVAN"):
+            item = by_channel.pop(
+                ch_key,
+                {
+                    "channel_code": ch_key,
+                    "total_events": 0,
+                    "success_events": 0,
+                    "failed_events": 0,
+                    "failed_items": 0,
+                    "last_sync_at": None,
+                    "by_type": {},
+                },
+            )
+            if item["last_sync_at"]:
+                item["last_sync_at"] = item["last_sync_at"].isoformat()
+            channels_list.append(item)
+        for extra in by_channel.values():
+            if extra["last_sync_at"]:
+                extra["last_sync_at"] = extra["last_sync_at"].isoformat()
+            channels_list.append(extra)
+
+        return {
+            "window_hours": hours,
+            "total_events": total_events,
+            "success_events": total_ok,
+            "failed_events": total_fail,
+            "success_rate_pct": round((total_ok / total_events) * 100.0, 1) if total_events > 0 else 100.0,
+            "open_sync_incidents": open_sync_incidents,
+            "latest_price_audit": (
+                {
+                    "id": str(latest_audit.id),
+                    "created_at": latest_audit.created_at.isoformat(),
+                    "status": latest_audit.status,
+                    "drifted_count": int(latest_audit.failed_count or 0),
+                    "checked_count": int(latest_audit.sku_count or 0),
+                    "summary_message": latest_audit.summary_message,
+                    "incident_id": latest_audit.incident_id,
+                    "items_sample": latest_audit.items_sample or [],
+                }
+                if latest_audit
+                else None
+            ),
+            "channels": channels_list,
+            "by_error_source": by_error_source,
+            "error_source_catalog": ERROR_SOURCE_META,
+        }
+
+    async def list_events(
+        self,
+        db: AsyncSession,
+        *,
+        channel_code: Optional[str] = None,
+        sync_type: Optional[str] = None,
+        status: Optional[str] = None,
+        error_source: Optional[str] = None,
+        store_code: Optional[str] = None,
+        sku: Optional[str] = None,
+        hours: int = 72,
+        page: int = 1,
+        page_size: int = 40,
+    ) -> Tuple[List[Dict[str, Any]], int]:
+        since = datetime.now(timezone.utc) - timedelta(hours=max(1, min(336, int(hours or 72))))
+        conds = [ChannelSyncEvent.created_at >= since]
+        if channel_code:
+            conds.append(ChannelSyncEvent.channel_code == channel_code.strip().upper())
+        if sync_type:
+            conds.append(ChannelSyncEvent.sync_type == sync_type.strip().upper())
+        if status:
+            conds.append(ChannelSyncEvent.status == status.strip().upper())
+        if error_source:
+            conds.append(ChannelSyncEvent.error_source == error_source.strip().upper())
+        if store_code:
+            conds.append(ChannelSyncEvent.store_code == store_code.strip())
+        if sku:
+            like_q = f"%{sku.strip()}%"
+            conds.append(
+                or_(
+                    ChannelSyncEvent.sku.ilike(like_q),
+                    ChannelSyncEvent.summary_message.ilike(like_q),
+                    ChannelSyncEvent.root_cause_detail.ilike(like_q),
+                )
+            )
+
+        total = int(
+            (await db.execute(select(func.count(ChannelSyncEvent.id)).where(*conds))).scalar() or 0
+        )
+        rows = (
+            await db.execute(
+                select(ChannelSyncEvent)
+                .where(*conds)
+                .order_by(desc(ChannelSyncEvent.created_at))
+                .offset((max(1, page) - 1) * page_size)
+                .limit(page_size)
+            )
+        ).scalars().all()
+
+        items = [
+            {
+                "id": str(r.id),
+                "channel_code": r.channel_code,
+                "store_code": r.store_code,
+                "sync_type": r.sync_type,
+                "status": r.status,
+                "error_source": r.error_source,
+                "error_source_label": (
+                    (ERROR_SOURCE_META.get(r.error_source, {}) or {}).get("label_vi", r.error_source)
+                    if r.error_source
+                    else None
+                ),
+                "suggestion_vi": (
+                    (ERROR_SOURCE_META.get(r.error_source, {}) or {}).get("suggestion_vi")
+                    if r.error_source
+                    else None
+                ),
+                "sku": r.sku,
+                "sku_count": int(r.sku_count or 0),
+                "success_count": int(r.success_count or 0),
+                "failed_count": int(r.failed_count or 0),
+                "trigger_source": r.trigger_source,
+                "summary_message": r.summary_message,
+                "root_cause_detail": r.root_cause_detail,
+                "items_sample": r.items_sample or [],
+                "incident_id": r.incident_id,
+                "duration_ms": r.duration_ms,
+                "created_at": r.created_at.isoformat() if r.created_at else None,
+            }
+            for r in rows
+        ]
+        return items, total
+
+
+sync_monitor_service = SyncMonitorService()

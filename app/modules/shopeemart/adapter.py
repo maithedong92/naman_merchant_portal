@@ -1086,6 +1086,7 @@ class ShopeeMartChannelAdapter(BaseChannelAdapter):
             stale_pruned_skus: List[str] = []
             metadata_changed = False
             item_errors: List[str] = []
+            price_error_items: List[Dict[str, Any]] = []
             is_mart_target = bool(mart_shop_id and str(effective_shop_id) == str(mart_shop_id))
 
             for entry in mapped_entries:
@@ -1214,9 +1215,22 @@ class ShopeeMartChannelAdapter(BaseChannelAdapter):
                                 continue
                         except Exception as p_retry_ex:
                             if not self._is_same_price_error(str(p_retry_ex)):
-                                item_errors.append(f"{entry_sku} (price): {p_retry_ex}")
+                                err_str = str(p_retry_ex)
+                                item_errors.append(f"{entry_sku} (price): {err_str}")
+                                price_error_items.append({
+                                    "sku": entry_sku,
+                                    "item_id": entry_item_id,
+                                    "expected_price": target_p,
+                                    "error_message": err_str[:300],
+                                })
                             continue
                     item_errors.append(f"{entry_sku} (price): {p_err}")
+                    price_error_items.append({
+                        "sku": entry_sku,
+                        "item_id": entry_item_id,
+                        "expected_price": target_p,
+                        "error_message": p_err[:300],
+                    })
                     if "oauth" in p_err.lower() or "error_auth" in p_err.lower() or "hết hạn" in p_err.lower():
                         break
 
@@ -1237,24 +1251,72 @@ class ShopeeMartChannelAdapter(BaseChannelAdapter):
                     log_fn=error_service.log_error,
                 )
 
+            if price_error_items:
+                try:
+                    from app.services.sync_monitor_service import sync_monitor_service
+
+                    first_pe = price_error_items[0]
+                    await sync_monitor_service.record_sync_event(
+                        db=None,
+                        channel_code="SHOPEEMART",
+                        store_code=str(partner_store_id or effective_shop_id),
+                        sync_type="PRICE",
+                        status="PARTIAL" if prices_updated > 0 else "FAILED",
+                        sku=first_pe.get("sku"),
+                        sku_count=prices_updated + len(price_error_items),
+                        success_count=prices_updated,
+                        failed_count=len(price_error_items),
+                        trigger_source="SHOPEEMART_SYNC",
+                        summary_message=(
+                            f"Lỗi cập nhật giá ShopeeMart shop #{effective_shop_id}: "
+                            f"{len(price_error_items)} SKU lỗi ({first_pe.get('sku')}), {prices_updated} SKU thành công."
+                        ),
+                        root_cause_detail=first_pe.get("error_message"),
+                        items_sample=price_error_items[:50],
+                        endpoint="/api/v2/product/update_price",
+                    )
+                except Exception as sm_mon_ex:
+                    logger.debug(f"SyncMonitor PRICE error log skipped: {sm_mon_ex}")
+            elif prices_updated > 0:
+                try:
+                    from app.services.sync_monitor_service import sync_monitor_service
+
+                    await sync_monitor_service.record_sync_event(
+                        db=None,
+                        channel_code="SHOPEEMART",
+                        store_code=str(partner_store_id or effective_shop_id),
+                        sync_type="PRICE",
+                        status="SUCCESS",
+                        sku_count=prices_updated,
+                        success_count=prices_updated,
+                        failed_count=0,
+                        trigger_source="SHOPEEMART_SYNC",
+                        summary_message=f"Cập nhật giá thành công {prices_updated} SKU trên ShopeeMart shop #{effective_shop_id}.",
+                        endpoint="/api/v2/product/update_price",
+                    )
+                except Exception:
+                    pass
+
+            stock_only_errors = [e for e in item_errors if " (price): " not in e]
             if item_errors:
                 summary_err = item_errors[0]
                 logger.error(f"Lỗi khi cập nhật tồn kho ShopeeMart: {summary_err}")
-                await self._record_operational_error(
-                    db=db,
-                    error_code="SHOPEEMART_STOCK_SYNC_ERROR",
-                    message=f"Lỗi cập nhật tồn kho ShopeeMart ({len(item_errors)} lỗi, thành công {updated_ok}): {summary_err}",
-                    severity=ErrorSeverity.ERROR,
-                    endpoint="/api/v2/product/update_stock",
-                    request_payload={
-                        "shop_id": effective_shop_id,
-                        "item_count": len(stock_items),
-                        "updated_ok": updated_ok,
-                        "prices_updated": prices_updated,
-                        "failed_count": len(item_errors),
-                        "stale_pruned_count": len(stale_pruned_skus),
-                    },
-                )
+                if stock_only_errors:
+                    await self._record_operational_error(
+                        db=db,
+                        error_code="SHOPEEMART_STOCK_SYNC_ERROR",
+                        message=f"Lỗi cập nhật tồn kho ShopeeMart ({len(stock_only_errors)} lỗi, thành công {updated_ok}): {stock_only_errors[0]}",
+                        severity=ErrorSeverity.ERROR,
+                        endpoint="/api/v2/product/update_stock",
+                        request_payload={
+                            "shop_id": effective_shop_id,
+                            "item_count": len(stock_items),
+                            "updated_ok": updated_ok,
+                            "prices_updated": prices_updated,
+                            "failed_count": len(stock_only_errors),
+                            "stale_pruned_count": len(stale_pruned_skus),
+                        },
+                    )
                 return SyncResult(
                     channel_code=self.channel_code,
                     store_id=store_id,
@@ -1265,6 +1327,7 @@ class ShopeeMartChannelAdapter(BaseChannelAdapter):
                     details={
                         "stale_pruned_skus": stale_pruned_skus,
                         "prices_updated": prices_updated,
+                        "price_errors_count": len(price_error_items),
                         "errors": item_errors[:5],
                     },
                 )

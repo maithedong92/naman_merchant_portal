@@ -924,6 +924,29 @@ class ShopeeCatalogPriceStockService:
                 duration_ms=duration_ms,
             )
             db.add(sync_log)
+            if not effective_dry_run and (changed_count > 0 or failed_count > 0):
+                try:
+                    from app.services.sync_monitor_service import sync_monitor_service
+
+                    await sync_monitor_service.record_sync_event(
+                        db,
+                        channel_code="SHOPEE",
+                        sync_type="STOCK",
+                        status="SUCCESS" if failed_count == 0 else ("PARTIAL" if pushed_count > 0 else "FAILED"),
+                        sku_count=changed_count,
+                        success_count=pushed_count,
+                        failed_count=failed_count,
+                        trigger_source=triggered_by,
+                        summary_message=(
+                            f"Shopee Mall sync tồn: {pushed_count} OK, {failed_count} lỗi"
+                            + (f" ({errors[0]['error'][:180]})" if errors else "")
+                        ),
+                        root_cause_detail=errors[0]["error"] if errors else None,
+                        items_sample=errors[:25] if errors else None,
+                        duration_ms=duration_ms,
+                    )
+                except Exception as mon_ex:
+                    logger.warning(f"sync_monitor hook failed for SHOPEE STOCK: {mon_ex}")
             await db.commit()
 
             return {
@@ -1170,6 +1193,44 @@ class ShopeeCatalogPriceStockService:
                 duration_ms=duration_ms,
             )
             db.add(sync_log)
+            if not effective_dry_run and (changed_count > 0 or failed_count > 0 or blocked_anomalies):
+                try:
+                    from app.services.sync_monitor_service import sync_monitor_service
+
+                    ev_status = (
+                        "FAILED"
+                        if (failed_count > 0 and pushed_count == 0)
+                        else ("PARTIAL" if (failed_count > 0 or blocked_anomalies) else "SUCCESS")
+                    )
+                    err_msg = (
+                        errors[0]["error"]
+                        if errors
+                        else (
+                            f"PRICE_ANOMALY_BLOCKED: {len(blocked_anomalies)} SKU bị chặn"
+                            if blocked_anomalies
+                            else None
+                        )
+                    )
+                    await sync_monitor_service.record_sync_event(
+                        db,
+                        channel_code="SHOPEE",
+                        sync_type="PRICE",
+                        status=ev_status,
+                        sku_count=changed_count + len(blocked_anomalies),
+                        success_count=pushed_count,
+                        failed_count=failed_count + len(blocked_anomalies),
+                        trigger_source=triggered_by,
+                        summary_message=(
+                            f"Shopee Mall sync giá: {pushed_count} OK, {failed_count} lỗi API, "
+                            f"{len(blocked_anomalies)} chặn bất thường"
+                        ),
+                        root_cause_detail=err_msg,
+                        error_source="UMP_PRICE_GUARD" if (blocked_anomalies and not errors) else None,
+                        items_sample=(errors + blocked_anomalies)[:25] if (errors or blocked_anomalies) else None,
+                        duration_ms=duration_ms,
+                    )
+                except Exception as mon_ex:
+                    logger.warning(f"sync_monitor hook failed for SHOPEE PRICE: {mon_ex}")
             await db.commit()
 
             return {

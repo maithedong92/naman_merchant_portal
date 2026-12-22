@@ -592,6 +592,16 @@ WEB_ROUTES: Tuple[RoutePermissionDef, ...] = (
         is_it_locked=False,
     ),
     RoutePermissionDef(
+        key="route.sync_monitor",
+        path="/admin/sync-monitor",
+        label_vi="Giám sát Đồng bộ Đa kênh",
+        description_vi="Theo dõi chi tiết đồng bộ giá, tồn, tên, menu, CTKM trên mọi sàn và truy vết nguồn lỗi.",
+        group="system",
+        group_label_vi="Hệ thống & IT",
+        default_cap="system.view_health",
+        is_it_locked=False,
+    ),
+    RoutePermissionDef(
         key="route.backup_monitor",
         path="/admin/backup-monitor",
         label_vi="Backup & Phục hồi DB",

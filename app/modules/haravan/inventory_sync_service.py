@@ -1531,8 +1531,36 @@ class HaravanInventorySyncService:
             except Exception:
                 is_postgres = False
 
+        async def _run_and_record() -> Dict[str, Any]:
+            res = await _execute_sync()
+            try:
+                pushed = int(res.get("pushed_variants") or 0)
+                failed = int(res.get("failed_variants") or 0)
+                if not res.get("dry_run") and (pushed > 0 or failed > 0 or not res.get("success", True)):
+                    from app.services.sync_monitor_service import sync_monitor_service
+
+                    st = "FAILED" if (not res.get("success", True) or (failed > 0 and pushed == 0)) else ("PARTIAL" if failed > 0 else "SUCCESS")
+                    await sync_monitor_service.record_sync_event(
+                        db=None,
+                        channel_code="HARAVAN",
+                        store_code=str(res.get("location_id") or "ALL"),
+                        sync_type="STOCK",
+                        status=st,
+                        sku_count=int(res.get("changed_variants") or pushed + failed),
+                        success_count=pushed,
+                        failed_count=failed,
+                        trigger_source=str(reason or "HARAVAN_SYNC").upper(),
+                        summary_message=f"Đồng bộ tồn Haravan ({res.get('stock_source', 'ARITO')}): thành công {pushed}, lỗi {failed}.",
+                        root_cause_detail=(str(res.get("error") or "") or None),
+                        items_sample=(res.get("items_sample") or [])[:30],
+                        endpoint="/com/inventories/adjust.json",
+                    )
+            except Exception:
+                pass
+            return res
+
         if not is_postgres:
-            return await _execute_sync()
+            return await _run_and_record()
 
         lock_key = HARAVAN_INVENTORY_ADVISORY_LOCK_KEY + 1
         async with db.bind.connect() as raw_conn:
@@ -1564,7 +1592,7 @@ class HaravanInventorySyncService:
                     "reason": "another_sync_running",
                 }
             try:
-                return await _execute_sync()
+                return await _run_and_record()
             finally:
                 with suppress(Exception):
                     await lock_conn.execute(

@@ -1,0 +1,484 @@
+{% extends "base.html" %}
+{% block title %}Giám sát Đồng bộ Đa kênh | {{ app_name }}{% endblock %}
+
+{% block content %}
+<div class="space-y-5">
+    <!-- Header -->
+    <div class="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+        <div>
+            <div class="inline-flex items-center space-x-2 text-xs font-semibold text-emerald-700 bg-emerald-50 border border-emerald-200 px-2.5 py-1 rounded-full mb-1.5">
+                <span class="w-2 h-2 rounded-full bg-emerald-500"></span>
+                <span>Zero-Leak Sync Telemetry · Tự động ghi sự cố vào /system-status</span>
+            </div>
+            <h1 class="text-xl sm:text-2xl font-extrabold tracking-tight text-slate-900">
+                Giám Sát Đồng Bộ Đa Kênh & Phát Hiện Lệch Giá
+            </h1>
+            <p class="text-xs text-slate-500 mt-1">
+                Theo dõi chi tiết mọi lượt đồng bộ Giá, Tồn kho, Tên sản phẩm, Menu & CTKM lên ShopeeMart, GrabMart, ShopeeFood, Shopee Mall và Haravan; truy vết chính xác nguồn gây lỗi.
+            </p>
+        </div>
+        <div class="flex flex-wrap items-center gap-2">
+            {% if can('inventory.update_stock') %}
+            <button type="button" id="btn-scan-price-drift" onclick="triggerShopeeMartPriceScan()" class="px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold shadow-sm transition-colors">
+                Quét lệch giá ShopeeMart ngay
+            </button>
+            {% endif %}
+            <a href="/system-status" class="px-3.5 py-2 rounded-xl bg-white border border-slate-200 hover:bg-slate-50 text-slate-700 text-xs font-bold transition-colors">
+                Xem sự cố /system-status
+            </a>
+            <button type="button" onclick="refreshSyncMonitorAll()" class="px-3.5 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold transition-colors">
+                Làm mới
+            </button>
+        </div>
+    </div>
+
+    <!-- KPI Strip -->
+    <div class="grid grid-cols-2 lg:grid-cols-4 gap-3 tabular-nums">
+        <div class="bg-white rounded-2xl border border-slate-200 p-4 shadow-sm">
+            <div class="text-[11px] font-bold text-slate-500 uppercase">Lượt đồng bộ (24h)</div>
+            <div id="sm-kpi-total" class="text-2xl font-extrabold text-slate-900 mt-1">--</div>
+            <div id="sm-kpi-rate" class="text-[11px] font-semibold text-emerald-700 mt-0.5">Tỷ lệ thành công: --%</div>
+        </div>
+        <div class="bg-white rounded-2xl border border-slate-200 p-4 shadow-sm">
+            <div class="text-[11px] font-bold text-slate-500 uppercase">Lượt lỗi / Một phần (24h)</div>
+            <div id="sm-kpi-failed" class="text-2xl font-extrabold text-rose-600 mt-1">--</div>
+            <div class="text-[11px] text-slate-500 mt-0.5">Mọi lỗi đều tự ghi vào /system-status</div>
+        </div>
+        <div class="bg-white rounded-2xl border border-slate-200 p-4 shadow-sm">
+            <div class="text-[11px] font-bold text-slate-500 uppercase">Sự cố Sync đang mở</div>
+            <div id="sm-kpi-open-inc" class="text-2xl font-extrabold text-amber-600 mt-1">--</div>
+            <a href="/system-status" class="text-[11px] font-bold text-emerald-700 hover:underline mt-0.5 inline-block">Mở Nhật ký Sự cố →</a>
+        </div>
+        <div class="bg-white rounded-2xl border border-slate-200 p-4 shadow-sm">
+            <div class="text-[11px] font-bold text-slate-500 uppercase">Lệch giá Live ShopeeMart</div>
+            <div id="sm-kpi-drift" class="text-2xl font-extrabold text-rose-700 mt-1">--</div>
+            <div id="sm-kpi-drift-time" class="text-[11px] text-slate-500 mt-0.5">Chưa quét live</div>
+        </div>
+    </div>
+
+    <!-- Per-Channel Health & Error Source Breakdown -->
+    <div class="grid grid-cols-1 lg:grid-cols-12 gap-4">
+        <!-- Channels Matrix -->
+        <div class="lg:col-span-7 bg-white rounded-2xl border border-slate-200 p-4 shadow-sm space-y-3">
+            <div class="flex items-center justify-between pb-2 border-b border-slate-100">
+                <h2 class="text-xs font-extrabold uppercase tracking-wider text-slate-800">Tình trạng Đồng bộ theo Kênh (24h)</h2>
+                <span class="text-[11px] text-slate-400">Nhấn vào kênh để lọc nhanh</span>
+            </div>
+            <div id="sm-channels-grid" class="grid grid-cols-1 sm:grid-cols-2 gap-2.5 text-xs">
+                <div class="text-slate-400 py-6 text-center sm:col-span-2">Đang tải dữ liệu các kênh...</div>
+            </div>
+        </div>
+
+        <!-- Root-Cause Error Sources -->
+        <div class="lg:col-span-5 bg-white rounded-2xl border border-slate-200 p-4 shadow-sm space-y-3">
+            <div class="flex items-center justify-between pb-2 border-b border-slate-100">
+                <h2 class="text-xs font-extrabold uppercase tracking-wider text-slate-800">Phân loại Nguồn gây Lỗi (24h)</h2>
+                <span class="text-[11px] text-slate-400">Truy vết gốc</span>
+            </div>
+            <div id="sm-error-sources-list" class="space-y-2 text-xs">
+                <div class="text-slate-400 py-6 text-center">Không có lỗi đồng bộ nào trong 24h qua.</div>
+            </div>
+        </div>
+    </div>
+
+    <!-- Live ShopeeMart Price Drift Section -->
+    <div id="sm-drift-card" class="bg-white rounded-2xl border border-slate-200 p-4 shadow-sm space-y-3">
+        <div class="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-slate-100">
+            <div>
+                <h2 class="text-sm font-extrabold text-slate-900">Danh sách SKU Lệch Giá Live ShopeeMart (Bản quét mới nhất)</h2>
+                <p id="sm-drift-summary" class="text-xs text-slate-500 mt-0.5">Nhấn "Quét lệch giá ShopeeMart ngay" để đối chiếu toàn bộ giá live với Poppies ERP.</p>
+            </div>
+        </div>
+        <div class="overflow-x-auto">
+            <table class="w-full text-left text-xs">
+                <thead class="bg-slate-50 border-b border-slate-200 text-[11px] font-bold text-slate-500 uppercase">
+                    <tr>
+                        <th class="py-2.5 px-3">SKU & Tên sản phẩm</th>
+                        <th class="py-2.5 px-3">Chi nhánh</th>
+                        <th class="py-2.5 px-3 text-right">Giá ShopeeMart</th>
+                        <th class="py-2.5 px-3 text-right">Giá Poppies</th>
+                        <th class="py-2.5 px-3 text-right">Chênh lệch</th>
+                        <th class="py-2.5 px-3">Nguồn lỗi & Lý do</th>
+                        <th class="py-2.5 px-3 text-right">Thao tác</th>
+                    </tr>
+                </thead>
+                <tbody id="sm-drift-tbody" class="divide-y divide-slate-100">
+                    <tr><td colspan="7" class="py-6 text-center text-slate-400">Chưa có dữ liệu lệch giá trong lần quét gần nhất.</td></tr>
+                </tbody>
+            </table>
+        </div>
+    </div>
+
+    <!-- Detailed Sync Events Ledger -->
+    <div class="bg-white rounded-2xl border border-slate-200 p-4 shadow-sm space-y-3">
+        <div class="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-slate-100">
+            <h2 class="text-sm font-extrabold text-slate-900">Nhật ký Chi tiết Đồng bộ (Giá · Tồn · Tên · Menu · CTKM)</h2>
+            <div class="flex flex-wrap items-center gap-2 text-xs">
+                <select id="filter-sm-channel" onchange="loadSyncEvents(1)" class="px-2.5 py-1.5 rounded-xl bg-slate-50 border border-slate-200 font-semibold text-slate-800">
+                    <option value="">Tất cả kênh</option>
+                    <option value="SHOPEEMART">ShopeeMart</option>
+                    <option value="GRAB">GrabMart</option>
+                    <option value="SHOPEEFOOD">ShopeeFood</option>
+                    <option value="SHOPEE">Shopee Mall</option>
+                    <option value="HARAVAN">Haravan</option>
+                </select>
+                <select id="filter-sm-type" onchange="loadSyncEvents(1)" class="px-2.5 py-1.5 rounded-xl bg-slate-50 border border-slate-200 font-semibold text-slate-800">
+                    <option value="">Tất cả loại</option>
+                    <option value="PRICE">Đồng bộ Giá (PRICE)</option>
+                    <option value="PRICE_AUDIT">Quét lệch giá (PRICE_AUDIT)</option>
+                    <option value="STOCK">Đồng bộ Tồn (STOCK)</option>
+                    <option value="NAME">Đồng bộ Tên (NAME)</option>
+                    <option value="MENU">Đồng bộ Menu (MENU)</option>
+                    <option value="AUTOLIST">Tự động Publish (AUTOLIST)</option>
+                    <option value="PROMOTION">Khuyến mãi (PROMOTION)</option>
+                </select>
+                <select id="filter-sm-status" onchange="loadSyncEvents(1)" class="px-2.5 py-1.5 rounded-xl bg-slate-50 border border-slate-200 font-semibold text-slate-800">
+                    <option value="">Mọi trạng thái</option>
+                    <option value="FAILED">Lỗi (FAILED)</option>
+                    <option value="PARTIAL">Một phần (PARTIAL)</option>
+                    <option value="BLOCKED">Bị chặn (BLOCKED)</option>
+                    <option value="SUCCESS">Thành công (SUCCESS)</option>
+                </select>
+                <select id="filter-sm-source" onchange="loadSyncEvents(1)" class="px-2.5 py-1.5 rounded-xl bg-slate-50 border border-slate-200 font-semibold text-slate-800">
+                    <option value="">Mọi nguồn lỗi</option>
+                    <option value="PLATFORM_PROMO_LOCK">Sàn khóa giá do CTKM</option>
+                    <option value="CONVERSION_RATE_DRIFT">Lệch conversion_rate</option>
+                    <option value="PRICE_DRIFT">Lệch giá live</option>
+                    <option value="PLATFORM_VALIDATION">Sàn từ chối dữ liệu</option>
+                    <option value="PLATFORM_NOT_FOUND">Không thấy SKU trên sàn</option>
+                    <option value="PLATFORM_AUTH">Lỗi Token / Auth sàn</option>
+                    <option value="PLATFORM_RATE_LIMIT">Sàn giới hạn tần suất</option>
+                    <option value="UMP_ADAPTER_ERROR">Lỗi nội bộ UMP</option>
+                </select>
+                <input id="filter-sm-sku" type="text" oninput="debounceSyncEvents()" placeholder="Tìm mã SKU / nội dung..." class="px-3 py-1.5 rounded-xl bg-slate-50 border border-slate-200 text-slate-900 w-48" />
+            </div>
+        </div>
+
+        <div class="overflow-x-auto">
+            <table class="w-full text-left text-xs">
+                <thead class="bg-slate-50 border-b border-slate-200 text-[11px] font-bold text-slate-500 uppercase">
+                    <tr>
+                        <th class="py-2.5 px-3">Thời gian</th>
+                        <th class="py-2.5 px-3">Kênh / CN</th>
+                        <th class="py-2.5 px-3">Loại</th>
+                        <th class="py-2.5 px-3">Trạng thái</th>
+                        <th class="py-2.5 px-3">Nguồn lỗi</th>
+                        <th class="py-2.5 px-3">Tóm tắt & Chi tiết</th>
+                        <th class="py-2.5 px-3 text-right">Liên kết</th>
+                    </tr>
+                </thead>
+                <tbody id="sm-events-tbody" class="divide-y divide-slate-100">
+                    <tr><td colspan="7" class="py-8 text-center text-slate-400">Đang tải lịch sử đồng bộ...</td></tr>
+                </tbody>
+            </table>
+        </div>
+
+        <div class="flex items-center justify-between pt-2 text-xs text-slate-500">
+            <span id="sm-events-pagination-info">0 bản ghi</span>
+            <div class="flex items-center gap-2">
+                <button type="button" id="btn-sm-prev" onclick="changeSyncEventsPage(-1)" class="px-3 py-1.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 disabled:opacity-40">← Trước</button>
+                <span id="sm-events-page" class="font-mono font-bold text-slate-700">1 / 1</span>
+                <button type="button" id="btn-sm-next" onclick="changeSyncEventsPage(1)" class="px-3 py-1.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 disabled:opacity-40">Sau →</button>
+            </div>
+        </div>
+    </div>
+</div>
+
+<!-- Event Detail Modal (Figure-Ground ~70% dimmed scrim) -->
+<div id="modal-sync-event-detail" class="hidden fixed inset-0 z-[10600] flex items-center justify-center p-4" style="background:rgba(15,23,42,0.70);" role="dialog" aria-modal="true">
+    <div class="bg-white rounded-3xl border border-slate-200 max-w-3xl w-full overflow-y-auto p-6 space-y-4 shadow-xl" style="max-height:88vh;">
+        <div class="flex items-start justify-between gap-3 pb-3 border-b border-slate-100">
+            <div>
+                <h3 id="sm-modal-title" class="text-base font-extrabold text-slate-900">Chi tiết sự kiện đồng bộ</h3>
+                <p id="sm-modal-subtitle" class="text-xs text-slate-500 mt-0.5"></p>
+            </div>
+            <button type="button" onclick="closeSyncEventModal()" class="p-1.5 rounded-xl text-slate-400 hover:text-slate-800 hover:bg-slate-100">✕</button>
+        </div>
+        <div id="sm-modal-body" class="space-y-3 text-xs"></div>
+    </div>
+</div>
+{% endblock %}
+
+{% block extra_scripts %}
+<script>
+    const smState = {
+        page: 1,
+        totalPages: 1,
+        eventsById: {},
+        searchTimer: null,
+    };
+
+    function smFmtVnd(val) {
+        const n = Number(val || 0);
+        return n.toLocaleString('vi-VN') + 'đ';
+    }
+
+    function smStatusBadge(status) {
+        if (status === 'SUCCESS') return '<span class="px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200 font-bold text-[10px]">SUCCESS</span>';
+        if (status === 'PARTIAL') return '<span class="px-2 py-0.5 rounded-full bg-amber-50 text-amber-800 border border-amber-200 font-bold text-[10px]">PARTIAL</span>';
+        if (status === 'BLOCKED') return '<span class="px-2 py-0.5 rounded-full bg-slate-100 text-slate-700 border border-slate-200 font-bold text-[10px]">BLOCKED</span>';
+        return '<span class="px-2 py-0.5 rounded-full bg-rose-50 text-rose-700 border border-rose-200 font-bold text-[10px]">FAILED</span>';
+    }
+
+    function smSourceBadge(src, label) {
+        if (!src) return '<span class="text-slate-400">--</span>';
+        const isCritical = src === 'PLATFORM_AUTH' || src === 'UMP_ADAPTER_ERROR';
+        const isPromo = src === 'PLATFORM_PROMO_LOCK' || src === 'CONVERSION_RATE_DRIFT';
+        const cls = isCritical
+            ? 'bg-rose-50 text-rose-700 border-rose-200'
+            : (isPromo ? 'bg-amber-50 text-amber-800 border-amber-200' : 'bg-slate-100 text-slate-700 border-slate-200');
+        return `<span class="inline-flex px-2 py-0.5 rounded-md border font-bold text-[10px] ${cls}" title="${escapeHtml(src)}">${escapeHtml(label || src)}</span>`;
+    }
+
+    async function loadSyncOverview() {
+        try {
+            const res = await authFetch('/api/v1/sync-monitor/overview?hours=24');
+            if (!res.ok) return;
+            const json = await res.json();
+            const d = (json && json.data) || {};
+
+            document.getElementById('sm-kpi-total').textContent = Number(d.total_events || 0).toLocaleString('vi-VN');
+            document.getElementById('sm-kpi-rate').textContent = `Tỷ lệ thành công: ${Number(d.success_rate_pct ?? 100).toFixed(1)}%`;
+            document.getElementById('sm-kpi-failed').textContent = Number(d.failed_events || 0).toLocaleString('vi-VN');
+            document.getElementById('sm-kpi-open-inc').textContent = Number(d.open_sync_incidents || 0).toLocaleString('vi-VN');
+
+            const audit = d.latest_price_audit;
+            if (audit) {
+                document.getElementById('sm-kpi-drift').textContent = Number(audit.drifted_count || 0).toLocaleString('vi-VN');
+                document.getElementById('sm-kpi-drift-time').textContent = `Quét lúc ${new Date(audit.created_at).toLocaleString('vi-VN')} (${audit.checked_count} SKU)`;
+                document.getElementById('sm-drift-summary').textContent = audit.summary_message || '';
+                renderPriceDriftTable(audit.items_sample || []);
+            } else {
+                document.getElementById('sm-kpi-drift').textContent = '--';
+            }
+
+            const chGrid = document.getElementById('sm-channels-grid');
+            const channels = Array.isArray(d.channels) ? d.channels : [];
+            chGrid.innerHTML = channels.map(ch => {
+                const hasFail = Number(ch.failed_events || 0) > 0;
+                const byType = ch.by_type || {};
+                const typePills = Object.keys(byType).map(tk => {
+                    const stats = byType[tk];
+                    const bad = Number(stats.fail || 0) > 0;
+                    return `<span class="px-1.5 py-0.5 rounded font-mono text-[10px] font-bold border ${bad ? 'bg-rose-50 text-rose-700 border-rose-200' : 'bg-emerald-50 text-emerald-700 border-emerald-200'}">${escapeHtml(tk)}: ${stats.ok}/${stats.ok + stats.fail}</span>`;
+                }).join(' ');
+                return `
+                    <button type="button" data-ch="${escapeHtml(ch.channel_code)}" onclick="quickFilterChannel(this.dataset.ch)" class="text-left p-3 rounded-xl border transition-colors ${hasFail ? 'bg-rose-50/40 border-rose-200 hover:bg-rose-50' : 'bg-slate-50 border-slate-200 hover:bg-slate-100'}">
+                        <div class="flex items-center justify-between gap-2">
+                            <span class="font-extrabold text-slate-900">${escapeHtml(ch.channel_code)}</span>
+                            <span class="text-[11px] font-mono font-bold ${hasFail ? 'text-rose-700' : 'text-emerald-700'}">${ch.success_events} OK · ${ch.failed_events} Lỗi</span>
+                        </div>
+                        <div class="flex flex-wrap gap-1 mt-2">${typePills || '<span class="text-[10px] text-slate-400">Chưa phát sinh trong 24h</span>'}</div>
+                    </button>
+                `;
+            }).join('');
+
+            const srcList = document.getElementById('sm-error-sources-list');
+            const sources = Array.isArray(d.by_error_source) ? d.by_error_source : [];
+            srcList.innerHTML = sources.length ? sources.map(s => `
+                <button type="button" data-src="${escapeHtml(s.error_source)}" onclick="quickFilterSource(this.dataset.src)" class="w-full text-left p-2.5 rounded-xl bg-slate-50 hover:bg-slate-100 border border-slate-200 transition-colors">
+                    <div class="flex items-center justify-between gap-2">
+                        <span class="font-bold text-slate-900">${escapeHtml(s.label_vi)}</span>
+                        <span class="px-2 py-0.5 rounded-full bg-rose-100 text-rose-700 font-mono text-[10px] font-bold">${s.events_count} lượt · ${s.failed_items} SKU</span>
+                    </div>
+                    ${s.suggestion_vi ? `<div class="text-[11px] text-slate-500 mt-1">${escapeHtml(s.suggestion_vi)}</div>` : ''}
+                </button>
+            `).join('') : '<div class="text-slate-400 py-6 text-center">Không có lỗi đồng bộ nào trong 24h qua.</div>';
+        } catch (_) {}
+    }
+
+    function renderPriceDriftTable(items) {
+        const tbody = document.getElementById('sm-drift-tbody');
+        if (!tbody) return;
+        const canRetry = window.can && window.can('inventory.update_stock');
+        if (!items.length) {
+            tbody.innerHTML = '<tr><td colspan="7" class="py-6 text-center text-emerald-700 font-semibold">Giá live ShopeeMart khớp 100% với Poppies SSOT!</td></tr>';
+            return;
+        }
+        tbody.innerHTML = items.map(it => {
+            const diffSign = Number(it.diff_vnd || 0) > 0 ? '+' : '';
+            return `
+                <tr class="hover:bg-slate-50">
+                    <td class="py-2.5 px-3">
+                        <div class="font-bold text-slate-900">${escapeHtml(it.name || it.sku)}</div>
+                        <div class="font-mono text-[10px] text-slate-500">SKU: ${escapeHtml(it.sku)} · item_id: ${escapeHtml(String(it.item_id || ''))}${it.conversion_rate && it.conversion_rate !== 1 ? ` · rate=${escapeHtml(String(it.conversion_rate))}` : ''}</div>
+                    </td>
+                    <td class="py-2.5 px-3 font-mono font-bold text-slate-700">CN ${escapeHtml(String(it.store_code || ''))}</td>
+                    <td class="py-2.5 px-3 text-right font-mono font-bold text-rose-700">${smFmtVnd(it.live_price)}</td>
+                    <td class="py-2.5 px-3 text-right font-mono font-bold text-emerald-700">${smFmtVnd(it.expected_price)}</td>
+                    <td class="py-2.5 px-3 text-right font-mono font-bold text-slate-800">${diffSign}${smFmtVnd(it.diff_vnd)} <span class="text-[10px] text-slate-500">(${diffSign}${it.diff_pct}%)</span></td>
+                    <td class="py-2.5 px-3">
+                        <div>${smSourceBadge(it.error_source, it.error_source)}</div>
+                        <div class="text-[11px] text-slate-600 mt-0.5">${escapeHtml(it.reason_vi || '')}</div>
+                    </td>
+                    <td class="py-2.5 px-3 text-right whitespace-nowrap">
+                        ${canRetry ? `<button type="button" data-sku="${escapeHtml(it.sku)}" data-store="${escapeHtml(String(it.store_code || ''))}" onclick="retrySingleSkuPrice(this)" class="px-2.5 py-1 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-[11px] font-bold">Đẩy lại giá</button>` : '<span class="text-slate-400">Chỉ xem</span>'}
+                    </td>
+                </tr>
+            `;
+        }).join('');
+    }
+
+    async function loadSyncEvents(page = smState.page) {
+        smState.page = page;
+        const params = new URLSearchParams({ page: String(page), page_size: '30', hours: '72' });
+        const ch = document.getElementById('filter-sm-channel')?.value;
+        const stype = document.getElementById('filter-sm-type')?.value;
+        const st = document.getElementById('filter-sm-status')?.value;
+        const src = document.getElementById('filter-sm-source')?.value;
+        const sku = document.getElementById('filter-sm-sku')?.value.trim();
+        if (ch) params.set('channel_code', ch);
+        if (stype) params.set('sync_type', stype);
+        if (st) params.set('status', st);
+        if (src) params.set('error_source', src);
+        if (sku) params.set('sku', sku);
+
+        try {
+            const res = await authFetch('/api/v1/sync-monitor/events?' + params.toString());
+            if (!res.ok) return;
+            const json = await res.json();
+            const d = (json && json.data) || {};
+            const items = Array.isArray(d.items) ? d.items : [];
+            const meta = d.meta || {};
+            smState.totalPages = Number(meta.total_pages || 1);
+            smState.eventsById = {};
+            items.forEach(ev => { smState.eventsById[ev.id] = ev; });
+
+            const tbody = document.getElementById('sm-events-tbody');
+            tbody.innerHTML = items.length ? items.map(ev => `
+                <tr class="hover:bg-slate-50">
+                    <td class="py-2.5 px-3 font-mono text-[11px] text-slate-500 whitespace-nowrap">${ev.created_at ? escapeHtml(new Date(ev.created_at).toLocaleString('vi-VN')) : '--'}</td>
+                    <td class="py-2.5 px-3 whitespace-nowrap">
+                        <div class="font-extrabold text-slate-900">${escapeHtml(ev.channel_code)}</div>
+                        <div class="font-mono text-[10px] text-slate-500">${escapeHtml(ev.store_code || 'ALL')}</div>
+                    </td>
+                    <td class="py-2.5 px-3 font-mono font-bold text-slate-700">${escapeHtml(ev.sync_type)}</td>
+                    <td class="py-2.5 px-3">${smStatusBadge(ev.status)}</td>
+                    <td class="py-2.5 px-3">${smSourceBadge(ev.error_source, ev.error_source_label)}</td>
+                    <td class="py-2.5 px-3 max-w-md">
+                        <div class="font-semibold text-slate-800">${escapeHtml(ev.summary_message)}</div>
+                        ${ev.root_cause_detail ? `<div class="text-[11px] font-mono text-rose-700 truncate mt-0.5" title="${escapeHtml(ev.root_cause_detail)}">${escapeHtml(ev.root_cause_detail)}</div>` : ''}
+                    </td>
+                    <td class="py-2.5 px-3 text-right whitespace-nowrap space-x-1">
+                        <button type="button" data-id="${escapeHtml(ev.id)}" onclick="openSyncEventModal(this.dataset.id)" class="px-2 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-800 text-[11px] font-bold">Chi tiết</button>
+                        ${ev.incident_id ? '<a href="/system-status" class="px-2 py-1 rounded-lg bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 text-[11px] font-bold">Sự cố ↗</a>' : ''}
+                    </td>
+                </tr>
+            `).join('') : '<tr><td colspan="7" class="py-8 text-center text-slate-400">Chưa có bản ghi đồng bộ phù hợp bộ lọc.</td></tr>';
+
+            document.getElementById('sm-events-pagination-info').textContent = `Tổng ${Number(meta.total_items || 0)} bản ghi`;
+            document.getElementById('sm-events-page').textContent = `${smState.page} / ${smState.totalPages}`;
+            document.getElementById('btn-sm-prev').disabled = smState.page <= 1;
+            document.getElementById('btn-sm-next').disabled = smState.page >= smState.totalPages;
+        } catch (_) {}
+    }
+
+    function changeSyncEventsPage(delta) {
+        const next = smState.page + delta;
+        if (next < 1 || next > smState.totalPages) return;
+        loadSyncEvents(next);
+    }
+
+    function debounceSyncEvents() {
+        clearTimeout(smState.searchTimer);
+        smState.searchTimer = setTimeout(() => loadSyncEvents(1), 300);
+    }
+
+    function quickFilterChannel(ch) {
+        const sel = document.getElementById('filter-sm-channel');
+        if (sel) sel.value = ch;
+        loadSyncEvents(1);
+    }
+
+    function quickFilterSource(src) {
+        const sel = document.getElementById('filter-sm-source');
+        if (sel) sel.value = src;
+        loadSyncEvents(1);
+    }
+
+    function openSyncEventModal(eventId) {
+        const ev = smState.eventsById[eventId];
+        if (!ev) return;
+        document.getElementById('sm-modal-title').textContent = `${ev.channel_code} · ${ev.sync_type} (${ev.status})`;
+        document.getElementById('sm-modal-subtitle').textContent = `${ev.created_at ? new Date(ev.created_at).toLocaleString('vi-VN') : ''} · Nguồn kích hoạt: ${ev.trigger_source || '--'}`;
+        const sample = Array.isArray(ev.items_sample) ? ev.items_sample : [];
+        document.getElementById('sm-modal-body').innerHTML = `
+            <div class="p-3 rounded-xl bg-slate-50 border border-slate-200 space-y-1">
+                <div><strong>Tóm tắt:</strong> ${escapeHtml(ev.summary_message)}</div>
+                ${ev.error_source ? `<div><strong>Nguồn lỗi:</strong> ${smSourceBadge(ev.error_source, ev.error_source_label)}</div>` : ''}
+                ${ev.suggestion_vi ? `<div class="text-emerald-800"><strong>Hướng xử lý:</strong> ${escapeHtml(ev.suggestion_vi)}</div>` : ''}
+                ${ev.root_cause_detail ? `<div class="font-mono text-[11px] text-rose-700 break-all"><strong>Phản hồi gốc:</strong> ${escapeHtml(ev.root_cause_detail)}</div>` : ''}
+                ${ev.incident_id ? `<div><strong>Mã sự cố /system-status:</strong> <code class="font-mono text-rose-700">${escapeHtml(ev.incident_id)}</code> (<a href="/system-status" class="text-emerald-700 font-bold underline">Mở /system-status</a>)</div>` : ''}
+            </div>
+            ${sample.length ? `
+                <div>
+                    <div class="font-bold text-slate-700 mb-1">Chi tiết SKU mẫu (${sample.length} dòng):</div>
+                    <pre class="p-3 rounded-xl bg-slate-900 text-slate-100 font-mono text-[11px] overflow-x-auto" style="max-height:18rem;">${escapeHtml(JSON.stringify(sample, null, 2))}</pre>
+                </div>
+            ` : ''}
+        `;
+        document.getElementById('modal-sync-event-detail')?.classList.remove('hidden');
+    }
+
+    function closeSyncEventModal() {
+        document.getElementById('modal-sync-event-detail')?.classList.add('hidden');
+    }
+
+    async function triggerShopeeMartPriceScan() {
+        const btn = document.getElementById('btn-scan-price-drift');
+        if (btn) { btn.disabled = true; btn.textContent = 'Đang quét giá live ShopeeMart...'; }
+        try {
+            const res = await authFetch('/api/v1/sync-monitor/scan-price-drift', {
+                method: 'POST',
+                body: JSON.stringify({}),
+            });
+            const json = await res.json();
+            if (!res.ok || !json.success) {
+                showToast(json.message || 'Quét lệch giá thất bại.', 'error');
+                return;
+            }
+            showToast(json.message || 'Hoàn tất quét lệch giá ShopeeMart!', 'success');
+            await refreshSyncMonitorAll();
+        } catch (_) {
+            showToast('Lỗi kết nối khi quét lệch giá ShopeeMart.', 'error');
+        } finally {
+            if (btn) { btn.disabled = false; btn.textContent = 'Quét lệch giá ShopeeMart ngay'; }
+        }
+    }
+
+    async function retrySingleSkuPrice(btnEl) {
+        const sku = btnEl.dataset.sku;
+        const storeCode = btnEl.dataset.store || null;
+        btnEl.disabled = true;
+        btnEl.textContent = 'Đang đẩy...';
+        try {
+            const res = await authFetch('/api/v1/sync-monitor/retry-price', {
+                method: 'POST',
+                body: JSON.stringify({ channel_code: 'SHOPEEMART', sku, store_code: storeCode }),
+            });
+            const json = await res.json();
+            const d = (json && json.data) || {};
+            if (res.ok && json.success && d.status === 'SUCCESS') {
+                showToast(`Đẩy lại giá SKU ${sku} thành công!`, 'success');
+            } else {
+                const hint = d.error_source_label ? ` (${d.error_source_label})` : '';
+                showToast(`SKU ${sku} chưa cập nhật được${hint}. Đã ghi sự cố vào /system-status.`, 'error');
+            }
+            await refreshSyncMonitorAll();
+        } catch (_) {
+            showToast('Lỗi kết nối khi đẩy lại giá.', 'error');
+        } finally {
+            btnEl.disabled = false;
+            btnEl.textContent = 'Đẩy lại giá';
+        }
+    }
+
+    async function refreshSyncMonitorAll() {
+        await Promise.all([loadSyncOverview(), loadSyncEvents(smState.page)]);
+    }
+
+    document.addEventListener('DOMContentLoaded', () => {
+        refreshSyncMonitorAll();
+    });
+</script>
+{% endblock %}

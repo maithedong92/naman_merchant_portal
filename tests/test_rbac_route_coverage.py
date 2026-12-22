@@ -83,6 +83,8 @@ EXEMPT_SSR_PATHS: Set[str] = {
     "/users",
     "/admin/system-status",
     "/system-status",
+    "/admin/sync-monitor",
+    "/sync-monitor",
     "/admin/backup-monitor",
     "/backup-monitor",
     "/admin/backup-monitor/gdrive-guide",

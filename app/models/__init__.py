@@ -33,6 +33,7 @@ from app.models.shopee_mapping import (
     ShopeeSyncSetting,
 )
 from app.models.backup import BackupConfig
+from app.models.sync_event import ChannelSyncEvent
 
 __all__ = [
     "TimestampMixin",
@@ -78,5 +79,6 @@ __all__ = [
     "ShopeeSyncSetting",
     "ShopeeItemMapping",
     "BackupConfig",
+    "ChannelSyncEvent",
 ]
 

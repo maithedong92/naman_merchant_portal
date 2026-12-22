@@ -595,6 +595,27 @@ async def propagate_skus_to_external_channel(
                 logger.warning(
                     f"Không thể tự động tạo/publish SKU '{ps['sku']}' lên ShopeeMart: {list_ex}"
                 )
+                try:
+                    from app.services.sync_monitor_service import sync_monitor_service
+
+                    await sync_monitor_service.record_sync_event(
+                        db=None,
+                        channel_code="SHOPEEMART",
+                        store_code="ALL",
+                        sync_type="AUTOLIST",
+                        status="FAILED",
+                        sku=ps["sku"],
+                        sku_count=1,
+                        success_count=0,
+                        failed_count=1,
+                        trigger_source="POPPIES_CHANNEL_PUSH",
+                        summary_message=f"Không thể tự động tạo/publish SKU '{ps['sku']}' lên ShopeeMart",
+                        root_cause_detail=str(list_ex),
+                        items_sample=[{"sku": ps["sku"], "error_message": str(list_ex)[:300]}],
+                        endpoint="/api/v2/product/add_item",
+                    )
+                except Exception:
+                    pass
 
     sync_summaries: List[Dict[str, Any]] = []
     for store_id, partner_store_id in outlets:
@@ -667,10 +688,62 @@ async def propagate_skus_to_external_channel(
                     "message": res.message,
                 }
             )
+            try:
+                from app.services.sync_monitor_service import sync_monitor_service
+
+                # ShopeeMart PRICE-only failures are already recorded as dedicated PRICE events inside adapter
+                is_sm_price_only = (
+                    adapter.channel_code == "SHOPEEMART"
+                    and not res.success
+                    and isinstance(res.details, dict)
+                    and int(res.details.get("price_errors_count") or 0) > 0
+                    and all(" (price): " in str(e) for e in (res.details.get("errors") or []))
+                )
+                if not is_sm_price_only:
+                    await sync_monitor_service.record_sync_event(
+                        db=None,
+                        channel_code=canon_code,
+                        store_code=str(partner_store_id),
+                        sync_type="STOCK",
+                        status="SUCCESS" if res.success else "FAILED",
+                        sku=(stock_items[0]["sku"] if len(stock_items) == 1 else None),
+                        sku_count=len(stock_items),
+                        success_count=int(res.total_synced or 0),
+                        failed_count=0 if res.success else max(1, int(getattr(res, "failed_count", 0) or 1)),
+                        trigger_source="POPPIES_CHANNEL_PUSH",
+                        summary_message=str(res.message or f"Đồng bộ tồn/giá {canon_code} (store={partner_store_id})"),
+                        root_cause_detail=(None if res.success else str(res.message or "")),
+                        items_sample=[
+                            {"sku": it["sku"], "stock": it.get("available_stock"), "price": it.get("price")}
+                            for it in stock_items[:20]
+                        ],
+                    )
+            except Exception:
+                pass
         except Exception as ex:
             logger.error(
                 f"Lỗi đồng bộ tự động SKU lên kênh {canon_code} (store={partner_store_id}): {ex}"
             )
+            try:
+                from app.services.sync_monitor_service import sync_monitor_service
+
+                await sync_monitor_service.record_sync_event(
+                    db=None,
+                    channel_code=canon_code,
+                    store_code=str(partner_store_id),
+                    sync_type="STOCK",
+                    status="FAILED",
+                    sku=(stock_items[0]["sku"] if stock_items else None),
+                    sku_count=len(stock_items),
+                    success_count=0,
+                    failed_count=len(stock_items) or 1,
+                    trigger_source="POPPIES_CHANNEL_PUSH",
+                    summary_message=f"Lỗi đồng bộ SKU lên kênh {canon_code} (store={partner_store_id}): {ex}",
+                    root_cause_detail=str(ex),
+                    items_sample=[{"sku": it["sku"], "error_message": str(ex)[:300]} for it in stock_items[:20]],
+                )
+            except Exception:
+                pass
             sync_summaries.append(
                 {
                     "channel_code": canon_code,
@@ -866,8 +939,44 @@ async def propagate_channel_menu_to_external_channel(
                     "message": res.message,
                 }
             )
+            try:
+                from app.services.sync_monitor_service import sync_monitor_service
+
+                await sync_monitor_service.record_sync_event(
+                    db=None,
+                    channel_code=canon_code,
+                    store_code=str(target_partner_store_id),
+                    sync_type="MENU",
+                    status="SUCCESS" if res.success else "FAILED",
+                    sku_count=int(res.total_synced or 0),
+                    success_count=int(res.total_synced or 0) if res.success else 0,
+                    failed_count=0 if res.success else max(1, int(getattr(res, "failed_count", 0) or 1)),
+                    trigger_source="POPPIES_MENU_PUSH",
+                    summary_message=str(res.message or f"Đồng bộ menu {canon_code} (store={target_partner_store_id})"),
+                    root_cause_detail=(None if res.success else str(res.message or "")),
+                )
+            except Exception:
+                pass
         except Exception as ex:
             logger.error(f"Lỗi đồng bộ menu kênh {canon_code} (store={target_partner_store_id}): {ex}")
+            try:
+                from app.services.sync_monitor_service import sync_monitor_service
+
+                await sync_monitor_service.record_sync_event(
+                    db=None,
+                    channel_code=canon_code,
+                    store_code=str(target_partner_store_id),
+                    sync_type="MENU",
+                    status="FAILED",
+                    sku_count=0,
+                    success_count=0,
+                    failed_count=1,
+                    trigger_source="POPPIES_MENU_PUSH",
+                    summary_message=f"Lỗi đồng bộ menu kênh {canon_code} (store={target_partner_store_id}): {ex}",
+                    root_cause_detail=str(ex),
+                )
+            except Exception:
+                pass
             if not use_isolated_sessions and db is not None and not getattr(db, "is_active", True) and hasattr(db, "rollback"):
                 try:
                     await db.rollback()
@@ -979,6 +1088,31 @@ async def _propagate_shopeemart_names(
                 ),
             }
         )
+        try:
+            from app.services.sync_monitor_service import sync_monitor_service
+
+            await sync_monitor_service.record_sync_event(
+                db=None,
+                channel_code="SHOPEEMART",
+                store_code=str(eff_shop_id),
+                sync_type="NAME",
+                status="SUCCESS" if not errors else ("PARTIAL" if updated > 0 else "FAILED"),
+                sku=(clean_skus[0] if len(clean_skus) == 1 else None),
+                sku_count=updated + len(errors),
+                success_count=updated,
+                failed_count=len(errors),
+                trigger_source="POPPIES_NAME_PUSH",
+                summary_message=(
+                    f"Cập nhật tên {updated} sản phẩm ShopeeMart (shop #{eff_shop_id})"
+                    if not errors
+                    else f"Lỗi cập nhật tên ShopeeMart ({len(errors)} lỗi, {updated} thành công): {errors[0]}"
+                ),
+                root_cause_detail=("; ".join(errors[:3]) if errors else None),
+                items_sample=[{"error_message": e[:300]} for e in errors[:20]] if errors else None,
+                endpoint="/api/v2/product/update_item",
+            )
+        except Exception:
+            pass
     return summaries
 
 

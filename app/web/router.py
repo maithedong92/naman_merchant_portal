@@ -154,6 +154,7 @@ _FALLBACK_LANDING_CANDIDATES = (
     ("/admin/promotions", "route.promotions", "promotions.view"),
     ("/admin/users", "route.users", "users.view"),
     ("/system-status", "route.system_status", "system.view_health"),
+    ("/admin/sync-monitor", "route.sync_monitor", "system.view_health"),
     ("/admin/backup-monitor", "route.backup_monitor", "system.admin"),
     ("/admin/haravan-decoy", "route.haravan_decoy", "system.admin"),
 )
@@ -328,6 +329,23 @@ async def system_status_page(
         "system_status",
         required_caps=("system.view_health",),
         route_key="route.system_status",
+    )
+
+
+@web_router.get("/sync-monitor", response_class=HTMLResponse)
+@web_router.get("/admin/sync-monitor", response_class=HTMLResponse)
+async def sync_monitor_page(
+    request: Request,
+    db: Optional[AsyncSession] = Depends(get_optional_db),
+):
+    """Serve Cross-Channel Sync Observability & Price Drift Monitor page (`system.view_health`)."""
+    return await _render_protected_page(
+        request,
+        db,
+        "sync_monitor.html",
+        "sync_monitor",
+        required_caps=("system.view_health",),
+        route_key="route.sync_monitor",
     )
 
 

@@ -114,7 +114,7 @@ def test_alembic_upgrade_downgrade_and_seed_parity_sqlite(tmp_path: Path, monkey
 
             with sync_engine.connect() as conn:
                 rev = conn.execute(text("SELECT version_num FROM alembic_version")).scalar_one()
-                assert rev == "n2a3b4c5d6e7"
+                assert rev == "o2a3b4c5d6e7"
 
                 roles = conn.execute(
                     text("SELECT id, code, role_rank, is_active, is_immutable, default_route FROM roles")
@@ -146,6 +146,7 @@ def test_alembic_upgrade_downgrade_and_seed_parity_sqlite(tmp_path: Path, monkey
             assert "role_permissions" not in tables
             assert "role_route_permissions" not in tables
             assert "user_route_overrides" not in tables
+            assert "channel_sync_events" not in tables
             assert "user_stores" not in tables
             assert "rbac_audit_logs" not in tables
             user_cols = {c["name"] for c in insp.get_columns("users")}

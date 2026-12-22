@@ -1973,6 +1973,42 @@ class PromotionSyncService:
         if not effective_dry_run and promo.sync_paused_manually and force:
             promo.sync_paused_manually = False
 
+        if not effective_dry_run and results:
+            failed_by_ch: Dict[str, List[Dict[str, Any]]] = {}
+            ok_by_ch: Dict[str, int] = {}
+            for r in results:
+                if not isinstance(r, dict) or r.get("skipped"):
+                    continue
+                ch_c = str(r.get("channel") or r.get("channel_code") or "SYSTEM").strip().upper()
+                st_r = str(r.get("status") or "").strip().upper()
+                if st_r == "FAILED":
+                    failed_by_ch.setdefault(ch_c, []).append(r)
+                elif st_r in ("SYNCED", "ACTIVE", "SUCCESS", "UPDATED"):
+                    ok_by_ch[ch_c] = ok_by_ch.get(ch_c, 0) + 1
+            if failed_by_ch:
+                try:
+                    from app.services.sync_monitor_service import sync_monitor_service
+
+                    for ch_c, fail_list in failed_by_ch.items():
+                        first_err = str(fail_list[0].get("error") or fail_list[0].get("reason") or "Promotion sync failed")
+                        ok_cnt = ok_by_ch.get(ch_c, 0)
+                        await sync_monitor_service.record_sync_event(
+                            db,
+                            channel_code=ch_c,
+                            store_code=str(fail_list[0].get("store_code") or "") or None,
+                            sync_type="PROMOTION",
+                            status="PARTIAL" if ok_cnt > 0 else "FAILED",
+                            sku_count=len(fail_list) + ok_cnt,
+                            success_count=ok_cnt,
+                            failed_count=len(fail_list),
+                            trigger_source="PROMOTION_SYNC",
+                            summary_message=f"Đồng bộ CTKM {code} trên {ch_c}: {len(fail_list)} chi nhánh lỗi ({first_err[:180]})",
+                            root_cause_detail=first_err,
+                            items_sample=fail_list[:20],
+                        )
+                except Exception as mon_ex:
+                    logger.warning(f"sync_monitor hook failed for PROMOTION {code}: {mon_ex}")
+
         await db.commit()
         return {
             "success": True,
