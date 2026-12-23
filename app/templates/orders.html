@@ -4032,6 +4032,9 @@
             const shipping = (o.shipping_lines && o.shipping_lines[0] && o.shipping_lines[0].price) || 0;
             const totalAmount = Number(o.total_price || 0);
 
+            const deliveryTimeText = extractHaravanDeliveryTime(o);
+            const paymentBadgeHtml = renderHaravanPaymentBadge(o, procStatus === 'Đã hủy', totalAmount, { compact: true });
+
             // Card HTML (Option 3 Apple Card)
             html += `
                 <div class="bg-white rounded-2xl p-5 border ${isUnassigned ? 'border-amber-300 ring-2 ring-amber-100' : 'border-slate-200/80'} apple-shadow apple-card">
@@ -4047,6 +4050,7 @@
                                 <span class="px-2 py-0.5 rounded-full bg-slate-100 text-[11px] font-mono text-slate-600 font-bold">#${escapeHtml(o.id)}</span>
                             </div>
                             ${storeBadge}
+                            ${paymentBadgeHtml}
                         </div>
                         <div class="flex items-center space-x-2">
                             <span class="text-xs text-slate-400 font-medium">${escapeHtml(timeAgo)}</span>
@@ -4065,6 +4069,7 @@
                                     ${custPhone !== '--' ? `<a href="tel:${escapeHtml(custPhone)}" class="text-xs text-emerald-700 font-bold hover:underline">${escapeHtml(custPhone)}</a>` : ''}
                                 </div>
                                 <div class="text-xs text-slate-600 leading-relaxed">${escapeHtml(deliveryAddr)}</div>
+                                ${deliveryTimeText ? `<div class="mt-1.5 inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-sky-50 border border-sky-200 text-sky-800 text-[11px] font-bold"><span>🕒</span><span>Giao hàng: ${escapeHtml(deliveryTimeText)}</span></div>` : ''}
                                 ${noteHtml}
                             </div>
                             ${internalInfoHtml}
@@ -5422,6 +5427,8 @@
         const discount = order.total_discounts || 0;
         const shippingFee = (order.shipping_lines && order.shipping_lines[0] && order.shipping_lines[0].price) || 0;
         const totalAmount = order.total_price || 0;
+        const deliveryTimeText = extractHaravanDeliveryTime(order);
+        const paymentDetailHtml = renderHaravanPaymentBadge(order, procStatus === 'Đã hủy', totalAmount, { showGateway: true });
 
         let basicHtml = `
             <!-- Notes Group (Customer Note Read-Only + Internal Admin Note Editable) -->
@@ -5466,7 +5473,16 @@
                     <div><span class="text-slate-600">Ngày đặt:</span> <span class="text-slate-900 font-medium">${formatDateTime(order.created_at)}</span></div>
                     <div><span class="text-slate-600">Khách hàng:</span> <strong class="text-slate-900">${escapeHtml(custName)}</strong></div>
                     <div><span class="text-slate-600">Số điện thoại:</span> ${custPhone !== '--' ? `<a href="tel:${escapeHtml(custPhone)}" class="text-sky-700 font-semibold hover:underline">📞 ${escapeHtml(custPhone)}</a>` : '<span class="text-slate-500">--</span>'}</div>
-                    <div><span class="text-slate-600">Trạng thái thanh toán:</span> <span class="font-semibold text-slate-900">${escapeHtml(order.financial_status || 'Chưa thanh toán')}</span></div>
+                    <div>
+                        <span class="text-slate-600">Thời gian giao hàng:</span>
+                        ${deliveryTimeText
+                            ? `<span class="inline-flex items-center px-2 py-0.5 rounded-md bg-sky-50 text-sky-800 border border-sky-200 font-bold text-[11px] ml-1">🕒 ${escapeHtml(deliveryTimeText)}</span>`
+                            : '<span class="text-slate-500 font-medium ml-1">--</span>'}
+                    </div>
+                    <div class="md:col-span-2 lg:col-span-3 flex flex-wrap items-center gap-1.5">
+                        <span class="text-slate-600">Trạng thái thanh toán:</span>
+                        ${paymentDetailHtml}
+                    </div>
                     <div class="md:col-span-2 lg:col-span-3"><span class="text-slate-600">Địa chỉ giao hàng:</span> <span class="text-slate-900 font-medium">${escapeHtml(deliveryAddr)}</span></div>
                 </div>
                 <div class="pt-2.5 border-t border-slate-200 flex flex-wrap items-center justify-between text-[12px]">
@@ -5983,6 +5999,8 @@
                     <div><span class="text-slate-600">Khách hàng:</span> <strong class="text-slate-900">${escapeHtml(order.customer_name || 'Khách vãng lai')}</strong></div>
                     <div><span class="text-slate-600">SĐT khách:</span> ${order.customer_phone ? `<a href="tel:${escapeHtml(order.customer_phone)}" class="text-sky-700 font-semibold hover:underline">📞 ${escapeHtml(order.customer_phone)}</a>` : '<span class="text-slate-500">--</span>'}</div>
                     <div><span class="text-slate-600">Tài xế nhận:</span> ${order.driver_name ? `<strong class="text-slate-900">${escapeHtml(order.driver_name)}</strong> (${escapeHtml(order.driver_phone || '')})` : '<span class="text-slate-500 italic">Chưa có tài xế</span>'}</div>
+                    <div><span class="text-slate-600">Thời gian giao hàng:</span> ${order.estimated_ready_time ? `<span class="inline-flex items-center px-2 py-0.5 rounded-md bg-sky-50 text-sky-800 border border-sky-200 font-bold text-[11px] ml-1">🕒 ${formatDateTime(order.estimated_ready_time)}</span>` : '<span class="text-slate-500 font-medium ml-1">--</span>'}</div>
+                    <div><span class="text-slate-600">Trạng thái thanh toán:</span> <span class="inline-flex items-center px-2 py-0.5 rounded-md bg-emerald-50 text-emerald-800 border border-emerald-200 font-bold text-[11px] ml-1">${escapeHtml(order.payment_status || 'Thanh toán qua sàn')}</span></div>
                     ${virtualContactHtml}
                     <div class="md:col-span-2 lg:col-span-3"><span class="text-slate-600">Địa chỉ giao hàng:</span> <span class="text-slate-900 font-medium">${escapeHtml(order.delivery_address || '--')}</span></div>
                 </div>
@@ -7101,28 +7119,101 @@
         return map[String(status || '').toUpperCase()] || String(status || 'Chờ xử lý');
     }
 
+    function extractHaravanDeliveryTime(order) {
+        if (!order || typeof order !== 'object') return '';
+        const attrs = Array.isArray(order.note_attributes) ? order.note_attributes : [];
+        let datePart = '';
+        let timePart = '';
+        for (const attr of attrs) {
+            if (!attr || typeof attr !== 'object') continue;
+            const rawName = String(attr.name || '').trim().toLowerCase();
+            const val = String(attr.value || '').trim();
+            if (!val) continue;
+            if (
+                rawName === 'thời gian giao hàng' ||
+                rawName === 'thoi gian giao hang' ||
+                rawName.includes('thời gian giao') ||
+                rawName.includes('thoi gian giao') ||
+                rawName === 'delivery_time' ||
+                rawName === 'delivery time' ||
+                rawName.includes('khung giờ giao') ||
+                rawName.includes('khung gio giao')
+            ) {
+                return val;
+            }
+            if (rawName.includes('ngày giao') || rawName.includes('ngay giao') || rawName === 'delivery_date') {
+                datePart = val;
+            } else if (rawName.includes('giờ giao') || rawName.includes('gio giao')) {
+                timePart = val;
+            }
+        }
+        if (datePart || timePart) {
+            return [timePart, datePart].filter(Boolean).join(' ');
+        }
+        const direct = String(
+            order.delivery_time ||
+            (order.internal && order.internal.delivery_time) ||
+            ''
+        ).trim();
+        if (direct) return direct;
+
+        // Fallback: first line of customer note often carries Haravan slot e.g. "13:00 - 14:00 ngày 12/23/2026"
+        const noteText = String(order.note || '').trim();
+        if (noteText) {
+            const firstLine = noteText.split(/\r?\n/)[0].trim();
+            const m = firstLine.match(/^(\d{1,2}:\d{2}\s*[-–]\s*\d{1,2}:\d{2}\s+ng[aà]y\s+\d{1,2}\/\d{1,2}\/\d{2,4})/i);
+            if (m && m[1]) return m[1].trim();
+        }
+        return '';
+    }
+
     function resolveHaravanPaymentInfo(order, isCancelled, totalAmount) {
         const rawStatus = String((order && order.financial_status) || '').toLowerCase().trim();
-        const gateway = String((order && (order.gateway || order.payment_gateway_names?.[0])) || '').trim();
+        const gateway = String((order && (order.gateway || order.gateway_code || order.payment_gateway_names?.[0])) || '').trim();
         const cleanTotal = Number(totalAmount || 0) || 0;
 
         if (rawStatus === 'paid') {
-            return { statusLabel: 'Đã thanh toán', gateway, codAmount: 0 };
+            return { rawStatus, statusLabel: 'Đã thanh toán', gateway, codAmount: 0 };
         }
         if (rawStatus === 'partially_paid') {
-            return { statusLabel: 'Thanh toán một phần', gateway, codAmount: isCancelled ? 0 : cleanTotal };
+            return { rawStatus, statusLabel: 'Thanh toán một phần', gateway, codAmount: isCancelled ? 0 : cleanTotal };
         }
         if (rawStatus === 'refunded' || rawStatus === 'partially_refunded') {
-            return { statusLabel: 'Đã hoàn tiền', gateway, codAmount: 0 };
+            return { rawStatus, statusLabel: 'Đã hoàn tiền', gateway, codAmount: 0 };
         }
         if (rawStatus === 'voided') {
-            return { statusLabel: 'Đã hủy thanh toán', gateway, codAmount: 0 };
+            return { rawStatus, statusLabel: 'Đã hủy thanh toán', gateway, codAmount: 0 };
         }
         return {
-            statusLabel: rawStatus ? `Chờ thanh toán (${rawStatus})` : 'Chưa thanh toán (Thu COD)',
+            rawStatus: rawStatus || 'pending',
+            statusLabel: rawStatus === 'pending' || !rawStatus ? 'Chưa thanh toán (Chờ thanh toán)' : `Chờ thanh toán (${rawStatus})`,
             gateway,
             codAmount: isCancelled ? 0 : cleanTotal
         };
+    }
+
+    function renderHaravanPaymentBadge(order, isCancelled, totalAmount, opts = {}) {
+        const info = resolveHaravanPaymentInfo(order, isCancelled, totalAmount);
+        let cls = 'bg-amber-50 text-amber-800 border-amber-200';
+        let icon = '⏳';
+        if (info.rawStatus === 'paid') {
+            cls = 'bg-emerald-50 text-emerald-800 border-emerald-200';
+            icon = '✅';
+        } else if (info.rawStatus === 'refunded' || info.rawStatus === 'partially_refunded') {
+            cls = 'bg-sky-50 text-sky-800 border-sky-200';
+            icon = '↩️';
+        } else if (info.rawStatus === 'voided') {
+            cls = 'bg-slate-100 text-slate-600 border-slate-200';
+            icon = '🚫';
+        }
+        const shortLabel = opts.compact
+            ? (info.rawStatus === 'paid' ? 'Đã thanh toán' : (info.rawStatus === 'partially_paid' ? 'TT một phần' : (info.rawStatus === 'refunded' || info.rawStatus === 'partially_refunded' ? 'Đã hoàn tiền' : (info.rawStatus === 'voided' ? 'Hủy TT' : 'Chưa thanh toán'))))
+            : info.statusLabel;
+        const badge = `<span class="inline-flex items-center gap-1 px-2 py-0.5 rounded-md border font-bold text-[11px] ${cls}" title="${escapeHtml(info.gateway || info.statusLabel)}"><span>${icon}</span><span>${escapeHtml(shortLabel)}</span></span>`;
+        if (opts.showGateway && info.gateway) {
+            return `${badge}<span class="text-[11px] text-slate-600 font-medium">(${escapeHtml(info.gateway)})</span>`;
+        }
+        return badge;
     }
 
     function normalizeHaravanPrintItems(order) {
@@ -7277,7 +7368,8 @@
                 secondaryCode,
                 channelLabel: `Haravan (${sourceUpper})`,
                 createdAtText: formatPrintDateTimeRaw(srcOrder.created_at),
-                estimatedReadyText: '',
+                estimatedReadyText: extractHaravanDeliveryTime(srcOrder),
+                deliveryTimeLabel: 'Thời gian giao hàng',
                 statusLabel: procStatus,
                 isCancelled,
                 isEdited: false,
@@ -7609,7 +7701,7 @@
                             <div><span class="text-slate-600">ĐVVC:</span> <strong class="text-slate-950">${escapeHtml(data.logistics.carrier || 'Nam An Market')}</strong></div>
                             ${data.logistics.trackingCode ? `<div class="col-span-2"><span class="text-slate-600">Mã vận đơn:</span> <strong class="font-mono text-slate-950">${escapeHtml(data.logistics.trackingCode)}</strong></div>` : ''}
                             ${data.logistics.driverName ? `<div class="col-span-2"><span class="text-slate-600">Tài xế nhận:</span> <strong class="text-slate-950">${escapeHtml(data.logistics.driverName)}</strong>${data.logistics.driverPhone ? ` (<span class="font-mono">${escapeHtml(data.logistics.driverPhone)}</span>)` : ''}</div>` : ''}
-                            ${data.estimatedReadyText ? `<div class="col-span-2"><span class="text-slate-600">Dự kiến sẵn sàng:</span> <strong class="font-mono text-slate-950">${escapeHtml(data.estimatedReadyText)}</strong></div>` : ''}
+                            ${data.estimatedReadyText ? `<div class="col-span-2"><span class="text-slate-600">${escapeHtml(data.deliveryTimeLabel || 'Dự kiến sẵn sàng')}:</span> <strong class="font-mono text-slate-950">${escapeHtml(data.estimatedReadyText)}</strong></div>` : ''}
                         </div>
                     </div>
                 </div>
