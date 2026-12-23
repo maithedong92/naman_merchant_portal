@@ -382,7 +382,7 @@ async def test_quick_order_ump_local_only_math_dynamic_rbac_and_reports(db_sessi
         mock_hrv_create.assert_not_awaited()
 
     assert created["id"].startswith("ump-")
-    assert created["order_number"].startswith("#NA-UMP-")
+    assert created["order_number"] == "#UMP000001"
     assert created["pushed_to_haravan"] is False
     assert created["subtotal"] == 403000.0
     assert created["total_discounts"] == 47500.0
@@ -1640,3 +1640,120 @@ async def test_round3_security_decoy_addresses_rbac_pricing_idempotency_geo_and_
         await cust_svc.search_customers(pg_fake_db, "0909123456")
     assert len(pg_sqls) == 1
     assert "all(" in pg_sqls[0].lower() and "NOT IN" not in pg_sqls[0]
+
+
+@pytest.mark.asyncio
+async def test_ump_sequential_order_number_and_edit_quick_order_lifecycle(db_session: AsyncSession):
+    """Verify #UMP000001 -> #UMP000002 sequential numbering, edit lifecycle, audit diff, and guards."""
+    from app.core.exceptions import BadRequestError, ForbiddenError
+    from app.schemas.quick_order import QuickOrderUpdateRequest
+
+    s1, s2, p1, p2 = await _seed_stores_and_products(db_session)
+    cs_user = User(
+        id="u-cs-edit",
+        username="cs_edit",
+        email="cs_edit@naman.local",
+        hashed_password="x",
+        full_name="CS Edit",
+        role=UserRole.CS.value,
+        is_active=True,
+    )
+    store1_mgr = User(
+        id="u-mgr-10001",
+        username="mgr_10001",
+        email="mgr1@naman.local",
+        hashed_password="x",
+        full_name="QL 10001",
+        role=UserRole.STORE_MANAGER.value,
+        store_id=s1.id,
+        store_scope="SELECTED_STORES",
+        is_active=True,
+    )
+    db_session.add_all([cs_user, store1_mgr])
+    await db_session.commit()
+
+    cust_svc = HaravanCustomerService(client=MagicMock())
+    qo_svc = QuickOrderService(customer_service=cust_svc)
+
+    base_payload = {
+        "source": "zalo",
+        "assigned_store": None,
+        "customer": {"full_name": "Lê Thị Mai", "phone": "0908111222"},
+        "shipping_address": {
+            "address1": "21 Thảo Điền",
+            "province": "Hồ Chí Minh",
+            "district": "Thành phố Thủ Đức",
+            "ward": "Phường Thảo Điền",
+        },
+        "line_items": [
+            {"sku": p1.sku, "product_id": p1.id, "title": p1.name, "quantity": 1, "unit_price": 89000.0},
+        ],
+        "payment_method": "COD",
+        "delivery_time": "10:00 - 11:00 ngày 23/12/2026",
+        "delivery_note": "Gọi trước khi giao",
+    }
+
+    o1 = await qo_svc.create_quick_order(db_session, QuickOrderCreateRequest(**base_payload), cs_user)
+    o2 = await qo_svc.create_quick_order(db_session, QuickOrderCreateRequest(**base_payload), cs_user)
+    assert o1["order_number"] == "#UMP000001"
+    assert o2["order_number"] == "#UMP000002"
+    assert o1["order"]["note_attributes"] == [{"name": "Thời gian giao hàng", "value": "10:00 - 11:00 ngày 23/12/2026"}]
+    assert o1["order_processing_status"] == "Đơn hàng mới"
+
+    # Edit o1: change quantity, add 2nd item, switch payment to PAID, assign store 10005, update delivery_time
+    edit_req = QuickOrderUpdateRequest(
+        **{
+            **base_payload,
+            "assigned_store": "10005",
+            "payment_method": "PAID",
+            "shipping_fee": 20000.0,
+            "delivery_time": "14:00 - 15:00 ngày 23/12/2026",
+            "line_items": [
+                {"sku": p1.sku, "product_id": p1.id, "title": p1.name, "quantity": 2, "unit_price": 89000.0},
+                {"sku": p2.sku, "product_id": p2.id, "title": p2.name, "quantity": 0.5, "unit_price": 450000.0},
+            ],
+            "edit_reason": "Khách thêm thịt bò và chuyển khoản trước",
+        }
+    )
+    updated = await qo_svc.update_quick_order(db_session, o1["id"], edit_req, cs_user)
+    assert updated["order_number"] == "#UMP000001"  # preserved
+    assert updated["assigned_store"] == "10005"
+    assert updated["order_processing_status"] == "Đã phân tuyến"  # advanced automatically
+    assert updated["financial_status"] == "paid"
+    assert updated["total_price"] == 423000.0  # 178k + 225k + 20k ship
+    assert updated["edit_count"] == 1
+    assert updated["order"]["note_attributes"] == [{"name": "Thời gian giao hàng", "value": "14:00 - 15:00 ngày 23/12/2026"}]
+    hist = updated["order"]["internal"]["history"]
+    assert len(hist) == 2
+    assert hist[-1]["action"] == "Chỉnh sửa đơn nhanh nội bộ UMP"
+    assert "Khách thêm thịt bò" in hist[-1]["details"]
+
+    # Store manager of 10001 MUST NOT edit order assigned to 10005
+    with pytest.raises(ForbiddenError):
+        await qo_svc.update_quick_order(db_session, o1["id"], edit_req, store1_mgr)
+
+    # Terminal order (Hoàn thành) MUST reject edits
+    row1 = (await db_session.execute(select(HaravanOrder).where(HaravanOrder.id == o1["id"]))).scalar_one()
+    row1.order_processing_status = "Hoàn thành"
+    row1.internal = {**(row1.internal or {}), "order_processing_status": "Hoàn thành"}
+    await db_session.commit()
+    with pytest.raises(BadRequestError):
+        await qo_svc.update_quick_order(db_session, o1["id"], edit_req, cs_user)
+
+    # Haravan-synced order (non-UMP) MUST reject edits
+    db_session.add(
+        HaravanOrder(
+            id="900001",
+            order_number="#NA900001",
+            source="web",
+            order_processing_status="Đơn hàng mới",
+            total_price=100000,
+            payload={"id": "900001", "order_number": "#NA900001"},
+            internal={"order_processing_status": "Đơn hàng mới"},
+            is_decoy=False,
+        )
+    )
+    await db_session.commit()
+    with pytest.raises(BadRequestError):
+        await qo_svc.update_quick_order(db_session, "900001", edit_req, cs_user)
+

@@ -1,17 +1,20 @@
+import copy
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal, ROUND_HALF_UP
 import hashlib
 import json
 import logging
+import re
 import secrets
 from typing import Any, Dict, List, Optional, Tuple
 import uuid
 
-from sqlalchemy import or_, select
+from sqlalchemy import or_, select, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm.attributes import flag_modified
 
-from app.core.exceptions import BadRequestError, ConflictError, ForbiddenError
+from app.core.exceptions import BadRequestError, ConflictError, ForbiddenError, NotFoundError
 from app.models.haravan_customer import DEFAULT_QUICK_ORDER_ALLOWED_ROLES
 from app.models.haravan_order import HaravanOrder
 from app.models.inventory import StoreInventory
@@ -24,7 +27,11 @@ from app.modules.haravan.customer_service import (
     haravan_customer_service,
     normalize_vn_phone,
 )
-from app.schemas.quick_order import CONFIGURABLE_QUICK_ORDER_ROLES, QuickOrderCreateRequest
+from app.schemas.quick_order import (
+    CONFIGURABLE_QUICK_ORDER_ROLES,
+    QuickOrderCreateRequest,
+    QuickOrderUpdateRequest,
+)
 from app.services.auth_service import auth_service
 from app.services.authz_service import authz_service
 from app.services.haravan_order_service import HaravanOrderService, haravan_order_service
@@ -291,131 +298,78 @@ class QuickOrderService:
         now_utc: datetime,
         *,
         idempotency_order_id: Optional[str] = None,
+        sequence_number: Optional[int] = None,
     ) -> Tuple[str, str]:
         now_vn = now_utc.astimezone(VN_TZ)
-        suffix = secrets.token_hex(3).upper()
         order_id = idempotency_order_id or f"ump-{now_vn.strftime('%Y%m%d%H%M%S')}-{uuid.uuid4().hex[:6]}"
-        order_number = f"#NA-UMP-{now_vn.strftime('%y%m%d')}-{suffix}"
+        seq = int(sequence_number) if sequence_number is not None and int(sequence_number) > 0 else 1
+        order_number = f"#UMP{seq:06d}"
         return order_id, order_number
 
     @staticmethod
-    def _build_idempotency_order_id(user_id: str, idempotency_key: str) -> str:
-        digest = hashlib.sha256(f"{user_id}:{idempotency_key}".encode("utf-8")).hexdigest()[:24]
-        return f"ump-idem-{digest}"
+    async def _next_ump_order_sequence(db: AsyncSession) -> int:
+        """
+        Allocate next sequential integer for `#UMP000001`, `#UMP000002`, ... (matching Haravan `#NA` style).
+        Acquires a PostgreSQL transaction-scoped advisory lock when running on Postgres to prevent races.
+        """
+        try:
+            bind = db.get_bind()
+            dialect_name = getattr(getattr(bind, "dialect", None), "name", "")
+            if dialect_name == "postgresql":
+                await db.execute(text("SELECT pg_advisory_xact_lock(78678601)"))
+        except Exception:
+            pass
 
-    @staticmethod
-    def _build_request_fingerprint(payload: QuickOrderCreateRequest, effective_store: Optional[str]) -> str:
-        canonical = {
-            "effective_store": effective_store,
-            "payload": payload.model_dump(mode="json", exclude={"client_request_id"}),
-        }
-        raw = json.dumps(canonical, sort_keys=True, ensure_ascii=False, separators=(",", ":"))
-        return hashlib.sha256(raw.encode("utf-8")).hexdigest()
-
-    def _validate_and_serialize_idempotent_replay(
-        self,
-        existing_order: HaravanOrder,
-        perm: Dict[str, Any],
-        request_hash: str,
-    ) -> Dict[str, Any]:
-        allowed_codes = set(perm.get("allowed_store_codes") or [])
-        if perm.get("locked_store_code"):
-            allowed_codes.add(str(perm["locked_store_code"]))
-        if not perm["has_global_access"] and existing_order.assigned_store not in allowed_codes:
-            raise ForbiddenError(
-                "Khóa Idempotency-Key thuộc đơn hàng của chi nhánh khác, không thể truy cập."
+        existing_nums = (
+            await db.execute(
+                select(HaravanOrder.order_number).where(
+                    HaravanOrder.order_number.like("#UMP%")
+                )
             )
-        internal_doc = existing_order.internal if isinstance(existing_order.internal, dict) else {}
-        stored_hash = internal_doc.get("idempotency_payload_hash")
-        if stored_hash and stored_hash != request_hash:
-            raise ConflictError(
-                "Khóa Idempotency-Key đã được dùng cho một đơn hàng khác. Vui lòng tạo lại yêu cầu mới."
-            )
-        return self._serialize_existing_quick_order(existing_order)
+        ).scalars().all()
+        max_seq = 0
+        for raw_num in existing_nums:
+            m = re.match(r"^#UMP(\d+)$", str(raw_num or "").strip())
+            if m:
+                val = int(m.group(1))
+                if val > max_seq:
+                    max_seq = val
+        return max_seq + 1
 
-    @staticmethod
-    def _serialize_existing_quick_order(order_row: HaravanOrder) -> Dict[str, Any]:
-        payload_doc = order_row.payload if isinstance(order_row.payload, dict) else {}
-        shipping_lines = payload_doc.get("shipping_lines") or []
-        ship_fee = float(shipping_lines[0].get("price", 0.0)) if shipping_lines and isinstance(shipping_lines[0], dict) else 0.0
-        cust_doc = payload_doc.get("customer") if isinstance(payload_doc.get("customer"), dict) else {}
-        return {
-            "id": order_row.id,
-            "order_number": order_row.order_number,
-            "source": order_row.source,
-            "assigned_store": order_row.assigned_store,
-            "order_processing_status": order_row.order_processing_status,
-            "subtotal": float(payload_doc.get("total_line_items_price") or 0.0),
-            "total_discounts": float(payload_doc.get("total_discounts") or 0.0),
-            "shipping_fee": ship_fee,
-            "total_price": float(order_row.total_price or 0.0),
-            "financial_status": order_row.financial_status,
-            "customer_id": cust_doc.get("id"),
-            "customer_name": order_row.customer_name,
-            "customer_phone": order_row.customer_phone,
-            "pushed_to_haravan": False,
-            "idempotent_replay": True,
-            "order": order_row.to_dict(),
-        }
-
-    async def create_quick_order(
+    async def _validate_and_compute_order_fields(
         self,
         db: AsyncSession,
         payload: QuickOrderCreateRequest,
-        current_user: User,
-        *,
-        idempotency_key: Optional[str] = None,
+        perm: Dict[str, Any],
     ) -> Dict[str, Any]:
-        """
-        Validate permissions, catalog SKUs, price overrides & totals server-side,
-        persist an UMP-local Haravan-format order inside `haravan_orders`,
-        upsert the customer locally, and NEVER call Haravan API.
-        """
-        perm = await self.require_quick_order_permission(db, current_user)
-
-        # Fail-closed branch isolation for non-global users
+        """Validate branch scope, phone, catalog SKUs, price overrides, discounts & totals server-side."""
         effective_store = str(payload.assigned_store or "").strip() or None
         if not perm["has_global_access"]:
             allowed_codes = list(perm.get("allowed_store_codes") or [])
             locked_store = perm["locked_store_code"]
             if not allowed_codes and not locked_store:
                 raise ForbiddenError(
-                    "Tài khoản chưa được gán chi nhánh phụ trách nên không thể tạo đơn nhanh."
+                    "Tài khoản chưa được gán chi nhánh phụ trách nên không thể tạo/sửa đơn nhanh."
                 )
             if effective_store:
                 if effective_store not in allowed_codes and effective_store != locked_store:
                     raise ForbiddenError(
-                        f"Tài khoản thuộc chi nhánh {locked_store or ', '.join(allowed_codes)} chỉ được tạo đơn cho chi nhánh được phân công."
+                        f"Tài khoản thuộc chi nhánh {locked_store or ', '.join(allowed_codes)} chỉ được thao tác đơn cho chi nhánh được phân công."
                     )
             else:
                 effective_store = locked_store or (allowed_codes[0] if len(allowed_codes) == 1 else None)
                 if not effective_store:
-                    raise BadRequestError("Vui lòng chọn chi nhánh tạo đơn.")
+                    raise BadRequestError("Vui lòng chọn chi nhánh tạo/xử lý đơn.")
         elif effective_store and effective_store not in HaravanOrderService.ASSIGNMENT_STORES:
             raise BadRequestError(
                 f"Chi nhánh phân tuyến '{effective_store}' không hợp lệ "
                 f"(hợp lệ: {', '.join(HaravanOrderService.ASSIGNMENT_STORES.keys())})."
             )
 
-        # Idempotency deduplication (via Idempotency-Key header or payload.client_request_id)
-        clean_idem_key = (
-            str(idempotency_key or "").strip() or str(payload.client_request_id or "").strip()
-        ) or None
-        idem_order_id: Optional[str] = None
-        request_hash = self._build_request_fingerprint(payload, effective_store)
-        if clean_idem_key:
-            idem_order_id = self._build_idempotency_order_id(str(current_user.id), clean_idem_key)
-            existing_order = (
-                await db.execute(select(HaravanOrder).where(HaravanOrder.id == idem_order_id))
-            ).scalar_one_or_none()
-            if existing_order is not None:
-                return self._validate_and_serialize_idempotent_replay(existing_order, perm, request_hash)
-
         norm_phone = normalize_vn_phone(payload.customer.phone)
         if not norm_phone:
             raise BadRequestError("Số điện thoại khách hàng không hợp lệ (cần 8–12 chữ số).")
 
-        # Resolve submitted line items against active Product catalog
         submitted_pids = {str(it.product_id).strip() for it in payload.line_items if it.product_id}
         submitted_skus = {str(it.sku).strip() for it in payload.line_items if it.sku}
         prod_clauses = []
@@ -438,14 +392,12 @@ class QuickOrderService:
                     catalog_by_sku[str(p.sku).strip()] = p
 
         can_override_price = bool(perm["can_override_price"])
-
         if payload.payment_method == "PAID" and not can_override_price:
             raise ForbiddenError(
                 f"Vai trò '{perm['role']}' không có quyền tự đánh dấu 'Đã thanh toán trước' (PAID). "
                 "Vui lòng chọn COD hoặc Chuyển khoản chờ xác nhận."
             )
 
-        # Server-side Decimal price & discount calculation
         subtotal_dec = Decimal("0")
         total_line_discounts_dec = Decimal("0")
         haravan_line_items: List[Dict[str, Any]] = []
@@ -566,38 +518,9 @@ class QuickOrderService:
         subtotal_after_disc_dec = _round_vnd(max(Decimal("0"), subtotal_dec - total_discounts_dec))
         total_price_dec = _round_vnd(max(Decimal("0"), subtotal_after_disc_dec + shipping_fee_dec))
 
-        subtotal = float(_round_vnd(subtotal_dec))
-        total_discounts = float(total_discounts_dec)
-        order_discount = float(_round_vnd(order_discount_dec))
-        shipping_fee = float(shipping_fee_dec)
-        total_price = float(total_price_dec)
-
         gateway_label, financial_status = PAYMENT_METHOD_META.get(
             payload.payment_method, PAYMENT_METHOD_META["COD"]
         )
-
-        now_utc = datetime.now(timezone.utc)
-        now_iso = now_utc.isoformat()
-
-        # Generate collision-safe order_number (verify uniqueness before insert)
-        order_id, order_number = self._generate_ump_order_identifiers(
-            now_utc, idempotency_order_id=idem_order_id
-        )
-        for _ in range(5):
-            dup_num = (
-                await db.execute(
-                    select(HaravanOrder.id).where(HaravanOrder.order_number == order_number).limit(1)
-                )
-            ).scalar_one_or_none()
-            if dup_num is None:
-                break
-            _, order_number = self._generate_ump_order_identifiers(
-                now_utc, idempotency_order_id=idem_order_id
-            )
-
-        # Build customer & shipping address structures matching HaravanOrder.extract_mirror_fields
-        # Store full Vietnamese name in `first_name` with empty `last_name` so `extract_customer_name()`
-        # and orders.html (`${first_name} ${last_name}`) always display "Nguyễn Văn An" verbatim (never reversed).
         clean_name = payload.customer.full_name.strip()
         recipient_name = (payload.shipping_address.recipient_name or "").strip() or clean_name
         recipient_phone = normalize_vn_phone(payload.shipping_address.phone) or norm_phone
@@ -618,6 +541,160 @@ class QuickOrderService:
             "country": "Vietnam",
             "country_code": "VN",
         }
+        clean_delivery_time = (getattr(payload, "delivery_time", None) or "").strip() or None
+
+        return {
+            "effective_store": effective_store,
+            "norm_phone": norm_phone,
+            "clean_name": clean_name,
+            "shipping_addr_dict": shipping_addr_dict,
+            "haravan_line_items": haravan_line_items,
+            "price_override_notes": price_override_notes,
+            "discount_override_notes": discount_override_notes,
+            "subtotal": float(_round_vnd(subtotal_dec)),
+            "subtotal_after_disc": float(subtotal_after_disc_dec),
+            "total_discounts": float(total_discounts_dec),
+            "order_discount": float(_round_vnd(order_discount_dec)),
+            "discount_label": discount_label,
+            "shipping_fee": float(shipping_fee_dec),
+            "total_price": float(total_price_dec),
+            "total_price_dec": total_price_dec,
+            "gateway_label": gateway_label,
+            "financial_status": financial_status,
+            "delivery_time": clean_delivery_time,
+        }
+
+    @staticmethod
+    def _build_idempotency_order_id(user_id: str, idempotency_key: str) -> str:
+        digest = hashlib.sha256(f"{user_id}:{idempotency_key}".encode("utf-8")).hexdigest()[:24]
+        return f"ump-idem-{digest}"
+
+    @staticmethod
+    def _build_request_fingerprint(payload: QuickOrderCreateRequest, effective_store: Optional[str]) -> str:
+        canonical = {
+            "effective_store": effective_store,
+            "payload": payload.model_dump(mode="json", exclude={"client_request_id"}),
+        }
+        raw = json.dumps(canonical, sort_keys=True, ensure_ascii=False, separators=(",", ":"))
+        return hashlib.sha256(raw.encode("utf-8")).hexdigest()
+
+    def _validate_and_serialize_idempotent_replay(
+        self,
+        existing_order: HaravanOrder,
+        perm: Dict[str, Any],
+        request_hash: str,
+    ) -> Dict[str, Any]:
+        allowed_codes = set(perm.get("allowed_store_codes") or [])
+        if perm.get("locked_store_code"):
+            allowed_codes.add(str(perm["locked_store_code"]))
+        if not perm["has_global_access"] and existing_order.assigned_store not in allowed_codes:
+            raise ForbiddenError(
+                "Khóa Idempotency-Key thuộc đơn hàng của chi nhánh khác, không thể truy cập."
+            )
+        internal_doc = existing_order.internal if isinstance(existing_order.internal, dict) else {}
+        stored_hash = internal_doc.get("idempotency_payload_hash")
+        if stored_hash and stored_hash != request_hash:
+            raise ConflictError(
+                "Khóa Idempotency-Key đã được dùng cho một đơn hàng khác. Vui lòng tạo lại yêu cầu mới."
+            )
+        return self._serialize_existing_quick_order(existing_order)
+
+    @staticmethod
+    def _serialize_existing_quick_order(order_row: HaravanOrder) -> Dict[str, Any]:
+        payload_doc = order_row.payload if isinstance(order_row.payload, dict) else {}
+        shipping_lines = payload_doc.get("shipping_lines") or []
+        ship_fee = float(shipping_lines[0].get("price", 0.0)) if shipping_lines and isinstance(shipping_lines[0], dict) else 0.0
+        cust_doc = payload_doc.get("customer") if isinstance(payload_doc.get("customer"), dict) else {}
+        return {
+            "id": order_row.id,
+            "order_number": order_row.order_number,
+            "source": order_row.source,
+            "assigned_store": order_row.assigned_store,
+            "order_processing_status": order_row.order_processing_status,
+            "subtotal": float(payload_doc.get("total_line_items_price") or 0.0),
+            "total_discounts": float(payload_doc.get("total_discounts") or 0.0),
+            "shipping_fee": ship_fee,
+            "total_price": float(order_row.total_price or 0.0),
+            "financial_status": order_row.financial_status,
+            "customer_id": cust_doc.get("id"),
+            "customer_name": order_row.customer_name,
+            "customer_phone": order_row.customer_phone,
+            "pushed_to_haravan": False,
+            "idempotent_replay": True,
+            "order": order_row.to_dict(),
+        }
+
+    async def create_quick_order(
+        self,
+        db: AsyncSession,
+        payload: QuickOrderCreateRequest,
+        current_user: User,
+        *,
+        idempotency_key: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """
+        Validate permissions, catalog SKUs, price overrides & totals server-side,
+        persist an UMP-local Haravan-format order inside `haravan_orders` with `#UMP000001` format,
+        upsert the customer locally, and NEVER call Haravan API.
+        """
+        perm = await self.require_quick_order_permission(db, current_user)
+
+        # Compute validated effective_store first for idempotency fingerprint check
+        computed = await self._validate_and_compute_order_fields(db, payload, perm)
+        effective_store = computed["effective_store"]
+
+        # Idempotency deduplication (via Idempotency-Key header or payload.client_request_id)
+        clean_idem_key = (
+            str(idempotency_key or "").strip() or str(payload.client_request_id or "").strip()
+        ) or None
+        idem_order_id: Optional[str] = None
+        request_hash = self._build_request_fingerprint(payload, effective_store)
+        if clean_idem_key:
+            idem_order_id = self._build_idempotency_order_id(str(current_user.id), clean_idem_key)
+            existing_order = (
+                await db.execute(select(HaravanOrder).where(HaravanOrder.id == idem_order_id))
+            ).scalar_one_or_none()
+            if existing_order is not None:
+                return self._validate_and_serialize_idempotent_replay(existing_order, perm, request_hash)
+
+        now_utc = datetime.now(timezone.utc)
+        now_iso = now_utc.isoformat()
+
+        # Allocate sequential `#UMP000001`-style order_number (matching Haravan `#NA` format)
+        next_seq = await self._next_ump_order_sequence(db)
+        order_id, order_number = self._generate_ump_order_identifiers(
+            now_utc, idempotency_order_id=idem_order_id, sequence_number=next_seq
+        )
+        for _ in range(10):
+            dup_num = (
+                await db.execute(
+                    select(HaravanOrder.id).where(HaravanOrder.order_number == order_number).limit(1)
+                )
+            ).scalar_one_or_none()
+            if dup_num is None:
+                break
+            next_seq += 1
+            _, order_number = self._generate_ump_order_identifiers(
+                now_utc, idempotency_order_id=idem_order_id, sequence_number=next_seq
+            )
+
+        clean_name = computed["clean_name"]
+        norm_phone = computed["norm_phone"]
+        shipping_addr_dict = computed["shipping_addr_dict"]
+        haravan_line_items = computed["haravan_line_items"]
+        price_override_notes = computed["price_override_notes"]
+        discount_override_notes = computed["discount_override_notes"]
+        subtotal = computed["subtotal"]
+        subtotal_after_disc = computed["subtotal_after_disc"]
+        total_discounts = computed["total_discounts"]
+        order_discount = computed["order_discount"]
+        discount_label = computed["discount_label"]
+        shipping_fee = computed["shipping_fee"]
+        total_price = computed["total_price"]
+        total_price_dec = computed["total_price_dec"]
+        gateway_label = computed["gateway_label"]
+        financial_status = computed["financial_status"]
+        clean_delivery_time = computed["delivery_time"]
 
         # Upsert customer locally FIRST so decoy-phone rejection fails cleanly before adding HaravanOrder
         cust_row = await self.customer_service.upsert_local_customer_from_quick_order(
@@ -643,6 +720,11 @@ class QuickOrderService:
         combined_tags = ", ".join(
             t for t in ("UMP_QUICK_ORDER", (payload.tags or "").strip()) if t
         )
+        note_attributes = (
+            [{"name": "Thời gian giao hàng", "value": clean_delivery_time}]
+            if clean_delivery_time
+            else []
+        )
 
         order_payload_doc: Dict[str, Any] = {
             "id": order_id,
@@ -656,7 +738,7 @@ class QuickOrderService:
             "gateway": gateway_label,
             "payment_method": payload.payment_method,
             "currency": "VND",
-            "subtotal_price": float(subtotal_after_disc_dec),
+            "subtotal_price": subtotal_after_disc,
             "total_discounts": total_discounts,
             "total_line_items_price": subtotal,
             "total_price": total_price,
@@ -671,12 +753,14 @@ class QuickOrderService:
                         "code": discount_label,
                         "amount": order_discount,
                         "type": payload.order_discount_type,
+                        "value": float(payload.order_discount_value or 0.0),
                     }
                 ]
                 if order_discount > 0
                 else []
             ),
             "note": (payload.delivery_note or "").strip() or None,
+            "note_attributes": note_attributes,
             "tags": combined_tags,
             "customer": customer_dict,
             "billing_address": dict(shipping_addr_dict),
@@ -718,6 +802,9 @@ class QuickOrderService:
             "created_by_username": current_user.username,
             "created_by_name": actor_label,
             "internal_note": (payload.internal_note or "").strip() or None,
+            "delivery_time": clean_delivery_time,
+            "order_discount_type": payload.order_discount_type,
+            "order_discount_value": float(payload.order_discount_value or 0.0),
             "price_overrides": price_override_notes,
             "discount_overrides": discount_override_notes,
             "history": history_entries,
@@ -778,6 +865,279 @@ class QuickOrderService:
             "customer_phone": cust_row.phone,
             "pushed_to_haravan": False,
             "idempotent_replay": False,
+            "order": order_row.to_dict(),
+        }
+
+    async def update_quick_order(
+        self,
+        db: AsyncSession,
+        order_id_or_number: str,
+        payload: QuickOrderUpdateRequest,
+        current_user: User,
+    ) -> Dict[str, Any]:
+        """
+        Edit an existing UMP-local quick order (`#UMP...` / `id='ump-...'`) after creation.
+        Preserves order_number, created_at, attachments, tracking, and full audit history.
+        """
+        perm = await self.require_quick_order_permission(db, current_user)
+        key = str(order_id_or_number or "").strip()
+        if not key:
+            raise BadRequestError("Thiếu mã đơn hàng cần chỉnh sửa.")
+
+        stmt = select(HaravanOrder).where(
+            HaravanOrder.is_decoy.is_(False),
+            or_(HaravanOrder.id == key, HaravanOrder.order_number == key),
+        )
+        try:
+            bind = db.get_bind()
+            if getattr(getattr(bind, "dialect", None), "name", "") == "postgresql":
+                stmt = stmt.with_for_update()
+        except Exception:
+            pass
+
+        order_row = (await db.execute(stmt)).scalar_one_or_none()
+        if order_row is None:
+            raise NotFoundError("HaravanOrder", key)
+
+        existing_payload = copy.deepcopy(order_row.payload) if isinstance(order_row.payload, dict) else {}
+        existing_internal = copy.deepcopy(order_row.internal) if isinstance(order_row.internal, dict) else {}
+
+        is_ump_quick = bool(existing_internal.get("is_ump_quick_order")) or str(order_row.id).startswith("ump-")
+        if not is_ump_quick:
+            raise BadRequestError(
+                "Chỉ hỗ trợ chỉnh sửa trực tiếp cho đơn tự tạo nội bộ trên UMP (#UMP). "
+                "Đơn đồng bộ từ Haravan cần sửa trên Haravan để tránh bị ghi đè khi đồng bộ."
+            )
+
+        current_status = str(
+            existing_internal.get("order_processing_status")
+            or order_row.order_processing_status
+            or "Đơn hàng mới"
+        ).strip()
+        if current_status in ("Hoàn thành", "Đã hủy"):
+            raise BadRequestError(
+                f"Không thể chỉnh sửa đơn {order_row.order_number} vì đơn đang ở trạng thái '{current_status}'."
+            )
+
+        # Enforce branch isolation on existing order before allowing edits
+        if not perm["has_global_access"]:
+            allowed_codes = set(perm.get("allowed_store_codes") or [])
+            if perm.get("locked_store_code"):
+                allowed_codes.add(str(perm["locked_store_code"]))
+            existing_store = str(order_row.assigned_store or existing_internal.get("assigned_store") or "").strip()
+            if existing_store and existing_store not in allowed_codes:
+                raise ForbiddenError(
+                    f"Tài khoản không có quyền chỉnh sửa đơn thuộc chi nhánh {existing_store}."
+                )
+
+        computed = await self._validate_and_compute_order_fields(db, payload, perm)
+        effective_store = computed["effective_store"]
+        clean_name = computed["clean_name"]
+        norm_phone = computed["norm_phone"]
+        shipping_addr_dict = computed["shipping_addr_dict"]
+        haravan_line_items = computed["haravan_line_items"]
+        price_override_notes = computed["price_override_notes"]
+        discount_override_notes = computed["discount_override_notes"]
+        subtotal = computed["subtotal"]
+        subtotal_after_disc = computed["subtotal_after_disc"]
+        total_discounts = computed["total_discounts"]
+        order_discount = computed["order_discount"]
+        discount_label = computed["discount_label"]
+        shipping_fee = computed["shipping_fee"]
+        total_price = computed["total_price"]
+        total_price_dec = computed["total_price_dec"]
+        gateway_label = computed["gateway_label"]
+        financial_status = computed["financial_status"]
+        clean_delivery_time = computed["delivery_time"]
+
+        now_utc = datetime.now(timezone.utc)
+        now_iso = now_utc.isoformat()
+        order_id = str(order_row.id)
+        order_number = str(order_row.order_number or existing_payload.get("order_number") or order_id)
+
+        old_total = float(order_row.total_price or existing_payload.get("total_price") or 0.0)
+        old_item_count = len(existing_payload.get("line_items") or [])
+        old_store = str(order_row.assigned_store or existing_internal.get("assigned_store") or "").strip() or None
+        old_payment = str(existing_payload.get("payment_method") or existing_payload.get("financial_status") or "").strip()
+
+        # Keep customer directory updated without throwing away existing customer_id
+        existing_cust_id = payload.customer.customer_id or (
+            (existing_payload.get("customer") or {}).get("id")
+            if isinstance(existing_payload.get("customer"), dict)
+            else None
+        )
+        cust_row = await self.customer_service.upsert_local_customer_from_quick_order(
+            db=db,
+            customer_id=str(existing_cust_id) if existing_cust_id else None,
+            full_name=clean_name,
+            phone=norm_phone,
+            email=payload.customer.email,
+            shipping_address=shipping_addr_dict,
+            order_id=order_id,
+            order_number=order_number,
+            total_price=total_price,
+        )
+
+        customer_dict = {
+            "id": cust_row.id,
+            "first_name": clean_name,
+            "last_name": "",
+            "phone": norm_phone,
+            "email": (payload.customer.email or "").strip().lower() or None,
+        }
+
+        extra_tags = [
+            t.strip()
+            for t in str(payload.tags or "").split(",")
+            if t.strip() and t.strip() != "UMP_QUICK_ORDER"
+        ]
+        combined_tags = ", ".join(["UMP_QUICK_ORDER", *extra_tags])
+
+        # Preserve non-delivery note_attributes and upsert "Thời gian giao hàng"
+        preserved_attrs = [
+            a
+            for a in (existing_payload.get("note_attributes") or [])
+            if isinstance(a, dict)
+            and str(a.get("name") or "").strip().lower()
+            not in ("thời gian giao hàng", "thoi gian giao hang", "delivery_time")
+        ]
+        if clean_delivery_time:
+            preserved_attrs.append({"name": "Thời gian giao hàng", "value": clean_delivery_time})
+
+        existing_payload.update(
+            {
+                "id": order_id,
+                "order_number": order_number,
+                "name": order_number,
+                "source_name": payload.source,
+                "source": payload.source,
+                "financial_status": financial_status,
+                "gateway": gateway_label,
+                "payment_method": payload.payment_method,
+                "subtotal_price": subtotal_after_disc,
+                "total_discounts": total_discounts,
+                "total_line_items_price": subtotal,
+                "total_price": total_price,
+                "shipping_lines": (
+                    [{"title": "Phí giao hàng", "price": shipping_fee}]
+                    if shipping_fee > 0
+                    else []
+                ),
+                "discount_codes": (
+                    [
+                        {
+                            "code": discount_label,
+                            "amount": order_discount,
+                            "type": payload.order_discount_type,
+                            "value": float(payload.order_discount_value or 0.0),
+                        }
+                    ]
+                    if order_discount > 0
+                    else []
+                ),
+                "note": (payload.delivery_note or "").strip() or None,
+                "note_attributes": preserved_attrs,
+                "tags": combined_tags,
+                "customer": customer_dict,
+                "billing_address": dict(shipping_addr_dict),
+                "shipping_address": shipping_addr_dict,
+                "line_items": haravan_line_items,
+                "updated_at": now_iso,
+            }
+        )
+
+        # Preserve workflow status unless newly assigned from "Đơn hàng mới"
+        new_status = current_status
+        if current_status == "Đơn hàng mới" and effective_store:
+            new_status = "Đã phân tuyến"
+
+        actor_label = current_user.full_name or current_user.username
+        diff_parts: List[str] = []
+        if int(round(old_total)) != int(_round_vnd(total_price_dec)):
+            diff_parts.append(f"Tổng tiền: {int(round(old_total)):,}đ → {int(_round_vnd(total_price_dec)):,}đ")
+        if old_item_count != len(haravan_line_items):
+            diff_parts.append(f"Số dòng hàng: {old_item_count} → {len(haravan_line_items)}")
+        if old_store != effective_store:
+            diff_parts.append(f"Chi nhánh: {old_store or 'Chưa phân'} → {effective_store or 'Chưa phân'}")
+        if old_payment != payload.payment_method:
+            diff_parts.append(f"Thanh toán: {old_payment or '--'} → {payload.payment_method}")
+        if price_override_notes:
+            diff_parts.append(f"Điều chỉnh giá: {'; '.join(price_override_notes)}")
+        if discount_override_notes:
+            diff_parts.append(f"Giảm giá: {'; '.join(discount_override_notes)}")
+        if payload.edit_reason and payload.edit_reason.strip():
+            diff_parts.append(f"Lý do: {payload.edit_reason.strip()}")
+        if not diff_parts:
+            diff_parts.append(f"Cập nhật thông tin đơn ({len(haravan_line_items)} món · Tổng {int(_round_vnd(total_price_dec)):,}đ)")
+
+        history_entries = list(existing_internal.get("history") or [])
+        history_entries.append(
+            {
+                "timestamp": now_iso,
+                "action": "Chỉnh sửa đơn nhanh nội bộ UMP",
+                "user": current_user.username,
+                "user_name": actor_label,
+                "details": " · ".join(diff_parts),
+            }
+        )
+
+        existing_internal["order_processing_status"] = new_status
+        existing_internal["assigned_store"] = effective_store
+        if effective_store and effective_store != old_store:
+            existing_internal["assigned_at"] = now_iso
+            existing_internal["assigned_by"] = current_user.username
+            if not existing_internal.get("assignment_reason"):
+                existing_internal["assignment_reason"] = "Cập nhật chi nhánh khi sửa đơn nhanh"
+        existing_internal["internal_note"] = (payload.internal_note or "").strip() or None
+        existing_internal["assignment_note"] = (payload.internal_note or "").strip() or existing_internal.get("assignment_note")
+        existing_internal["delivery_time"] = clean_delivery_time
+        existing_internal["order_discount_type"] = payload.order_discount_type
+        existing_internal["order_discount_value"] = float(payload.order_discount_value or 0.0)
+        existing_internal["price_overrides"] = price_override_notes
+        existing_internal["discount_overrides"] = discount_override_notes
+        existing_internal["last_edited_at"] = now_iso
+        existing_internal["last_edited_by"] = current_user.username
+        existing_internal["last_edited_by_name"] = actor_label
+        existing_internal["edit_count"] = int(existing_internal.get("edit_count") or 0) + 1
+        existing_internal["history"] = history_entries
+
+        mirrors = HaravanOrder.extract_mirror_fields(existing_payload, existing_internal)
+        for col_name, col_val in mirrors.items():
+            setattr(order_row, col_name, col_val)
+        order_row.payload = existing_payload
+        order_row.internal = existing_internal
+        order_row.synced_at = now_utc
+        try:
+            flag_modified(order_row, "payload")
+            flag_modified(order_row, "internal")
+        except Exception:
+            pass
+
+        await db.commit()
+        logger.info(
+            "Đã chỉnh sửa đơn nhanh nội bộ UMP %s (id=%s, store=%s, total=%s) bởi %s",
+            order_number,
+            order_id,
+            effective_store,
+            total_price,
+            current_user.username,
+        )
+        return {
+            "id": order_id,
+            "order_number": order_number,
+            "source": payload.source,
+            "assigned_store": effective_store,
+            "order_processing_status": new_status,
+            "subtotal": subtotal,
+            "total_discounts": total_discounts,
+            "shipping_fee": shipping_fee,
+            "total_price": total_price,
+            "financial_status": financial_status,
+            "customer_id": cust_row.id,
+            "customer_name": cust_row.full_name,
+            "customer_phone": cust_row.phone,
+            "edit_count": existing_internal["edit_count"],
+            "pushed_to_haravan": False,
             "order": order_row.to_dict(),
         }
 

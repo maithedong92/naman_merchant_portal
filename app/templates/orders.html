@@ -1641,15 +1641,15 @@
         <!-- Modal Header -->
         <div class="bg-white border-b border-slate-200 px-5 py-3.5 flex flex-wrap items-center justify-between gap-3 shrink-0">
             <div class="flex flex-wrap items-center gap-2.5">
-                <div class="w-9 h-9 rounded-xl bg-emerald-600 text-white flex items-center justify-center font-extrabold text-base shadow-sm">+</div>
+                <div id="qo-modal-icon" class="w-9 h-9 rounded-xl bg-emerald-600 text-white flex items-center justify-center font-extrabold text-base shadow-sm">+</div>
                 <div>
                     <div class="flex flex-wrap items-center gap-2">
                         <h2 id="qo-modal-title" class="text-base font-extrabold text-slate-900">Tạo đơn hàng nhanh</h2>
-                        <span class="px-2 py-0.5 rounded-full bg-emerald-50 border border-emerald-200 text-emerald-700 text-[10px] font-bold">
+                        <span id="qo-modal-badge" class="px-2 py-0.5 rounded-full bg-emerald-50 border border-emerald-200 text-emerald-700 text-[10px] font-bold">
                             Lưu nội bộ UMP · Không đẩy Haravan
                         </span>
                     </div>
-                    <p class="text-[11px] text-slate-500 mt-0.5">Đơn sẽ xuất hiện ngay trên bảng Điều phối đơn &amp; Báo cáo nội bộ, bảo mật tuyệt đối SĐT khách hàng.</p>
+                    <p id="qo-modal-subtitle" class="text-[11px] text-slate-500 mt-0.5">Đơn sẽ xuất hiện ngay trên bảng Điều phối đơn &amp; Báo cáo nội bộ, bảo mật tuyệt đối SĐT khách hàng.</p>
                 </div>
             </div>
             <button type="button" onclick="closeQuickOrderModal()" class="p-2 rounded-xl text-slate-500 hover:text-slate-900 hover:bg-slate-100 transition-colors" aria-label="Đóng">
@@ -1789,6 +1789,10 @@
                                 <textarea id="qo-internal-note" rows="2" placeholder="VD: Khách VIP Thảo Điền, chọn trái chín vừa..." class="w-full px-3 py-2 rounded-xl bg-slate-50 border border-slate-200 text-xs text-slate-900 focus:bg-white focus:outline-none"></textarea>
                             </div>
                         </div>
+                        <div id="qo-edit-reason-wrap" class="hidden pt-2 border-t border-slate-100">
+                            <label for="qo-edit-reason" class="block text-[11px] font-bold text-amber-800 mb-1">Lý do chỉnh sửa đơn hàng (lưu vào lịch sử Audit)</label>
+                            <input type="text" id="qo-edit-reason" maxlength="300" placeholder="VD: Khách đổi số lượng, bổ sung món, cập nhật địa chỉ hoặc trạng thái thanh toán..." class="w-full px-3 py-2 rounded-xl bg-amber-50 border border-amber-200 text-xs text-slate-900 focus:bg-white focus:outline-none">
+                        </div>
                     </div>
                 </div>
 
@@ -1870,6 +1874,10 @@
                                     <option value="">-- Chọn Phường/Xã --</option>
                                 </select>
                             </div>
+                        </div>
+                        <div>
+                            <label for="qo-delivery-time" class="block text-[11px] font-bold text-slate-600 mb-1">Thời gian giao hàng dự kiến (tùy chọn)</label>
+                            <input type="text" id="qo-delivery-time" maxlength="120" placeholder="VD: 14:00 - 15:00 ngày 23/12/2026" class="w-full px-3 py-2 rounded-xl bg-slate-50 border border-slate-200 text-xs text-slate-900 focus:bg-white focus:outline-none">
                         </div>
                         <p class="text-[11px] text-slate-500">Nếu SĐT chưa có trong danh bạ, UMP sẽ tự lưu khách mới nội bộ để lần sau tìm nhanh tức thì.</p>
                     </div>
@@ -3071,8 +3079,10 @@
                 const isTerminalStatus = (procStatus === 'Hoàn thành' || procStatus === 'Đã hủy');
                 const canShowAssign = canDispatch && !isTerminalStatus && (isUnassigned || procStatus === 'Đơn hàng mới' || procStatus === 'Yêu cầu phân tuyến lại');
                 const canShowShip = allowHrvFulfill && !isUnassigned && ['Đã phân tuyến', 'Đã đóng gói'].includes(procStatus);
+                const canEditUmpQuick = isEditableUmpQuickOrder(o, procStatus);
                 const actionsHtml = `
                     <div class="orders-actions-group">
+                        ${canEditUmpQuick ? `<button data-id="${safeHrvId}" onclick="event.stopPropagation(); openEditQuickOrderModal(this.dataset.id)" class="px-2 py-1 rounded-md border border-amber-300 bg-amber-50 hover:bg-amber-100 text-amber-800 text-[11px] font-bold whitespace-nowrap" title="Chỉnh sửa đơn nội bộ UMP">✏️ Sửa</button>` : ''}
                         ${canShowAssign ? `<button data-id="${safeHrvId}" onclick="openHaravanAssignModal(this.dataset.id)" class="px-2 py-1 rounded-lg bg-slate-900 hover:bg-slate-800 text-white font-bold text-[11px] whitespace-nowrap">Phân Tuyến</button>` : ''}
                         ${!isUnassigned && canDispatch && !isTerminalStatus ? `<button data-id="${safeHrvId}" onclick="openHaravanAssignModal(this.dataset.id)" class="px-2 py-1 rounded-md border border-blue-200 hover:bg-blue-50 text-blue-700 text-[11px] font-bold whitespace-nowrap">Đổi CN</button>` : ''}
                         ${allowHrvFulfill && !isUnassigned && procStatus === 'Đã phân tuyến' ? `<button data-id="${safeHrvId}" onclick="executeHaravanPack(this.dataset.id)" class="px-2 py-1 rounded-lg bg-emerald-700 hover:bg-emerald-600 text-white font-bold text-[11px] whitespace-nowrap">Đóng Gói</button>` : ''}
@@ -3610,8 +3620,14 @@
             // Action Buttons (Streamlined, strictly non-overlapping, RBAC-gated)
             const safeHrvId = escapeHtml(o.id);
             const safeHrvNum = escapeHtml(o.order_number || o.id);
+            const canEditUmpQuick = isEditableUmpQuickOrder(o, procStatus);
             let actionsHtml = `
                 <div class="orders-actions-group">
+                    ${canEditUmpQuick ? `
+                        <button data-id="${safeHrvId}" onclick="event.stopPropagation(); openEditQuickOrderModal(this.dataset.id)" class="px-2 py-1 rounded-md border border-amber-300 bg-amber-50 hover:bg-amber-100 text-amber-800 text-[11px] font-bold transition-all whitespace-nowrap" title="Chỉnh sửa đơn nội bộ UMP">
+                            ✏️ Sửa
+                        </button>
+                    ` : ''}
                     ${canDispatch && procStatus !== 'Hoàn thành' && procStatus !== 'Đã hủy' && (isUnassigned || procStatus === 'Đơn hàng mới' || procStatus === 'Yêu cầu phân tuyến lại') ? `
                         <button data-id="${safeHrvId}" onclick="openHaravanAssignModal(this.dataset.id)" class="px-2 py-1 rounded-lg bg-slate-900 hover:bg-slate-800 text-white font-bold text-[11px] shadow-xs transition-all hover:scale-105 active:scale-95 whitespace-nowrap">
                             Phân Tuyến
@@ -4107,6 +4123,12 @@
 
                         <!-- Status Action Buttons -->
                         <div class="flex flex-wrap items-center gap-2">
+                            ${isEditableUmpQuickOrder(o, procStatus) ? `
+                                <button data-id="${escapeHtml(o.id)}" onclick="openEditQuickOrderModal(this.dataset.id)" class="px-3 py-1.5 rounded-xl border border-amber-300 bg-amber-50 hover:bg-amber-100 text-amber-800 text-xs font-bold transition-all flex items-center space-x-1">
+                                    <span>✏️</span>
+                                    <span>Sửa Đơn</span>
+                                </button>
+                            ` : ''}
                             ${canDispatch && procStatus !== 'Hoàn thành' && procStatus !== 'Đã hủy' && (isUnassigned || procStatus === 'Đơn hàng mới' || procStatus === 'Yêu cầu phân tuyến lại') ? `
                                 <button data-id="${escapeHtml(o.id)}" onclick="openHaravanAssignModal(this.dataset.id)" class="px-4 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold transition-all shadow-sm hover:scale-105 active:scale-95 flex items-center space-x-1">
                                     <span>Phân Tuyến Cửa Hàng</span>
@@ -5852,6 +5874,13 @@
                 </div>
 
             <div class="flex flex-wrap items-center gap-2">
+                ${isEditableUmpQuickOrder(order, procStatus) ? `
+                    <button data-id="${escapeHtml(order.id)}" onclick="openEditQuickOrderModal(this.dataset.id)" class="px-3.5 py-1.5 rounded-lg bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-300 text-[12px] font-semibold transition-colors flex items-center space-x-1.5">
+                        <span>✏️</span>
+                        <span>Sửa Đơn</span>
+                    </button>
+                ` : ''}
+
                 ${canDispatch && procStatus !== 'Hoàn thành' && procStatus !== 'Đã hủy' && (isUnassigned || procStatus === 'Đơn hàng mới' || procStatus === 'Yêu cầu phân tuyến lại') ? `
                     <button data-id="${escapeHtml(order.id)}" onclick="openHaravanAssignModal(this.dataset.id)" class="px-3.5 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-[12px] font-semibold transition-colors flex items-center space-x-1.5 shadow-sm">
                         <span>⚡</span>
@@ -8965,7 +8994,20 @@
         delegationBound: false,
         permInitInFlight: false,
         submitting: false,
+        editingOrderId: null,
+        editingOrderNumber: null,
     };
+
+    function isEditableUmpQuickOrder(order, procStatus) {
+        if (!order) return false;
+        const canQuick = Boolean(qoState.canCreate || (typeof window.can === 'function' && window.can('orders.quick_create')));
+        if (!canQuick) return false;
+        const internal = (order.internal && typeof order.internal === 'object') ? order.internal : {};
+        const isUmp = Boolean(internal.is_ump_quick_order) || String(order.id || '').startsWith('ump-');
+        if (!isUmp) return false;
+        const st = String(procStatus || getEffectiveHaravanStatus(order) || '').trim();
+        return st !== 'Hoàn thành' && st !== 'Đã hủy';
+    }
 
     function formatQoMoney(n) {
         const val = Math.round(Number(n || 0));
@@ -9332,9 +9374,57 @@
         });
     }
 
+    function _syncQoModalModeUI() {
+        const isEdit = Boolean(qoState.editingOrderId);
+        const titleEl = document.getElementById('qo-modal-title');
+        const iconEl = document.getElementById('qo-modal-icon');
+        const badgeEl = document.getElementById('qo-modal-badge');
+        const subEl = document.getElementById('qo-modal-subtitle');
+        const submitBtn = document.getElementById('btn-qo-submit');
+        const editReasonWrap = document.getElementById('qo-edit-reason-wrap');
+        const statusEl = document.getElementById('qo-footer-status');
+        if (titleEl) {
+            titleEl.textContent = isEdit
+                ? `Chỉnh sửa đơn hàng ${qoState.editingOrderNumber || ''}`.trim()
+                : 'Tạo đơn hàng nhanh';
+        }
+        if (iconEl) {
+            iconEl.textContent = isEdit ? '✏️' : '+';
+            iconEl.classList.toggle('bg-amber-600', isEdit);
+            iconEl.classList.toggle('bg-emerald-600', !isEdit);
+        }
+        if (badgeEl) {
+            badgeEl.textContent = isEdit
+                ? 'Chỉnh sửa đơn nội bộ UMP · Tự lưu lịch sử Audit'
+                : 'Lưu nội bộ UMP · Không đẩy Haravan';
+        }
+        if (subEl) {
+            subEl.textContent = isEdit
+                ? 'Thay đổi sản phẩm, số lượng, giá, thanh toán hoặc địa chỉ giao hàng. Mã đơn và tệp đính kèm cũ sẽ được giữ nguyên.'
+                : 'Đơn sẽ xuất hiện ngay trên bảng Điều phối đơn & Báo cáo nội bộ, bảo mật tuyệt đối SĐT khách hàng.';
+        }
+        if (submitBtn && !qoState.submitting) {
+            submitBtn.innerHTML = isEdit ? '<span>Lưu thay đổi đơn hàng</span>' : '<span>Tạo đơn hàng</span>';
+        }
+        if (editReasonWrap) {
+            editReasonWrap.classList.toggle('hidden', !isEdit);
+        }
+        if (statusEl && !qoState.submitting) {
+            statusEl.textContent = isEdit
+                ? `Đang chỉnh sửa đơn ${qoState.editingOrderNumber || ''}.`
+                : 'Sẵn sàng tạo đơn nội bộ UMP.';
+        }
+    }
+
     async function openQuickOrderModal() {
         if (!qoState.canCreate) return;
         initQuickOrderDelegation();
+        if (qoState.editingOrderId) {
+            qoState.editingOrderId = null;
+            qoState.editingOrderNumber = null;
+            resetQuickOrderForm();
+        }
+        _syncQoModalModeUI();
         const modal = document.getElementById('quick-order-modal');
         if (!modal) return;
         modal.classList.remove('hidden');
@@ -9343,9 +9433,144 @@
         if (custInput) setTimeout(() => custInput.focus(), 80);
     }
 
+    async function openEditQuickOrderModal(orderId) {
+        if (!orderId) return;
+        if (!qoState.canCreate) {
+            await initQuickOrderFeature();
+        }
+        if (!qoState.canCreate) return;
+        initQuickOrderDelegation();
+        let order = (currentDetailOrder && String(currentDetailOrder.id) === String(orderId))
+            ? currentDetailOrder
+            : (currentOrdersCache || []).find(x => String(x.id) === String(orderId) || String(x.order_number) === String(orderId));
+        try {
+            const res = await authFetch(`/api/v1/haravan/orders/${encodeURIComponent(orderId)}`);
+            const json = await res.json().catch(() => ({}));
+            if (res.ok && json && json.success && json.data) {
+                order = json.data;
+            }
+        } catch (_) {}
+        if (!order) {
+            showToast('Không tìm thấy dữ liệu đơn hàng để chỉnh sửa.', 'error');
+            return;
+        }
+        if (!isEditableUmpQuickOrder(order)) {
+            showToast('Đơn này không thuộc diện đơn nội bộ UMP có thể chỉnh sửa.', 'warning');
+            return;
+        }
+
+        resetQuickOrderForm();
+        qoState.editingOrderId = String(order.id);
+        qoState.editingOrderNumber = String(order.order_number || order.id);
+        _syncQoModalModeUI();
+
+        const internal = (order.internal && typeof order.internal === 'object') ? order.internal : {};
+        const allowedSources = ['zalo', 'phone', 'fb', 'web', 'staff'];
+        const src = allowedSources.includes(String(order.source || '').toLowerCase())
+            ? String(order.source).toLowerCase()
+            : 'zalo';
+        selectQoSource(src);
+
+        const storeSel = document.getElementById('qo-assigned-store');
+        populateQuickOrderStoreSelect(storeSel);
+        if (storeSel && internal.assigned_store) {
+            const hasOpt = Array.from(storeSel.options).some(opt => opt.value === String(internal.assigned_store));
+            if (hasOpt) storeSel.value = String(internal.assigned_store);
+        }
+
+        // Pre-fill cart from existing line_items
+        qoState.cart = (Array.isArray(order.line_items) ? order.line_items : []).map(it => {
+            const props = Array.isArray(it.properties) ? it.properties : [];
+            const noteProp = props.find(p => p && String(p.name || '').toLowerCase().includes('ghi chú'));
+            return {
+                product_id: it.product_id ? String(it.product_id) : null,
+                sku: String(it.sku || '').trim(),
+                title: String(it.title || it.name || 'Sản phẩm').trim(),
+                unit: String(it.variant_title || it.unit || 'Cái').trim(),
+                base_price: Number(it.price || 0),
+                unit_price: Number(it.price || 0),
+                quantity: Number(it.quantity || 1),
+                discount_amount: Number(it.total_discount || 0),
+                note: noteProp ? String(noteProp.value || '').trim() : '',
+                stock: null,
+            };
+        });
+
+        // Order-level discount
+        const dc0 = (Array.isArray(order.discount_codes) && order.discount_codes[0]) ? order.discount_codes[0] : null;
+        const discType = String(internal.order_discount_type || (dc0 && dc0.type) || 'amount');
+        let discVal = Number(internal.order_discount_value ?? (dc0 ? (dc0.value ?? dc0.amount) : 0) ?? 0);
+        if (!Number.isFinite(discVal) || discVal < 0) discVal = 0;
+        const discTypeEl = document.getElementById('qo-discount-type');
+        const discValEl = document.getElementById('qo-discount-value');
+        if (discTypeEl) discTypeEl.value = (discType === 'percent') ? 'percent' : 'amount';
+        if (discValEl) {
+            discValEl.value = String(discVal);
+            if (discType === 'percent') {
+                discValEl.step = '1';
+                discValEl.max = '100';
+            } else {
+                discValEl.step = '1000';
+                discValEl.removeAttribute('max');
+            }
+        }
+
+        const shipFee = Number((order.shipping_lines && order.shipping_lines[0] && order.shipping_lines[0].price) || 0) || 0;
+        const shipEl = document.getElementById('qo-shipping-fee');
+        if (shipEl) shipEl.value = String(Math.round(shipFee));
+
+        const paySel = document.getElementById('qo-payment-method');
+        if (paySel) {
+            const rawPay = String(order.payment_method || '').toUpperCase();
+            if (['COD', 'BANK_TRANSFER', 'PAID'].includes(rawPay)) {
+                paySel.value = rawPay;
+            } else {
+                paySel.value = String(order.financial_status || '').toLowerCase() === 'paid' ? 'PAID' : 'COD';
+            }
+        }
+
+        const setVal = (id, v) => { const el = document.getElementById(id); if (el) el.value = v || ''; };
+        setVal('qo-delivery-note', order.note || '');
+        setVal('qo-internal-note', internal.internal_note || internal.assignment_note || '');
+        setVal('qo-delivery-time', extractHaravanDeliveryTime(order));
+        setVal('qo-edit-reason', '');
+
+        const cust = (order.customer && typeof order.customer === 'object') ? order.customer : {};
+        const shipAddr = (order.shipping_address && typeof order.shipping_address === 'object') ? order.shipping_address : {};
+        const fullName = `${cust.first_name || ''} ${cust.last_name || ''}`.trim() || shipAddr.name || '';
+        const phone = cust.phone || shipAddr.phone || '';
+        setVal('qo-customer-name', fullName);
+        setVal('qo-customer-phone', phone);
+        setVal('qo-customer-email', cust.email || '');
+        if (cust.id) {
+            qoState.selectedCustomer = {
+                id: String(cust.id),
+                full_name: fullName,
+                phone: phone,
+                email: cust.email || null,
+            };
+        }
+
+        applyQoPriceOverrideUI();
+        renderQoCart();
+
+        const modal = document.getElementById('quick-order-modal');
+        if (modal) modal.classList.remove('hidden');
+        await ensureQoProvincesLoaded();
+        if (shipAddr.address1 || shipAddr.province || shipAddr.district || shipAddr.ward) {
+            await applyQoAddressToForm(shipAddr);
+        }
+    }
+
     function closeQuickOrderModal() {
         const modal = document.getElementById('quick-order-modal');
         if (modal) modal.classList.add('hidden');
+        if (qoState.editingOrderId) {
+            qoState.editingOrderId = null;
+            qoState.editingOrderNumber = null;
+            resetQuickOrderForm();
+            _syncQoModalModeUI();
+        }
     }
 
     function resetQoGeoSelects() {
@@ -9403,7 +9628,7 @@
         resetQoIdempotencyKey();
         selectQoSource('zalo');
         populateQuickOrderStoreSelect(document.getElementById('qo-assigned-store'));
-        ['qo-product-search', 'qo-customer-search', 'qo-customer-name', 'qo-customer-phone', 'qo-customer-email', 'qo-address1', 'qo-delivery-note', 'qo-internal-note'].forEach(id => {
+        ['qo-product-search', 'qo-customer-search', 'qo-customer-name', 'qo-customer-phone', 'qo-customer-email', 'qo-address1', 'qo-delivery-time', 'qo-delivery-note', 'qo-internal-note', 'qo-edit-reason'].forEach(id => {
             const el = document.getElementById(id);
             if (el) el.value = '';
         });
@@ -10141,9 +10366,15 @@
             order_discount_value: orderDiscVal,
             shipping_fee: shipFeeVal,
             payment_method: (document.getElementById('qo-payment-method') || {}).value || 'COD',
+            delivery_time: ((document.getElementById('qo-delivery-time') || {}).value || '').trim() || null,
             delivery_note: ((document.getElementById('qo-delivery-note') || {}).value || '').trim() || null,
             internal_note: ((document.getElementById('qo-internal-note') || {}).value || '').trim() || null,
         };
+        const isEditing = Boolean(qoState.editingOrderId);
+        const editingId = qoState.editingOrderId;
+        if (isEditing) {
+            payload.edit_reason = ((document.getElementById('qo-edit-reason') || {}).value || '').trim() || null;
+        }
 
         qoState.submitting = true;
         let succeeded = false;
@@ -10151,47 +10382,65 @@
         const statusEl = document.getElementById('qo-footer-status');
         if (submitBtn) {
             submitBtn.disabled = true;
-            submitBtn.innerHTML = '<span>Đang tạo đơn...</span>';
+            submitBtn.innerHTML = isEditing ? '<span>Đang lưu thay đổi...</span>' : '<span>Đang tạo đơn...</span>';
         }
-        if (statusEl) statusEl.textContent = 'Đang lưu đơn nội bộ UMP...';
+        if (statusEl) statusEl.textContent = isEditing ? 'Đang cập nhật đơn nội bộ UMP...' : 'Đang lưu đơn nội bộ UMP...';
 
         try {
-            const res = await authFetch('/api/v1/haravan/quick-orders', {
-                method: 'POST',
-                headers: {
-                    'Content-Type': 'application/json',
-                    'Idempotency-Key': idemKey,
-                },
+            const url = isEditing
+                ? `/api/v1/haravan/quick-orders/${encodeURIComponent(editingId)}`
+                : '/api/v1/haravan/quick-orders';
+            const headers = { 'Content-Type': 'application/json' };
+            if (!isEditing) headers['Idempotency-Key'] = idemKey;
+            const res = await authFetch(url, {
+                method: isEditing ? 'PUT' : 'POST',
+                headers,
                 body: JSON.stringify(payload),
             });
             const json = await res.json().catch(() => ({}));
             if (!res.ok || !json.success) {
-                if (res.status >= 400 && res.status < 500) {
+                if (!isEditing && res.status >= 400 && res.status < 500) {
                     resetQoIdempotencyKey();
                 }
                 if (res.status === 403) {
                     initQuickOrderFeature();
                 }
-                const msg = (json && (json.message || json.detail)) || `Tạo đơn nhanh thất bại (HTTP ${res.status}).`;
+                const msg = (json && (json.message || json.detail)) || `${isEditing ? 'Cập nhật đơn' : 'Tạo đơn nhanh'} thất bại (HTTP ${res.status}).`;
                 showToast(msg, 'error');
                 if (statusEl) statusEl.textContent = 'Lỗi: ' + msg;
                 return;
             }
             succeeded = true;
-            const created = json.data || {};
-            const replayNote = created.idempotent_replay ? ' (đã đồng bộ lại đơn trước đó, không tạo trùng)' : '';
-            showToast(`Đã tạo đơn ${created.order_number || ''} thành công (nội bộ UMP)${replayNote}!`, 'success');
-            resetQuickOrderForm();
-            closeQuickOrderModal();
+            const saved = json.data || {};
+            if (isEditing) {
+                showToast(`Đã cập nhật đơn ${saved.order_number || ''} thành công!`, 'success');
+                qoState.editingOrderId = null;
+                qoState.editingOrderNumber = null;
+                resetQuickOrderForm();
+                _syncQoModalModeUI();
+                const modal = document.getElementById('quick-order-modal');
+                if (modal) modal.classList.add('hidden');
+                if (saved.order && currentDetailOrder && String(currentDetailOrder.id) === String(editingId)) {
+                    currentDetailOrder = saved.order;
+                    renderHaravanDetailModal(saved.order, false);
+                }
+            } else {
+                const replayNote = saved.idempotent_replay ? ' (đã đồng bộ lại đơn trước đó, không tạo trùng)' : '';
+                showToast(`Đã tạo đơn ${saved.order_number || ''} thành công (nội bộ UMP)${replayNote}!`, 'success');
+                resetQuickOrderForm();
+                closeQuickOrderModal();
+            }
             await loadOrdersFeed(true);
         } catch (e) {
-            showToast('Lỗi kết nối khi tạo đơn nhanh: ' + e.message, 'error');
+            showToast(`Lỗi kết nối khi ${isEditing ? 'cập nhật' : 'tạo'} đơn: ` + e.message, 'error');
             if (statusEl) statusEl.textContent = 'Lỗi kết nối: ' + e.message;
         } finally {
             qoState.submitting = false;
             if (submitBtn) {
                 submitBtn.disabled = false;
-                submitBtn.innerHTML = '<span>Tạo đơn hàng</span>';
+                submitBtn.innerHTML = qoState.editingOrderId
+                    ? '<span>Lưu thay đổi đơn hàng</span>'
+                    : '<span>Tạo đơn hàng</span>';
             }
             if (succeeded && statusEl) {
                 statusEl.textContent = 'Sẵn sàng tạo đơn nội bộ UMP.';

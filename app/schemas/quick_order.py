@@ -61,6 +61,7 @@ class QuickOrderCreateRequest(BaseModel):
     order_discount_value: float = Field(0.0, ge=0, le=1_000_000_000)
     shipping_fee: float = Field(0.0, ge=0, le=1_000_000_000)
     payment_method: Literal["COD", "BANK_TRANSFER", "PAID"] = Field("COD")
+    delivery_time: Optional[str] = Field(None, max_length=120, description="Khung giờ giao hàng dự kiến (tùy chọn)")
     delivery_note: Optional[str] = Field(None, max_length=1000, description="Ghi chú giao hàng / khung giờ giao")
     internal_note: Optional[str] = Field(None, max_length=1000, description="Ghi chú nội bộ cho cửa hàng")
     tags: Optional[str] = Field(None, max_length=300)
@@ -73,6 +74,14 @@ class QuickOrderCreateRequest(BaseModel):
         if self.order_discount_type == "percent" and self.order_discount_value > 100.0:
             raise ValueError("Phần trăm giảm giá toàn đơn không được vượt quá 100%.")
         return self
+
+
+class QuickOrderUpdateRequest(QuickOrderCreateRequest):
+    """Payload chỉnh sửa đơn hàng nội bộ UMP sau khi tạo."""
+
+    edit_reason: Optional[str] = Field(
+        None, max_length=300, description="Lý do chỉnh sửa đơn hàng (tùy chọn)"
+    )
 
 
 class QuickOrderPermissionsUpdateRequest(BaseModel):

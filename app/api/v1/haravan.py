@@ -20,7 +20,11 @@ from app.core.exceptions import ConflictError
 from app.core.responses import APIResponse
 from app.models.user import User
 from app.modules.haravan.sync_worker import haravan_sync_worker
-from app.schemas.quick_order import CustomerSyncTriggerRequest, QuickOrderCreateRequest
+from app.schemas.quick_order import (
+    CustomerSyncTriggerRequest,
+    QuickOrderCreateRequest,
+    QuickOrderUpdateRequest,
+)
 from app.services.arito_service import arito_service
 from app.services.authz_service import EffectiveAuthContext
 from app.services.file_service import file_service
@@ -1058,6 +1062,32 @@ async def create_ump_quick_order(
     return APIResponse.ok(
         data=created,
         message=f"Đã tạo đơn nhanh {created['order_number']} thành công (lưu nội bộ UMP).",
+    )
+
+
+@router.put(
+    "/quick-orders/{order_id}",
+    response_model=APIResponse[Dict[str, Any]],
+    summary="Chỉnh sửa đơn hàng nhanh nội bộ UMP sau khi tạo",
+)
+async def update_ump_quick_order(
+    order_id: str,
+    payload: QuickOrderUpdateRequest,
+    current_user: User = Depends(get_current_user),
+    ctx: EffectiveAuthContext = Depends(require_permission("orders.quick_create")),
+    db: AsyncSession = Depends(get_db),
+):
+    from app.services.quick_order_service import quick_order_service
+
+    updated = await quick_order_service.update_quick_order(
+        db=db,
+        order_id_or_number=order_id,
+        payload=payload,
+        current_user=current_user,
+    )
+    return APIResponse.ok(
+        data=updated,
+        message=f"Đã cập nhật đơn {updated['order_number']} thành công.",
     )
 
 
