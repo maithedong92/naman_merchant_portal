@@ -75,7 +75,16 @@ def normalize_shopee_mall_cancel_reason(reason: Optional[str]) -> str:
     lower = str(reason).strip().lower()
     if "khu vực" in lower or "undeliverable" in lower:
         return "UNDELIVERABLE_AREA"
-    if "khách" in lower or "customer" in lower or "buyer" in lower:
+    if (
+        "khách" in lower
+        or "customer" in lower
+        or "buyer" in lower
+        or "giả mạo" in lower
+        or "lừa đảo" in lower
+        or "fraud" in lower
+        or "fake" in lower
+        or "không liên hệ" in lower
+    ):
         return "CUSTOMER_REQUEST"
     if "cod" in lower:
         return "COD_NOT_SUPPORTED"
