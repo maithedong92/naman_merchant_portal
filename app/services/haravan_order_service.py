@@ -180,7 +180,11 @@ class HaravanOrderService:
 
     @staticmethod
     def _not_terminal_clause():
-        return HaravanOrder.order_processing_status.notin_(["Hoàn thành", "Đã hủy"])
+        return HaravanOrder.order_processing_status.notin_(["Hoàn thành", "Đã hủy", "Đơn nháp"])
+
+    @staticmethod
+    def _not_draft_clause():
+        return HaravanOrder.order_processing_status != "Đơn nháp"
 
     @staticmethod
     def _split_csv(value: Optional[str]) -> List[str]:
@@ -329,6 +333,9 @@ class HaravanOrderService:
                     clauses.append(self._not_terminal_clause())
 
             status_tokens = [s for s in self._split_csv(status) if s != "Tất cả trạng thái"]
+            include_drafts = "Đơn nháp" in status_tokens
+            if not include_drafts:
+                clauses.append(self._not_draft_clause())
             if incomplete_only or (
                 len(status_tokens) == 1
                 and status_tokens[0] in ("Chưa hoàn thành", "INCOMPLETE", "CHUA_HOAN_THANH")
@@ -411,6 +418,10 @@ class HaravanOrderService:
     def _ensure_mutable_status(self, order: Dict[str, Any], action_label: str) -> Optional[str]:
         """Raise BadRequestError if order is internally terminal or externally cancelled on Haravan."""
         cur_status = (order.get("internal") or {}).get("order_processing_status")
+        if cur_status == "Đơn nháp":
+            raise BadRequestError(
+                f"Không thể {action_label} đơn đang ở trạng thái 'Đơn nháp'. Vui lòng mở sửa nháp để xác nhận tạo đơn chính thức hoặc xóa nháp."
+            )
         if cur_status in ("Hoàn thành", "Đã hủy"):
             raise BadRequestError(f"Không thể {action_label} đơn hàng đã ở trạng thái '{cur_status}'.")
         if self._is_externally_cancelled(order):
@@ -458,7 +469,8 @@ class HaravanOrderService:
                     stmt = stmt.where(*clauses)
                 return int((await session.execute(stmt)).scalar() or 0)
 
-            total_orders = await _count_with()
+            total_orders = await _count_with(self._not_draft_clause())
+            draft_count = await _count_with(HaravanOrder.order_processing_status == "Đơn nháp")
             if has_global_access and not store_code:
                 unassigned_count = await _count_with(
                     self._unassigned_clause(),
@@ -508,6 +520,7 @@ class HaravanOrderService:
 
         return {
             "total_orders": total_orders,
+            "draft_count": draft_count,
             "unassigned_count": unassigned_count,
             "assigned_count": assigned_count,
             "packed_count": packed_count,

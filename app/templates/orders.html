@@ -1652,9 +1652,26 @@
                     <p id="qo-modal-subtitle" class="text-[11px] text-slate-500 mt-0.5">Đơn sẽ xuất hiện ngay trên bảng Điều phối đơn &amp; Báo cáo nội bộ, bảo mật tuyệt đối SĐT khách hàng.</p>
                 </div>
             </div>
-            <button type="button" onclick="closeQuickOrderModal()" class="p-2 rounded-xl text-slate-500 hover:text-slate-900 hover:bg-slate-100 transition-colors" aria-label="Đóng">
-                <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 18L18 6M6 6l12 12"/></svg>
-            </button>
+            <div class="flex items-center gap-2">
+                <button type="button" id="btn-qo-toggle-drafts" onclick="toggleQoDraftsPanel()" class="px-3 py-1.5 rounded-xl bg-amber-50 hover:bg-amber-100 border border-amber-200 text-amber-800 text-xs font-bold transition-colors flex items-center gap-1.5">
+                    <span>📝</span>
+                    <span>Đơn nháp (<span id="qo-drafts-count">0</span>)</span>
+                </button>
+                <button type="button" onclick="closeQuickOrderModal()" class="p-2 rounded-xl text-slate-500 hover:text-slate-900 hover:bg-slate-100 transition-colors" aria-label="Đóng">
+                    <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 18L18 6M6 6l12 12"/></svg>
+                </button>
+            </div>
+        </div>
+
+        <!-- Collapsible Saved Drafts Drawer -->
+        <div id="qo-drafts-panel" class="hidden bg-amber-50 border-b border-amber-200 px-5 py-3 shrink-0 space-y-2">
+            <div class="flex items-center justify-between gap-2">
+                <span class="text-xs font-extrabold text-amber-900">Danh sách Đơn nháp đang lưu (UMP)</span>
+                <button type="button" onclick="toggleQoDraftsPanel(false)" class="text-[11px] font-bold text-amber-800 hover:underline">Thu gọn</button>
+            </div>
+            <div id="qo-drafts-list" class="max-h-44 overflow-y-auto space-y-1.5 text-xs">
+                <div class="text-amber-800 text-[11px]">Đang tải danh sách đơn nháp...</div>
+            </div>
         </div>
 
         <!-- Toolbar: Source & Store Assignment -->
@@ -1888,9 +1905,12 @@
         <!-- Sticky Footer -->
         <div class="bg-white border-t border-slate-200 px-5 py-3 flex flex-wrap items-center justify-between gap-2 shrink-0">
             <div id="qo-footer-status" class="text-xs text-slate-500 font-medium">Sẵn sàng tạo đơn nội bộ UMP.</div>
-            <div class="flex items-center gap-2">
+            <div class="flex flex-wrap items-center gap-2">
                 <button type="button" onclick="closeQuickOrderModal()" class="px-4 py-2 rounded-xl border border-slate-200 text-slate-700 text-xs font-bold hover:bg-slate-100 transition-all">Hủy</button>
-                <button id="btn-qo-submit" type="button" onclick="submitQuickOrder()" class="px-5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold shadow-sm transition-all flex items-center gap-1.5">
+                <button id="btn-qo-save-draft" type="button" onclick="submitQuickOrder(true)" class="px-4 py-2 rounded-xl bg-amber-50 hover:bg-amber-100 border border-amber-300 text-amber-800 text-xs font-bold transition-all flex items-center gap-1.5">
+                    <span>📝 Lưu nháp</span>
+                </button>
+                <button id="btn-qo-submit" type="button" onclick="submitQuickOrder(false)" class="px-5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold shadow-sm transition-all flex items-center gap-1.5">
                     <span>Tạo đơn hàng</span>
                 </button>
             </div>
@@ -1936,7 +1956,8 @@
         { id: 'STAGE_READY', label: 'Sẵn sàng / Đã đóng gói', sublabel: 'READY · Đã đóng gói', dot: 'bg-emerald-500', haravan: ['Đã đóng gói'], platform: ['READY'] },
         { id: 'STAGE_DELIVERING', label: 'Đang giao / Đã gửi VĐ', sublabel: 'PICKED_UP · Đã gửi VĐ', dot: 'bg-sky-600', haravan: ['Đã gửi vận đơn'], platform: ['PICKED_UP'] },
         { id: 'STAGE_COMPLETED', label: 'Hoàn tất / Hoàn thành', sublabel: 'DELIVERED · Hoàn thành', dot: 'bg-slate-500', haravan: ['Hoàn thành'], platform: ['DELIVERED'] },
-        { id: 'STAGE_CANCELLED', label: 'Đã hủy', sublabel: 'CANCELLED · Đã hủy', dot: 'bg-rose-500', haravan: ['Đã hủy'], platform: ['CANCELLED'] }
+        { id: 'STAGE_CANCELLED', label: 'Đã hủy', sublabel: 'CANCELLED · Đã hủy', dot: 'bg-rose-500', haravan: ['Đã hủy'], platform: ['CANCELLED'] },
+        { id: 'STAGE_DRAFT', label: 'Đơn nháp (UMP)', sublabel: 'Đơn lưu nháp chưa xác nhận', dot: 'bg-amber-400', haravan: ['Đơn nháp'], platform: [] }
     ];
     const INCOMPLETE_STAGE_IDS = ['STAGE_NEW', 'STAGE_ACCEPTED', 'STAGE_PREPARING', 'STAGE_READY', 'STAGE_DELIVERING'];
     const ALL_STATUS_IDS = STATUS_CATALOG.map(s => s.id);
@@ -2481,6 +2502,7 @@
     function getHaravanStatusBadge(status) {
         const map = {
             'Đơn hàng mới': { label: 'Đơn Hàng Mới', class: 'bg-amber-50 text-amber-900 border border-amber-300 font-extrabold' },
+            'Đơn nháp': { label: '📝 Đơn Nháp', class: 'bg-amber-50 text-amber-800 border border-amber-300 font-bold' },
             'Đã phân tuyến': { label: 'Đã Phân Tuyến', class: 'bg-blue-50 text-blue-900 border border-blue-200 font-extrabold' },
             'Yêu cầu phân tuyến lại': { label: 'Y/C Phân Tuyến', class: 'bg-orange-50 text-orange-900 border border-orange-300 font-extrabold' },
             'Đã đóng gói': { label: 'Đã Đóng Gói', class: 'bg-emerald-50 text-emerald-900 border border-emerald-200 font-extrabold' },
@@ -3076,13 +3098,15 @@
                 const totalAmount = Number(o.total_price || 0);
                 const safeHrvId = escapeHtml(o.id);
                 const safeHrvNum = escapeHtml(o.order_number || o.id);
-                const isTerminalStatus = (procStatus === 'Hoàn thành' || procStatus === 'Đã hủy');
+                const isDraftOrd = isDraftUmpOrder(o, procStatus);
+                const isTerminalStatus = (procStatus === 'Hoàn thành' || procStatus === 'Đã hủy' || isDraftOrd);
                 const canShowAssign = canDispatch && !isTerminalStatus && (isUnassigned || procStatus === 'Đơn hàng mới' || procStatus === 'Yêu cầu phân tuyến lại');
-                const canShowShip = allowHrvFulfill && !isUnassigned && ['Đã phân tuyến', 'Đã đóng gói'].includes(procStatus);
+                const canShowShip = allowHrvFulfill && !isTerminalStatus && !isUnassigned && ['Đã phân tuyến', 'Đã đóng gói'].includes(procStatus);
                 const canEditUmpQuick = isEditableUmpQuickOrder(o, procStatus);
                 const actionsHtml = `
                     <div class="orders-actions-group">
-                        ${canEditUmpQuick ? `<button data-id="${safeHrvId}" onclick="event.stopPropagation(); openEditQuickOrderModal(this.dataset.id)" class="px-2 py-1 rounded-md border border-amber-300 bg-amber-50 hover:bg-amber-100 text-amber-800 text-[11px] font-bold whitespace-nowrap" title="Chỉnh sửa đơn nội bộ UMP">✏️ Sửa</button>` : ''}
+                        ${canEditUmpQuick ? `<button data-id="${safeHrvId}" onclick="event.stopPropagation(); openEditQuickOrderModal(this.dataset.id)" class="px-2 py-1 rounded-md border border-amber-300 bg-amber-50 hover:bg-amber-100 text-amber-800 text-[11px] font-bold whitespace-nowrap" title="${isDraftOrd ? 'Tiếp tục sửa / xác nhận đơn nháp' : 'Chỉnh sửa đơn nội bộ UMP'}">✏️ ${isDraftOrd ? 'Sửa nháp' : 'Sửa'}</button>` : ''}
+                        ${(isDraftOrd && canEditUmpQuick) ? `<button data-id="${safeHrvId}" data-code="${safeHrvNum}" onclick="event.stopPropagation(); deleteQoDraft(this.dataset.id, this.dataset.code)" class="px-2 py-1 rounded-md border border-rose-200 bg-rose-50 hover:bg-rose-100 text-rose-700 text-[11px] font-bold whitespace-nowrap">Xóa nháp</button>` : ''}
                         ${canShowAssign ? `<button data-id="${safeHrvId}" onclick="openHaravanAssignModal(this.dataset.id)" class="px-2 py-1 rounded-lg bg-slate-900 hover:bg-slate-800 text-white font-bold text-[11px] whitespace-nowrap">Phân Tuyến</button>` : ''}
                         ${!isUnassigned && canDispatch && !isTerminalStatus ? `<button data-id="${safeHrvId}" onclick="openHaravanAssignModal(this.dataset.id)" class="px-2 py-1 rounded-md border border-blue-200 hover:bg-blue-50 text-blue-700 text-[11px] font-bold whitespace-nowrap">Đổi CN</button>` : ''}
                         ${allowHrvFulfill && !isUnassigned && procStatus === 'Đã phân tuyến' ? `<button data-id="${safeHrvId}" onclick="executeHaravanPack(this.dataset.id)" class="px-2 py-1 rounded-lg bg-emerald-700 hover:bg-emerald-600 text-white font-bold text-[11px] whitespace-nowrap">Đóng Gói</button>` : ''}
@@ -3620,15 +3644,21 @@
             // Action Buttons (Streamlined, strictly non-overlapping, RBAC-gated)
             const safeHrvId = escapeHtml(o.id);
             const safeHrvNum = escapeHtml(o.order_number || o.id);
+            const isDraftOrd = isDraftUmpOrder(o, procStatus);
             const canEditUmpQuick = isEditableUmpQuickOrder(o, procStatus);
             let actionsHtml = `
                 <div class="orders-actions-group">
                     ${canEditUmpQuick ? `
-                        <button data-id="${safeHrvId}" onclick="event.stopPropagation(); openEditQuickOrderModal(this.dataset.id)" class="px-2 py-1 rounded-md border border-amber-300 bg-amber-50 hover:bg-amber-100 text-amber-800 text-[11px] font-bold transition-all whitespace-nowrap" title="Chỉnh sửa đơn nội bộ UMP">
-                            ✏️ Sửa
+                        <button data-id="${safeHrvId}" onclick="event.stopPropagation(); openEditQuickOrderModal(this.dataset.id)" class="px-2 py-1 rounded-md border border-amber-300 bg-amber-50 hover:bg-amber-100 text-amber-800 text-[11px] font-bold transition-all whitespace-nowrap" title="${isDraftOrd ? 'Tiếp tục sửa / xác nhận đơn nháp' : 'Chỉnh sửa đơn nội bộ UMP'}">
+                            ✏️ ${isDraftOrd ? 'Sửa nháp' : 'Sửa'}
                         </button>
                     ` : ''}
-                    ${canDispatch && procStatus !== 'Hoàn thành' && procStatus !== 'Đã hủy' && (isUnassigned || procStatus === 'Đơn hàng mới' || procStatus === 'Yêu cầu phân tuyến lại') ? `
+                    ${(isDraftOrd && canEditUmpQuick) ? `
+                        <button data-id="${safeHrvId}" data-code="${safeHrvNum}" onclick="event.stopPropagation(); deleteQoDraft(this.dataset.id, this.dataset.code)" class="px-2 py-1 rounded-md border border-rose-200 bg-rose-50 hover:bg-rose-100 text-rose-700 text-[11px] font-bold transition-all whitespace-nowrap">
+                            Xóa nháp
+                        </button>
+                    ` : ''}
+                    ${!isDraftOrd && canDispatch && procStatus !== 'Hoàn thành' && procStatus !== 'Đã hủy' && (isUnassigned || procStatus === 'Đơn hàng mới' || procStatus === 'Yêu cầu phân tuyến lại') ? `
                         <button data-id="${safeHrvId}" onclick="openHaravanAssignModal(this.dataset.id)" class="px-2 py-1 rounded-lg bg-slate-900 hover:bg-slate-800 text-white font-bold text-[11px] shadow-xs transition-all hover:scale-105 active:scale-95 whitespace-nowrap">
                             Phân Tuyến
                         </button>
@@ -4126,10 +4156,15 @@
                             ${isEditableUmpQuickOrder(o, procStatus) ? `
                                 <button data-id="${escapeHtml(o.id)}" onclick="openEditQuickOrderModal(this.dataset.id)" class="px-3 py-1.5 rounded-xl border border-amber-300 bg-amber-50 hover:bg-amber-100 text-amber-800 text-xs font-bold transition-all flex items-center space-x-1">
                                     <span>✏️</span>
-                                    <span>Sửa Đơn</span>
+                                    <span>${isDraftUmpOrder(o, procStatus) ? 'Sửa / Xác Nhận Nháp' : 'Sửa Đơn'}</span>
                                 </button>
                             ` : ''}
-                            ${canDispatch && procStatus !== 'Hoàn thành' && procStatus !== 'Đã hủy' && (isUnassigned || procStatus === 'Đơn hàng mới' || procStatus === 'Yêu cầu phân tuyến lại') ? `
+                            ${(isDraftUmpOrder(o, procStatus) && isEditableUmpQuickOrder(o, procStatus)) ? `
+                                <button data-id="${escapeHtml(o.id)}" data-code="${escapeHtml(o.order_number || o.id)}" onclick="deleteQoDraft(this.dataset.id, this.dataset.code)" class="px-3 py-1.5 rounded-xl border border-rose-200 bg-rose-50 hover:bg-rose-100 text-rose-700 text-xs font-bold transition-all">
+                                    Xóa Nháp
+                                </button>
+                            ` : ''}
+                            ${!isDraftUmpOrder(o, procStatus) && canDispatch && procStatus !== 'Hoàn thành' && procStatus !== 'Đã hủy' && (isUnassigned || procStatus === 'Đơn hàng mới' || procStatus === 'Yêu cầu phân tuyến lại') ? `
                                 <button data-id="${escapeHtml(o.id)}" onclick="openHaravanAssignModal(this.dataset.id)" class="px-4 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold transition-all shadow-sm hover:scale-105 active:scale-95 flex items-center space-x-1">
                                     <span>Phân Tuyến Cửa Hàng</span>
                                 </button>
@@ -5877,18 +5912,24 @@
                 ${isEditableUmpQuickOrder(order, procStatus) ? `
                     <button data-id="${escapeHtml(order.id)}" onclick="openEditQuickOrderModal(this.dataset.id)" class="px-3.5 py-1.5 rounded-lg bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-300 text-[12px] font-semibold transition-colors flex items-center space-x-1.5">
                         <span>✏️</span>
-                        <span>Sửa Đơn</span>
+                        <span>${isDraftUmpOrder(order, procStatus) ? 'Tiếp Tục Sửa / Xác Nhận Đơn' : 'Sửa Đơn'}</span>
                     </button>
                 ` : ''}
 
-                ${canDispatch && procStatus !== 'Hoàn thành' && procStatus !== 'Đã hủy' && (isUnassigned || procStatus === 'Đơn hàng mới' || procStatus === 'Yêu cầu phân tuyến lại') ? `
+                ${(isDraftUmpOrder(order, procStatus) && isEditableUmpQuickOrder(order, procStatus)) ? `
+                    <button data-id="${escapeHtml(order.id)}" data-code="${escapeHtml(order.order_number || order.id)}" onclick="deleteQoDraft(this.dataset.id, this.dataset.code)" class="px-3 py-1.5 rounded-lg bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 text-[12px] font-semibold transition-colors">
+                        🗑️ Xóa Nháp
+                    </button>
+                ` : ''}
+
+                ${!isDraftUmpOrder(order, procStatus) && canDispatch && procStatus !== 'Hoàn thành' && procStatus !== 'Đã hủy' && (isUnassigned || procStatus === 'Đơn hàng mới' || procStatus === 'Yêu cầu phân tuyến lại') ? `
                     <button data-id="${escapeHtml(order.id)}" onclick="openHaravanAssignModal(this.dataset.id)" class="px-3.5 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-[12px] font-semibold transition-colors flex items-center space-x-1.5 shadow-sm">
                         <span>⚡</span>
                         <span>Phân Tuyến Cửa Hàng</span>
                     </button>
                 ` : ''}
 
-                ${(!isUnassigned && canDispatch && procStatus !== 'Hoàn thành' && procStatus !== 'Đã hủy') ? `
+                ${(!isDraftUmpOrder(order, procStatus) && !isUnassigned && canDispatch && procStatus !== 'Hoàn thành' && procStatus !== 'Đã hủy') ? `
                     <button data-id="${escapeHtml(order.id)}" onclick="openHaravanAssignModal(this.dataset.id)" class="px-3 py-1.5 rounded-lg bg-white hover:bg-slate-50 text-slate-700 border border-slate-300 text-[12px] font-semibold transition-colors">
                         Đổi Chi Nhánh
                     </button>
@@ -5921,7 +5962,7 @@
                     </button>
                 ` : ''}
 
-                ${(canCancelOrder && procStatus !== 'Hoàn thành' && procStatus !== 'Đã hủy') ? `
+                ${(!isDraftUmpOrder(order, procStatus) && canCancelOrder && procStatus !== 'Hoàn thành' && procStatus !== 'Đã hủy') ? `
                     <button data-id="${escapeHtml(order.id)}" data-code="${escapeHtml(order.order_number || order.id)}" onclick="openHaravanCancelModal(this.dataset.id, this.dataset.code)" class="px-3 py-1.5 rounded-lg bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 text-[12px] font-semibold transition-colors">
                         Hủy Đơn Hàng
                     </button>
@@ -8996,7 +9037,16 @@
         submitting: false,
         editingOrderId: null,
         editingOrderNumber: null,
+        editingIsDraft: false,
+        drafts: [],
     };
+
+    function isDraftUmpOrder(order, procStatus) {
+        if (!order) return false;
+        const internal = (order.internal && typeof order.internal === 'object') ? order.internal : {};
+        const st = String(procStatus || getEffectiveHaravanStatus(order) || '').trim();
+        return st === 'Đơn nháp' || Boolean(internal.is_draft);
+    }
 
     function isEditableUmpQuickOrder(order, procStatus) {
         if (!order) return false;
@@ -9376,43 +9426,151 @@
 
     function _syncQoModalModeUI() {
         const isEdit = Boolean(qoState.editingOrderId);
+        const isEditDraft = isEdit && Boolean(qoState.editingIsDraft);
         const titleEl = document.getElementById('qo-modal-title');
         const iconEl = document.getElementById('qo-modal-icon');
         const badgeEl = document.getElementById('qo-modal-badge');
         const subEl = document.getElementById('qo-modal-subtitle');
         const submitBtn = document.getElementById('btn-qo-submit');
+        const draftBtn = document.getElementById('btn-qo-save-draft');
         const editReasonWrap = document.getElementById('qo-edit-reason-wrap');
         const statusEl = document.getElementById('qo-footer-status');
         if (titleEl) {
-            titleEl.textContent = isEdit
-                ? `Chỉnh sửa đơn hàng ${qoState.editingOrderNumber || ''}`.trim()
-                : 'Tạo đơn hàng nhanh';
+            if (isEditDraft) {
+                titleEl.textContent = `Đơn nháp ${qoState.editingOrderNumber || ''}`.trim();
+            } else if (isEdit) {
+                titleEl.textContent = `Chỉnh sửa đơn hàng ${qoState.editingOrderNumber || ''}`.trim();
+            } else {
+                titleEl.textContent = 'Tạo đơn hàng nhanh';
+            }
         }
         if (iconEl) {
-            iconEl.textContent = isEdit ? '✏️' : '+';
+            iconEl.textContent = isEditDraft ? '📝' : (isEdit ? '✏️' : '+');
             iconEl.classList.toggle('bg-amber-600', isEdit);
             iconEl.classList.toggle('bg-emerald-600', !isEdit);
         }
         if (badgeEl) {
-            badgeEl.textContent = isEdit
-                ? 'Chỉnh sửa đơn nội bộ UMP · Tự lưu lịch sử Audit'
-                : 'Lưu nội bộ UMP · Không đẩy Haravan';
+            badgeEl.textContent = isEditDraft
+                ? 'Đơn nháp UMP · Chưa tính vào doanh thu / điều phối'
+                : (isEdit
+                    ? 'Chỉnh sửa đơn nội bộ UMP · Tự lưu lịch sử Audit'
+                    : 'Lưu nội bộ UMP · Không đẩy Haravan');
         }
         if (subEl) {
-            subEl.textContent = isEdit
-                ? 'Thay đổi sản phẩm, số lượng, giá, thanh toán hoặc địa chỉ giao hàng. Mã đơn và tệp đính kèm cũ sẽ được giữ nguyên.'
-                : 'Đơn sẽ xuất hiện ngay trên bảng Điều phối đơn & Báo cáo nội bộ, bảo mật tuyệt đối SĐT khách hàng.';
+            subEl.textContent = isEditDraft
+                ? 'Bổ sung đủ thông tin và bấm "Xác nhận tạo đơn" để cấp mã #UMP chính thức, hoặc tiếp tục "Cập nhật nháp".'
+                : (isEdit
+                    ? 'Thay đổi sản phẩm, số lượng, giá, thanh toán hoặc địa chỉ giao hàng. Mã đơn và tệp đính kèm cũ sẽ được giữ nguyên.'
+                    : 'Đơn sẽ xuất hiện ngay trên bảng Điều phối đơn & Báo cáo nội bộ, hoặc có thể Lưu nháp để hoàn thiện sau.');
+        }
+        if (draftBtn) {
+            draftBtn.classList.toggle('hidden', isEdit && !isEditDraft);
+            if (!qoState.submitting) {
+                draftBtn.innerHTML = isEditDraft ? '<span>📝 Cập nhật nháp</span>' : '<span>📝 Lưu nháp</span>';
+            }
         }
         if (submitBtn && !qoState.submitting) {
-            submitBtn.innerHTML = isEdit ? '<span>Lưu thay đổi đơn hàng</span>' : '<span>Tạo đơn hàng</span>';
+            submitBtn.innerHTML = isEditDraft
+                ? '<span>✅ Xác nhận tạo đơn</span>'
+                : (isEdit ? '<span>Lưu thay đổi đơn hàng</span>' : '<span>Tạo đơn hàng</span>');
         }
         if (editReasonWrap) {
-            editReasonWrap.classList.toggle('hidden', !isEdit);
+            editReasonWrap.classList.toggle('hidden', !isEdit || isEditDraft);
         }
         if (statusEl && !qoState.submitting) {
-            statusEl.textContent = isEdit
-                ? `Đang chỉnh sửa đơn ${qoState.editingOrderNumber || ''}.`
-                : 'Sẵn sàng tạo đơn nội bộ UMP.';
+            statusEl.textContent = isEditDraft
+                ? `Đang chỉnh sửa đơn nháp ${qoState.editingOrderNumber || ''}.`
+                : (isEdit
+                    ? `Đang chỉnh sửa đơn ${qoState.editingOrderNumber || ''}.`
+                    : 'Sẵn sàng tạo đơn hoặc lưu nháp nội bộ UMP.');
+        }
+    }
+
+    async function loadQoDraftsList() {
+        if (!qoState.canCreate && !(typeof window.can === 'function' && window.can('orders.quick_create'))) return;
+        try {
+            const res = await authFetch('/api/v1/haravan/quick-orders/drafts?limit=50');
+            if (!res.ok) return;
+            const json = await res.json().catch(() => ({}));
+            const list = Array.isArray(json && json.data) ? json.data : [];
+            qoState.drafts = list;
+            const cntEl = document.getElementById('qo-drafts-count');
+            if (cntEl) cntEl.textContent = String(list.length);
+            renderQoDraftsPanel();
+        } catch (_) {}
+    }
+
+    function renderQoDraftsPanel() {
+        const listEl = document.getElementById('qo-drafts-list');
+        if (!listEl) return;
+        const drafts = Array.isArray(qoState.drafts) ? qoState.drafts : [];
+        if (!drafts.length) {
+            listEl.innerHTML = '<div class="py-2 text-center text-amber-800 text-[11px] italic">Chưa có đơn nháp nào đang lưu.</div>';
+            return;
+        }
+        listEl.innerHTML = drafts.map(d => {
+            const cust = d.customer || {};
+            const cname = `${cust.first_name || ''} ${cust.last_name || ''}`.trim() || 'Chưa có tên khách';
+            const cphone = cust.phone || '--';
+            const itemsCnt = Array.isArray(d.line_items) ? d.line_items.length : 0;
+            const total = Number(d.total_price || 0);
+            const safeId = escapeHtml(d.id);
+            const safeNum = escapeHtml(d.order_number || d.id);
+            const updatedAt = formatRelativeTime(d.updated_at || d.created_at);
+            return `
+                <div class="p-2.5 rounded-xl bg-white border border-amber-200 flex flex-wrap items-center justify-between gap-2">
+                    <div class="qo-flex-min-0 flex-1">
+                        <div class="flex flex-wrap items-center gap-1.5">
+                            <span class="font-mono font-extrabold text-amber-900">${safeNum}</span>
+                            <span class="font-bold text-slate-900 truncate">${escapeHtml(cname)}</span>
+                            <span class="font-mono text-[11px] text-slate-600">${escapeHtml(cphone)}</span>
+                            <span class="text-[10.5px] text-slate-400">· ${escapeHtml(updatedAt)}</span>
+                        </div>
+                        <div class="text-[11px] text-slate-600 mt-0.5">${itemsCnt} món · Tạm tính <strong class="font-mono text-slate-900">${formatQoMoney(total)}</strong>${d.note ? ` · ${escapeHtml(String(d.note).slice(0, 60))}` : ''}</div>
+                    </div>
+                    <div class="flex items-center gap-1.5 shrink-0">
+                        <button type="button" data-id="${safeId}" onclick="openEditQuickOrderModal(this.dataset.id)" class="px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-bold">Tiếp tục sửa</button>
+                        <button type="button" data-id="${safeId}" data-code="${safeNum}" onclick="deleteQoDraft(this.dataset.id, this.dataset.code)" class="px-2 py-1 rounded-lg bg-rose-50 hover:bg-rose-100 border border-rose-200 text-rose-700 text-[11px] font-bold">Xóa</button>
+                    </div>
+                </div>
+            `;
+        }).join('');
+    }
+
+    function toggleQoDraftsPanel(forceState) {
+        const panel = document.getElementById('qo-drafts-panel');
+        if (!panel) return;
+        const willShow = (typeof forceState === 'boolean') ? forceState : panel.classList.contains('hidden');
+        panel.classList.toggle('hidden', !willShow);
+        if (willShow) loadQoDraftsList();
+    }
+
+    async function deleteQoDraft(orderId, orderCode) {
+        if (!orderId) return;
+        if (!confirm(`Xóa vĩnh viễn đơn nháp ${orderCode || orderId}?`)) return;
+        try {
+            const res = await authFetch(`/api/v1/haravan/quick-orders/drafts/${encodeURIComponent(orderId)}`, {
+                method: 'DELETE',
+            });
+            const json = await res.json().catch(() => ({}));
+            if (!res.ok || !json.success) {
+                showToast((json && (json.message || json.detail)) || 'Không thể xóa đơn nháp.', 'error');
+                return;
+            }
+            showToast(`Đã xóa đơn nháp ${orderCode || ''}.`, 'success');
+            if (qoState.editingOrderId && String(qoState.editingOrderId) === String(orderId)) {
+                qoState.editingOrderId = null;
+                qoState.editingOrderNumber = null;
+                qoState.editingIsDraft = false;
+                resetQuickOrderForm();
+                _syncQoModalModeUI();
+            }
+            if (currentDetailOrder && String(currentDetailOrder.id) === String(orderId)) {
+                closeDetailsModal();
+            }
+            await Promise.all([loadQoDraftsList(), loadOrdersFeed(true)]);
+        } catch (e) {
+            showToast('Lỗi kết nối khi xóa đơn nháp: ' + e.message, 'error');
         }
     }
 
@@ -9422,12 +9580,14 @@
         if (qoState.editingOrderId) {
             qoState.editingOrderId = null;
             qoState.editingOrderNumber = null;
+            qoState.editingIsDraft = false;
             resetQuickOrderForm();
         }
         _syncQoModalModeUI();
         const modal = document.getElementById('quick-order-modal');
         if (!modal) return;
         modal.classList.remove('hidden');
+        loadQoDraftsList();
         await ensureQoProvincesLoaded();
         const custInput = document.getElementById('qo-customer-search');
         if (custInput) setTimeout(() => custInput.focus(), 80);
@@ -9442,7 +9602,8 @@
         initQuickOrderDelegation();
         let order = (currentDetailOrder && String(currentDetailOrder.id) === String(orderId))
             ? currentDetailOrder
-            : (currentOrdersCache || []).find(x => String(x.id) === String(orderId) || String(x.order_number) === String(orderId));
+            : (qoState.drafts || []).find(x => String(x.id) === String(orderId))
+                || (currentOrdersCache || []).find(x => String(x.id) === String(orderId) || String(x.order_number) === String(orderId));
         try {
             const res = await authFetch(`/api/v1/haravan/orders/${encodeURIComponent(orderId)}`);
             const json = await res.json().catch(() => ({}));
@@ -9462,6 +9623,8 @@
         resetQuickOrderForm();
         qoState.editingOrderId = String(order.id);
         qoState.editingOrderNumber = String(order.order_number || order.id);
+        qoState.editingIsDraft = isDraftUmpOrder(order);
+        toggleQoDraftsPanel(false);
         _syncQoModalModeUI();
 
         const internal = (order.internal && typeof order.internal === 'object') ? order.internal : {};
@@ -9565,9 +9728,11 @@
     function closeQuickOrderModal() {
         const modal = document.getElementById('quick-order-modal');
         if (modal) modal.classList.add('hidden');
+        toggleQoDraftsPanel(false);
         if (qoState.editingOrderId) {
             qoState.editingOrderId = null;
             qoState.editingOrderNumber = null;
+            qoState.editingIsDraft = false;
             resetQuickOrderForm();
             _syncQoModalModeUI();
         }
@@ -10246,29 +10411,43 @@
         };
     }
 
-    async function submitQuickOrder() {
+    async function submitQuickOrder(saveAsDraft = false) {
         if (qoState.submitting) return;
+        const isDraft = Boolean(saveAsDraft);
         const custName = ((document.getElementById('qo-customer-name') || {}).value || '').trim();
         const custPhone = ((document.getElementById('qo-customer-phone') || {}).value || '').trim();
         const custEmail = ((document.getElementById('qo-customer-email') || {}).value || '').trim();
         const address1 = ((document.getElementById('qo-address1') || {}).value || '').trim();
+        const deliveryTime = ((document.getElementById('qo-delivery-time') || {}).value || '').trim();
+        const deliveryNote = ((document.getElementById('qo-delivery-note') || {}).value || '').trim();
+        const internalNote = ((document.getElementById('qo-internal-note') || {}).value || '').trim();
 
-        if (!qoState.cart.length) {
-            showToast('Vui lòng thêm ít nhất 1 sản phẩm vào đơn hàng.', 'error');
-            return;
-        }
-        if (!custName || !custPhone) {
-            showToast('Vui lòng nhập đầy đủ Họ tên và Số điện thoại khách hàng.', 'error');
-            return;
-        }
-        const normPhoneDigits = _normalizeQoPhoneDigits(custPhone);
-        if (normPhoneDigits.length < 8 || normPhoneDigits.length > 15) {
-            showToast('Số điện thoại khách hàng không hợp lệ (cần 8–15 chữ số).', 'error');
-            return;
-        }
-        if (!address1 || address1.length < 2) {
-            showToast('Vui lòng nhập Địa chỉ giao hàng chi tiết (tối thiểu 2 ký tự).', 'error');
-            return;
+        if (isDraft) {
+            const hasAnyContent = Boolean(
+                qoState.cart.length || custName || custPhone || address1 || deliveryTime || deliveryNote || internalNote
+            );
+            if (!hasAnyContent) {
+                showToast('Vui lòng nhập ít nhất 1 thông tin (sản phẩm, tên/SĐT khách, địa chỉ hoặc ghi chú) để lưu nháp.', 'warning');
+                return;
+            }
+        } else {
+            if (!qoState.cart.length) {
+                showToast('Vui lòng thêm ít nhất 1 sản phẩm vào đơn hàng.', 'error');
+                return;
+            }
+            if (!custName || !custPhone) {
+                showToast('Vui lòng nhập đầy đủ Họ tên và Số điện thoại khách hàng.', 'error');
+                return;
+            }
+            const normPhoneDigits = _normalizeQoPhoneDigits(custPhone);
+            if (normPhoneDigits.length < 8 || normPhoneDigits.length > 15) {
+                showToast('Số điện thoại khách hàng không hợp lệ (cần 8–15 chữ số).', 'error');
+                return;
+            }
+            if (!address1 || address1.length < 2) {
+                showToast('Vui lòng nhập Địa chỉ giao hàng chi tiết (tối thiểu 2 ký tự).', 'error');
+                return;
+            }
         }
 
         // Pre-submit client validation matching backend pricing & quantity invariants
@@ -10332,6 +10511,7 @@
 
         const idemKey = ensureQoIdempotencyKey();
         const payload = {
+            is_draft: isDraft,
             source: qoState.source || 'zalo',
             assigned_store: assignedStore,
             client_request_id: idemKey,
@@ -10342,8 +10522,8 @@
                 email: custEmail || null,
             },
             shipping_address: {
-                recipient_name: custName,
-                phone: custPhone,
+                recipient_name: custName || null,
+                phone: custPhone || null,
                 address1,
                 province: finalProvName,
                 province_code: finalProvCode,
@@ -10366,9 +10546,9 @@
             order_discount_value: orderDiscVal,
             shipping_fee: shipFeeVal,
             payment_method: (document.getElementById('qo-payment-method') || {}).value || 'COD',
-            delivery_time: ((document.getElementById('qo-delivery-time') || {}).value || '').trim() || null,
-            delivery_note: ((document.getElementById('qo-delivery-note') || {}).value || '').trim() || null,
-            internal_note: ((document.getElementById('qo-internal-note') || {}).value || '').trim() || null,
+            delivery_time: deliveryTime || null,
+            delivery_note: deliveryNote || null,
+            internal_note: internalNote || null,
         };
         const isEditing = Boolean(qoState.editingOrderId);
         const editingId = qoState.editingOrderId;
@@ -10379,12 +10559,25 @@
         qoState.submitting = true;
         let succeeded = false;
         const submitBtn = document.getElementById('btn-qo-submit');
+        const draftBtn = document.getElementById('btn-qo-save-draft');
         const statusEl = document.getElementById('qo-footer-status');
         if (submitBtn) {
             submitBtn.disabled = true;
-            submitBtn.innerHTML = isEditing ? '<span>Đang lưu thay đổi...</span>' : '<span>Đang tạo đơn...</span>';
+            if (!isDraft) {
+                submitBtn.innerHTML = isEditing ? '<span>Đang lưu...</span>' : '<span>Đang tạo đơn...</span>';
+            }
         }
-        if (statusEl) statusEl.textContent = isEditing ? 'Đang cập nhật đơn nội bộ UMP...' : 'Đang lưu đơn nội bộ UMP...';
+        if (draftBtn) {
+            draftBtn.disabled = true;
+            if (isDraft) {
+                draftBtn.innerHTML = '<span>Đang lưu nháp...</span>';
+            }
+        }
+        if (statusEl) {
+            statusEl.textContent = isDraft
+                ? 'Đang lưu đơn nháp nội bộ UMP...'
+                : (isEditing ? 'Đang cập nhật đơn nội bộ UMP...' : 'Đang lưu đơn nội bộ UMP...');
+        }
 
         try {
             const url = isEditing
@@ -10405,17 +10598,18 @@
                 if (res.status === 403) {
                     initQuickOrderFeature();
                 }
-                const msg = (json && (json.message || json.detail)) || `${isEditing ? 'Cập nhật đơn' : 'Tạo đơn nhanh'} thất bại (HTTP ${res.status}).`;
+                const msg = (json && (json.message || json.detail)) || `${isDraft ? 'Lưu nháp' : (isEditing ? 'Cập nhật đơn' : 'Tạo đơn nhanh')} thất bại (HTTP ${res.status}).`;
                 showToast(msg, 'error');
                 if (statusEl) statusEl.textContent = 'Lỗi: ' + msg;
                 return;
             }
             succeeded = true;
             const saved = json.data || {};
-            if (isEditing) {
-                showToast(`Đã cập nhật đơn ${saved.order_number || ''} thành công!`, 'success');
+            if (isDraft) {
+                showToast(`Đã lưu nháp đơn ${saved.order_number || ''} thành công!`, 'success');
                 qoState.editingOrderId = null;
                 qoState.editingOrderNumber = null;
+                qoState.editingIsDraft = false;
                 resetQuickOrderForm();
                 _syncQoModalModeUI();
                 const modal = document.getElementById('quick-order-modal');
@@ -10424,26 +10618,41 @@
                     currentDetailOrder = saved.order;
                     renderHaravanDetailModal(saved.order, false);
                 }
+                await Promise.all([loadQoDraftsList(), loadOrdersFeed(true)]);
+            } else if (isEditing) {
+                const msg = saved.promoted_from_draft
+                    ? `Đã xác nhận đơn nháp thành đơn chính thức ${saved.order_number || ''}!`
+                    : `Đã cập nhật đơn ${saved.order_number || ''} thành công!`;
+                showToast(msg, 'success');
+                qoState.editingOrderId = null;
+                qoState.editingOrderNumber = null;
+                qoState.editingIsDraft = false;
+                resetQuickOrderForm();
+                _syncQoModalModeUI();
+                const modal = document.getElementById('quick-order-modal');
+                if (modal) modal.classList.add('hidden');
+                if (saved.order && currentDetailOrder && String(currentDetailOrder.id) === String(editingId)) {
+                    currentDetailOrder = saved.order;
+                    renderHaravanDetailModal(saved.order, false);
+                }
+                await Promise.all([loadQoDraftsList(), loadOrdersFeed(true)]);
             } else {
                 const replayNote = saved.idempotent_replay ? ' (đã đồng bộ lại đơn trước đó, không tạo trùng)' : '';
                 showToast(`Đã tạo đơn ${saved.order_number || ''} thành công (nội bộ UMP)${replayNote}!`, 'success');
                 resetQuickOrderForm();
                 closeQuickOrderModal();
+                await loadOrdersFeed(true);
             }
-            await loadOrdersFeed(true);
         } catch (e) {
-            showToast(`Lỗi kết nối khi ${isEditing ? 'cập nhật' : 'tạo'} đơn: ` + e.message, 'error');
+            showToast(`Lỗi kết nối khi ${isDraft ? 'lưu nháp' : (isEditing ? 'cập nhật' : 'tạo')} đơn: ` + e.message, 'error');
             if (statusEl) statusEl.textContent = 'Lỗi kết nối: ' + e.message;
         } finally {
             qoState.submitting = false;
-            if (submitBtn) {
-                submitBtn.disabled = false;
-                submitBtn.innerHTML = qoState.editingOrderId
-                    ? '<span>Lưu thay đổi đơn hàng</span>'
-                    : '<span>Tạo đơn hàng</span>';
-            }
+            if (submitBtn) submitBtn.disabled = false;
+            if (draftBtn) draftBtn.disabled = false;
+            _syncQoModalModeUI();
             if (succeeded && statusEl) {
-                statusEl.textContent = 'Sẵn sàng tạo đơn nội bộ UMP.';
+                statusEl.textContent = 'Sẵn sàng tạo đơn hoặc lưu nháp nội bộ UMP.';
             }
         }
     }

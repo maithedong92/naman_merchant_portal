@@ -143,7 +143,10 @@ class ReportService:
         try:
             stmt = (
                 select(HaravanOrder)
-                .where(HaravanOrder.is_decoy.is_(False))
+                .where(
+                    HaravanOrder.is_decoy.is_(False),
+                    HaravanOrder.order_processing_status != "Đơn nháp",
+                )
                 .order_by(HaravanOrder.haravan_created_at.desc().nullslast())
             )
             if store_code:

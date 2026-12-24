@@ -293,43 +293,50 @@ class QuickOrderService:
             )
         return results
 
+    DRAFT_STATUS = "Đơn nháp"
+
     @staticmethod
     def _generate_ump_order_identifiers(
         now_utc: datetime,
         *,
         idempotency_order_id: Optional[str] = None,
         sequence_number: Optional[int] = None,
+        is_draft: bool = False,
     ) -> Tuple[str, str]:
         now_vn = now_utc.astimezone(VN_TZ)
-        order_id = idempotency_order_id or f"ump-{now_vn.strftime('%Y%m%d%H%M%S')}-{uuid.uuid4().hex[:6]}"
+        prefix = "ump-draft" if is_draft else "ump"
+        order_id = idempotency_order_id or f"{prefix}-{now_vn.strftime('%Y%m%d%H%M%S')}-{uuid.uuid4().hex[:6]}"
         seq = int(sequence_number) if sequence_number is not None and int(sequence_number) > 0 else 1
-        order_number = f"#UMP{seq:06d}"
+        order_number = f"#NHAP{seq:06d}" if is_draft else f"#UMP{seq:06d}"
         return order_id, order_number
 
     @staticmethod
-    async def _next_ump_order_sequence(db: AsyncSession) -> int:
+    async def _next_ump_order_sequence(db: AsyncSession, *, is_draft: bool = False) -> int:
         """
-        Allocate next sequential integer for `#UMP000001`, `#UMP000002`, ... (matching Haravan `#NA` style).
+        Allocate next sequential integer for `#UMP000001` (or `#NHAP000001` for drafts).
         Acquires a PostgreSQL transaction-scoped advisory lock when running on Postgres to prevent races.
         """
+        lock_key = 78678602 if is_draft else 78678601
+        num_prefix = "#NHAP" if is_draft else "#UMP"
         try:
             bind = db.get_bind()
             dialect_name = getattr(getattr(bind, "dialect", None), "name", "")
             if dialect_name == "postgresql":
-                await db.execute(text("SELECT pg_advisory_xact_lock(78678601)"))
+                await db.execute(text(f"SELECT pg_advisory_xact_lock({lock_key})"))
         except Exception:
             pass
 
         existing_nums = (
             await db.execute(
                 select(HaravanOrder.order_number).where(
-                    HaravanOrder.order_number.like("#UMP%")
+                    HaravanOrder.order_number.like(f"{num_prefix}%")
                 )
             )
         ).scalars().all()
         max_seq = 0
+        pattern = re.compile(rf"^{re.escape(num_prefix)}(\d+)$")
         for raw_num in existing_nums:
-            m = re.match(r"^#UMP(\d+)$", str(raw_num or "").strip())
+            m = pattern.match(str(raw_num or "").strip())
             if m:
                 val = int(m.group(1))
                 if val > max_seq:
@@ -366,9 +373,12 @@ class QuickOrderService:
                 f"(hợp lệ: {', '.join(HaravanOrderService.ASSIGNMENT_STORES.keys())})."
             )
 
-        norm_phone = normalize_vn_phone(payload.customer.phone)
-        if not norm_phone:
+        is_draft = bool(getattr(payload, "is_draft", False))
+        raw_phone = str(payload.customer.phone or "").strip()
+        norm_phone = normalize_vn_phone(raw_phone) if raw_phone else None
+        if not is_draft and not norm_phone:
             raise BadRequestError("Số điện thoại khách hàng không hợp lệ (cần 8–12 chữ số).")
+        effective_phone = norm_phone or raw_phone
 
         submitted_pids = {str(it.product_id).strip() for it in payload.line_items if it.product_id}
         submitted_skus = {str(it.sku).strip() for it in payload.line_items if it.sku}
@@ -521,16 +531,16 @@ class QuickOrderService:
         gateway_label, financial_status = PAYMENT_METHOD_META.get(
             payload.payment_method, PAYMENT_METHOD_META["COD"]
         )
-        clean_name = payload.customer.full_name.strip()
+        clean_name = (payload.customer.full_name or "").strip()
         recipient_name = (payload.shipping_address.recipient_name or "").strip() or clean_name
-        recipient_phone = normalize_vn_phone(payload.shipping_address.phone) or norm_phone
+        recipient_phone = normalize_vn_phone(payload.shipping_address.phone) or effective_phone
 
         shipping_addr_dict = {
             "name": recipient_name,
             "first_name": recipient_name,
             "last_name": "",
             "phone": recipient_phone,
-            "address1": payload.shipping_address.address1.strip(),
+            "address1": (payload.shipping_address.address1 or "").strip(),
             "ward": (payload.shipping_address.ward or "").strip(),
             "ward_code": (payload.shipping_address.ward_code or "").strip() or None,
             "district": (payload.shipping_address.district or "").strip(),
@@ -544,8 +554,9 @@ class QuickOrderService:
         clean_delivery_time = (getattr(payload, "delivery_time", None) or "").strip() or None
 
         return {
+            "is_draft": is_draft,
             "effective_store": effective_store,
-            "norm_phone": norm_phone,
+            "norm_phone": effective_phone,
             "clean_name": clean_name,
             "shipping_addr_dict": shipping_addr_dict,
             "haravan_line_items": haravan_line_items,
@@ -659,11 +670,12 @@ class QuickOrderService:
 
         now_utc = datetime.now(timezone.utc)
         now_iso = now_utc.isoformat()
+        is_draft = bool(computed["is_draft"])
 
-        # Allocate sequential `#UMP000001`-style order_number (matching Haravan `#NA` format)
-        next_seq = await self._next_ump_order_sequence(db)
+        # Allocate sequential `#UMP000001` (official) or `#NHAP000001` (draft) order_number
+        next_seq = await self._next_ump_order_sequence(db, is_draft=is_draft)
         order_id, order_number = self._generate_ump_order_identifiers(
-            now_utc, idempotency_order_id=idem_order_id, sequence_number=next_seq
+            now_utc, idempotency_order_id=idem_order_id, sequence_number=next_seq, is_draft=is_draft
         )
         for _ in range(10):
             dup_num = (
@@ -675,7 +687,7 @@ class QuickOrderService:
                 break
             next_seq += 1
             _, order_number = self._generate_ump_order_identifiers(
-                now_utc, idempotency_order_id=idem_order_id, sequence_number=next_seq
+                now_utc, idempotency_order_id=idem_order_id, sequence_number=next_seq, is_draft=is_draft
             )
 
         clean_name = computed["clean_name"]
@@ -696,30 +708,43 @@ class QuickOrderService:
         financial_status = computed["financial_status"]
         clean_delivery_time = computed["delivery_time"]
 
-        # Upsert customer locally FIRST so decoy-phone rejection fails cleanly before adding HaravanOrder
-        cust_row = await self.customer_service.upsert_local_customer_from_quick_order(
-            db=db,
-            customer_id=payload.customer.customer_id,
-            full_name=clean_name,
-            phone=norm_phone,
-            email=payload.customer.email,
-            shipping_address=shipping_addr_dict,
-            order_id=order_id,
-            order_number=order_number,
-            total_price=total_price,
-        )
+        # Only upsert customer stats (`orders_count`, `total_spent`) for OFFICIAL orders (never inflate for drafts)
+        cust_id_out: Optional[str] = payload.customer.customer_id
+        cust_name_out = clean_name
+        cust_phone_out = norm_phone
+        if not is_draft:
+            cust_row = await self.customer_service.upsert_local_customer_from_quick_order(
+                db=db,
+                customer_id=payload.customer.customer_id,
+                full_name=clean_name,
+                phone=norm_phone,
+                email=payload.customer.email,
+                shipping_address=shipping_addr_dict,
+                order_id=order_id,
+                order_number=order_number,
+                total_price=total_price,
+            )
+            cust_id_out = cust_row.id
+            cust_name_out = cust_row.full_name
+            cust_phone_out = cust_row.phone
 
         customer_dict = {
-            "id": cust_row.id,
+            "id": cust_id_out,
             "first_name": clean_name,
             "last_name": "",
-            "phone": norm_phone,
+            "phone": norm_phone or None,
             "email": (payload.customer.email or "").strip().lower() or None,
         }
 
-        combined_tags = ", ".join(
-            t for t in ("UMP_QUICK_ORDER", (payload.tags or "").strip()) if t
-        )
+        base_tags = ["UMP_QUICK_ORDER"]
+        if is_draft:
+            base_tags.append("UMP_DRAFT")
+        extra_tags = [
+            t.strip()
+            for t in str(payload.tags or "").split(",")
+            if t.strip() and t.strip() not in ("UMP_QUICK_ORDER", "UMP_DRAFT")
+        ]
+        combined_tags = ", ".join([*base_tags, *extra_tags])
         note_attributes = (
             [{"name": "Thời gian giao hàng", "value": clean_delivery_time}]
             if clean_delivery_time
@@ -772,17 +797,22 @@ class QuickOrderService:
 
         # Build internal workflow document
         actor_label = current_user.full_name or current_user.username
-        processing_status = "Đã phân tuyến" if effective_store else "Đơn hàng mới"
+        processing_status = (
+            self.DRAFT_STATUS
+            if is_draft
+            else ("Đã phân tuyến" if effective_store else "Đơn hàng mới")
+        )
         history_entries = [
             {
                 "timestamp": now_iso,
-                "action": "Tạo đơn nhanh nội bộ UMP",
+                "action": "Lưu nháp đơn hàng nội bộ UMP" if is_draft else "Tạo đơn nhanh nội bộ UMP",
                 "user": current_user.username,
                 "user_name": actor_label,
                 "details": (
                     f"Nguồn: {SOURCE_LABEL_MAP.get(payload.source, payload.source)} · "
                     f"{len(haravan_line_items)} món · Tổng {int(_round_vnd(total_price_dec)):,}đ"
-                    + (f" · Phân tuyến ngay về CN {effective_store}" if effective_store else "")
+                    + (f" · Chi nhánh dự kiến: CN {effective_store}" if (is_draft and effective_store) else "")
+                    + (f" · Phân tuyến ngay về CN {effective_store}" if (not is_draft and effective_store) else "")
                     + (f" · Điều chỉnh giá: {'; '.join(price_override_notes)}" if price_override_notes else "")
                     + (f" · Giảm giá: {'; '.join(discount_override_notes)}" if discount_override_notes else "")
                 ),
@@ -790,14 +820,17 @@ class QuickOrderService:
         ]
         internal_doc: Dict[str, Any] = {
             "is_ump_quick_order": True,
+            "is_draft": is_draft,
             "idempotency_key": clean_idem_key,
             "idempotency_payload_hash": request_hash if clean_idem_key else None,
             "order_processing_status": processing_status,
             "assigned_store": effective_store,
-            "assignment_reason": "Phân tuyến khi tạo đơn nhanh" if effective_store else None,
+            "assignment_reason": (
+                None if is_draft else ("Phân tuyến khi tạo đơn nhanh" if effective_store else None)
+            ),
             "assignment_note": (payload.internal_note or "").strip() or None,
-            "assigned_at": now_iso if effective_store else None,
-            "assigned_by": current_user.username if effective_store else None,
+            "assigned_at": (None if is_draft else (now_iso if effective_store else None)),
+            "assigned_by": (None if is_draft else (current_user.username if effective_store else None)),
             "created_by_user_id": current_user.id,
             "created_by_username": current_user.username,
             "created_by_name": actor_label,
@@ -810,7 +843,7 @@ class QuickOrderService:
             "history": history_entries,
             "sync_info": {
                 "sync_time": now_iso,
-                "sync_source": "UMP_QUICK_ORDER",
+                "sync_source": "UMP_QUICK_ORDER_DRAFT" if is_draft else "UMP_QUICK_ORDER",
                 "sync_method": "QUICK_ORDER_UI",
                 "pushed_to_haravan": False,
             },
@@ -841,7 +874,8 @@ class QuickOrderService:
             raise
 
         logger.info(
-            "Đã tạo đơn nhanh nội bộ UMP %s (id=%s, source=%s, store=%s, total=%s) bởi %s",
+            "Đã %s nội bộ UMP %s (id=%s, source=%s, store=%s, total=%s) bởi %s",
+            "lưu nháp đơn" if is_draft else "tạo đơn nhanh",
             order_number,
             order_id,
             payload.source,
@@ -852,6 +886,7 @@ class QuickOrderService:
         return {
             "id": order_id,
             "order_number": order_number,
+            "is_draft": is_draft,
             "source": payload.source,
             "assigned_store": effective_store,
             "order_processing_status": processing_status,
@@ -860,9 +895,9 @@ class QuickOrderService:
             "shipping_fee": shipping_fee,
             "total_price": total_price,
             "financial_status": financial_status,
-            "customer_id": cust_row.id,
-            "customer_name": cust_row.full_name,
-            "customer_phone": cust_row.phone,
+            "customer_id": cust_id_out,
+            "customer_name": cust_name_out,
+            "customer_phone": cust_phone_out,
             "pushed_to_haravan": False,
             "idempotent_replay": False,
             "order": order_row.to_dict(),
@@ -914,9 +949,14 @@ class QuickOrderService:
             or order_row.order_processing_status
             or "Đơn hàng mới"
         ).strip()
+        was_draft = current_status == self.DRAFT_STATUS or bool(existing_internal.get("is_draft"))
         if current_status in ("Hoàn thành", "Đã hủy"):
             raise BadRequestError(
                 f"Không thể chỉnh sửa đơn {order_row.order_number} vì đơn đang ở trạng thái '{current_status}'."
+            )
+        if not was_draft and payload.is_draft:
+            raise BadRequestError(
+                f"Không thể chuyển đơn chính thức {order_row.order_number} về trạng thái 'Đơn nháp'."
             )
 
         # Enforce branch isolation on existing order before allowing edits
@@ -931,6 +971,8 @@ class QuickOrderService:
                 )
 
         computed = await self._validate_and_compute_order_fields(db, payload, perm)
+        target_is_draft = bool(computed["is_draft"])
+        promoting_draft = was_draft and not target_is_draft
         effective_store = computed["effective_store"]
         clean_name = computed["clean_name"]
         norm_phone = computed["norm_phone"]
@@ -953,45 +995,74 @@ class QuickOrderService:
         now_utc = datetime.now(timezone.utc)
         now_iso = now_utc.isoformat()
         order_id = str(order_row.id)
-        order_number = str(order_row.order_number or existing_payload.get("order_number") or order_id)
+        old_order_number = str(order_row.order_number or existing_payload.get("order_number") or order_id)
+        order_number = old_order_number
+
+        # When promoting a draft (#NHAP...) -> official order, allocate sequential #UMP000001
+        if promoting_draft:
+            next_seq = await self._next_ump_order_sequence(db, is_draft=False)
+            _, order_number = self._generate_ump_order_identifiers(
+                now_utc, sequence_number=next_seq, is_draft=False
+            )
+            for _ in range(10):
+                dup_num = (
+                    await db.execute(
+                        select(HaravanOrder.id).where(HaravanOrder.order_number == order_number).limit(1)
+                    )
+                ).scalar_one_or_none()
+                if dup_num is None:
+                    break
+                next_seq += 1
+                _, order_number = self._generate_ump_order_identifiers(
+                    now_utc, sequence_number=next_seq, is_draft=False
+                )
 
         old_total = float(order_row.total_price or existing_payload.get("total_price") or 0.0)
         old_item_count = len(existing_payload.get("line_items") or [])
         old_store = str(order_row.assigned_store or existing_internal.get("assigned_store") or "").strip() or None
         old_payment = str(existing_payload.get("payment_method") or existing_payload.get("financial_status") or "").strip()
 
-        # Keep customer directory updated without throwing away existing customer_id
         existing_cust_id = payload.customer.customer_id or (
             (existing_payload.get("customer") or {}).get("id")
             if isinstance(existing_payload.get("customer"), dict)
             else None
         )
-        cust_row = await self.customer_service.upsert_local_customer_from_quick_order(
-            db=db,
-            customer_id=str(existing_cust_id) if existing_cust_id else None,
-            full_name=clean_name,
-            phone=norm_phone,
-            email=payload.customer.email,
-            shipping_address=shipping_addr_dict,
-            order_id=order_id,
-            order_number=order_number,
-            total_price=total_price,
-        )
+        cust_id_out: Optional[str] = str(existing_cust_id) if existing_cust_id else None
+        cust_name_out = clean_name
+        cust_phone_out = norm_phone
+        if not target_is_draft:
+            cust_row = await self.customer_service.upsert_local_customer_from_quick_order(
+                db=db,
+                customer_id=cust_id_out,
+                full_name=clean_name,
+                phone=norm_phone,
+                email=payload.customer.email,
+                shipping_address=shipping_addr_dict,
+                order_id=order_id,
+                order_number=order_number,
+                total_price=total_price,
+            )
+            cust_id_out = cust_row.id
+            cust_name_out = cust_row.full_name
+            cust_phone_out = cust_row.phone
 
         customer_dict = {
-            "id": cust_row.id,
+            "id": cust_id_out,
             "first_name": clean_name,
             "last_name": "",
-            "phone": norm_phone,
+            "phone": norm_phone or None,
             "email": (payload.customer.email or "").strip().lower() or None,
         }
 
+        base_tags = ["UMP_QUICK_ORDER"]
+        if target_is_draft:
+            base_tags.append("UMP_DRAFT")
         extra_tags = [
             t.strip()
             for t in str(payload.tags or "").split(",")
-            if t.strip() and t.strip() != "UMP_QUICK_ORDER"
+            if t.strip() and t.strip() not in ("UMP_QUICK_ORDER", "UMP_DRAFT")
         ]
-        combined_tags = ", ".join(["UMP_QUICK_ORDER", *extra_tags])
+        combined_tags = ", ".join([*base_tags, *extra_tags])
 
         # Preserve non-delivery note_attributes and upsert "Thời gian giao hàng"
         preserved_attrs = [
@@ -1045,14 +1116,22 @@ class QuickOrderService:
                 "updated_at": now_iso,
             }
         )
+        if promoting_draft:
+            existing_payload["created_at"] = now_iso
 
-        # Preserve workflow status unless newly assigned from "Đơn hàng mới"
-        new_status = current_status
-        if current_status == "Đơn hàng mới" and effective_store:
-            new_status = "Đã phân tuyến"
+        if target_is_draft:
+            new_status = self.DRAFT_STATUS
+        elif promoting_draft:
+            new_status = "Đã phân tuyến" if effective_store else "Đơn hàng mới"
+        else:
+            new_status = current_status
+            if current_status == "Đơn hàng mới" and effective_store:
+                new_status = "Đã phân tuyến"
 
         actor_label = current_user.full_name or current_user.username
         diff_parts: List[str] = []
+        if promoting_draft:
+            diff_parts.append(f"Chuyển nháp {old_order_number} → đơn chính thức {order_number}")
         if int(round(old_total)) != int(_round_vnd(total_price_dec)):
             diff_parts.append(f"Tổng tiền: {int(round(old_total)):,}đ → {int(_round_vnd(total_price_dec)):,}đ")
         if old_item_count != len(haravan_line_items):
@@ -1070,20 +1149,34 @@ class QuickOrderService:
         if not diff_parts:
             diff_parts.append(f"Cập nhật thông tin đơn ({len(haravan_line_items)} món · Tổng {int(_round_vnd(total_price_dec)):,}đ)")
 
+        action_label = (
+            "Xác nhận đơn nháp thành đơn chính thức"
+            if promoting_draft
+            else ("Cập nhật đơn nháp nội bộ UMP" if target_is_draft else "Chỉnh sửa đơn nhanh nội bộ UMP")
+        )
         history_entries = list(existing_internal.get("history") or [])
         history_entries.append(
             {
                 "timestamp": now_iso,
-                "action": "Chỉnh sửa đơn nhanh nội bộ UMP",
+                "action": action_label,
                 "user": current_user.username,
                 "user_name": actor_label,
                 "details": " · ".join(diff_parts),
             }
         )
 
+        existing_internal["is_draft"] = target_is_draft
         existing_internal["order_processing_status"] = new_status
         existing_internal["assigned_store"] = effective_store
-        if effective_store and effective_store != old_store:
+        if promoting_draft:
+            existing_internal["promoted_from_draft_number"] = old_order_number
+            existing_internal["promoted_at"] = now_iso
+            existing_internal["promoted_by"] = current_user.username
+            if effective_store:
+                existing_internal["assigned_at"] = now_iso
+                existing_internal["assigned_by"] = current_user.username
+                existing_internal["assignment_reason"] = "Phân tuyến khi xác nhận đơn nháp"
+        elif not target_is_draft and effective_store and effective_store != old_store:
             existing_internal["assigned_at"] = now_iso
             existing_internal["assigned_by"] = current_user.username
             if not existing_internal.get("assignment_reason"):
@@ -1115,7 +1208,8 @@ class QuickOrderService:
 
         await db.commit()
         logger.info(
-            "Đã chỉnh sửa đơn nhanh nội bộ UMP %s (id=%s, store=%s, total=%s) bởi %s",
+            "Đã %s %s (id=%s, store=%s, total=%s) bởi %s",
+            "xác nhận đơn nháp thành đơn" if promoting_draft else ("cập nhật đơn nháp" if target_is_draft else "chỉnh sửa đơn nhanh"),
             order_number,
             order_id,
             effective_store,
@@ -1125,6 +1219,8 @@ class QuickOrderService:
         return {
             "id": order_id,
             "order_number": order_number,
+            "is_draft": target_is_draft,
+            "promoted_from_draft": promoting_draft,
             "source": payload.source,
             "assigned_store": effective_store,
             "order_processing_status": new_status,
@@ -1133,13 +1229,95 @@ class QuickOrderService:
             "shipping_fee": shipping_fee,
             "total_price": total_price,
             "financial_status": financial_status,
-            "customer_id": cust_row.id,
-            "customer_name": cust_row.full_name,
-            "customer_phone": cust_row.phone,
+            "customer_id": cust_id_out,
+            "customer_name": cust_name_out,
+            "customer_phone": cust_phone_out,
             "edit_count": existing_internal["edit_count"],
             "pushed_to_haravan": False,
             "order": order_row.to_dict(),
         }
+
+    async def list_draft_orders(
+        self,
+        db: AsyncSession,
+        current_user: User,
+        *,
+        limit: int = 50,
+    ) -> List[Dict[str, Any]]:
+        """List accessible UMP draft orders (`order_processing_status='Đơn nháp'`), newest first."""
+        perm = await self.require_quick_order_permission(db, current_user)
+        clauses = [
+            HaravanOrder.is_decoy.is_(False),
+            HaravanOrder.order_processing_status == self.DRAFT_STATUS,
+        ]
+        if not perm["has_global_access"]:
+            allowed_codes = set(perm.get("allowed_store_codes") or [])
+            if perm.get("locked_store_code"):
+                allowed_codes.add(str(perm["locked_store_code"]))
+            if not allowed_codes:
+                return []
+            clauses.append(
+                or_(
+                    HaravanOrder.assigned_store.in_(list(allowed_codes)),
+                    HaravanOrder.assigned_store.is_(None),
+                )
+            )
+        rows = (
+            await db.execute(
+                select(HaravanOrder)
+                .where(*clauses)
+                .order_by(HaravanOrder.synced_at.desc(), HaravanOrder.id.desc())
+                .limit(max(1, min(100, int(limit or 50))))
+            )
+        ).scalars().all()
+        return [r.to_dict() for r in rows]
+
+    async def delete_draft_order(
+        self,
+        db: AsyncSession,
+        order_id_or_number: str,
+        current_user: User,
+    ) -> Dict[str, Any]:
+        """Permanently delete a draft order (`Đơn nháp`). Strictly refuses official/non-draft orders."""
+        perm = await self.require_quick_order_permission(db, current_user)
+        key = str(order_id_or_number or "").strip()
+        if not key:
+            raise BadRequestError("Thiếu mã đơn nháp cần xóa.")
+
+        row = (
+            await db.execute(
+                select(HaravanOrder).where(
+                    HaravanOrder.is_decoy.is_(False),
+                    or_(HaravanOrder.id == key, HaravanOrder.order_number == key),
+                )
+            )
+        ).scalar_one_or_none()
+        if row is None:
+            raise NotFoundError("HaravanOrder", key)
+
+        internal = row.internal if isinstance(row.internal, dict) else {}
+        cur_status = str(internal.get("order_processing_status") or row.order_processing_status or "").strip()
+        if cur_status != self.DRAFT_STATUS:
+            raise BadRequestError(
+                f"Chỉ được xóa đơn ở trạng thái 'Đơn nháp'. Đơn {row.order_number} đang là '{cur_status}'."
+            )
+
+        if not perm["has_global_access"]:
+            allowed_codes = set(perm.get("allowed_store_codes") or [])
+            if perm.get("locked_store_code"):
+                allowed_codes.add(str(perm["locked_store_code"]))
+            existing_store = str(row.assigned_store or internal.get("assigned_store") or "").strip()
+            if existing_store and existing_store not in allowed_codes:
+                raise ForbiddenError(
+                    f"Tài khoản không có quyền xóa đơn nháp của chi nhánh {existing_store}."
+                )
+
+        deleted_id = str(row.id)
+        deleted_num = str(row.order_number or deleted_id)
+        await db.delete(row)
+        await db.commit()
+        logger.info("Đã xóa đơn nháp %s (id=%s) bởi %s", deleted_num, deleted_id, current_user.username)
+        return {"deleted": True, "id": deleted_id, "order_number": deleted_num}
 
 
 quick_order_service = QuickOrderService()

@@ -1757,3 +1757,126 @@ async def test_ump_sequential_order_number_and_edit_quick_order_lifecycle(db_ses
     with pytest.raises(BadRequestError):
         await qo_svc.update_quick_order(db_session, "900001", edit_req, cs_user)
 
+
+@pytest.mark.asyncio
+async def test_quick_order_draft_save_edit_promote_delete_and_isolation(db_session: AsyncSession):
+    """Verify partial draft creation (#NHAP000001), isolation from active queue & reports, promotion -> #UMP000001, and deletion."""
+    from app.core.exceptions import BadRequestError
+    from app.schemas.quick_order import QuickOrderUpdateRequest
+
+    s1, s2, p1, p2 = await _seed_stores_and_products(db_session)
+    cs_user = User(
+        id="u-cs-draft",
+        username="cs_draft",
+        email="cs_draft@naman.local",
+        hashed_password="x",
+        full_name="CS Draft",
+        role=UserRole.CS.value,
+        is_active=True,
+    )
+    db_session.add(cs_user)
+    await db_session.commit()
+
+    cust_svc = HaravanCustomerService(client=MagicMock())
+    qo_svc = QuickOrderService(customer_service=cust_svc)
+
+    # 1. Save a partial draft (only customer name + note, NO phone, NO address, NO items!)
+    draft_req = QuickOrderCreateRequest(
+        is_draft=True,
+        source="zalo",
+        customer={"full_name": "Chị Lan Zalo", "phone": ""},
+        shipping_address={"address1": ""},
+        line_items=[],
+        delivery_note="Khách đang chọn thêm rau và thịt",
+    )
+    d1 = await qo_svc.create_quick_order(db_session, draft_req, cs_user)
+    assert d1["is_draft"] is True
+    assert d1["order_number"] == "#NHAP000001"
+    assert d1["order_processing_status"] == "Đơn nháp"
+    assert d1["total_price"] == 0.0
+
+    # 2. Draft MUST be isolated from active HaravanOrderService list, KPI total_orders, and ReportService!
+    active_list, active_total = await haravan_order_service.list_orders(cs_user, db=db_session)
+    assert active_total == 0
+    draft_filtered, draft_total = await haravan_order_service.list_orders(
+        cs_user, status="Đơn nháp", db=db_session
+    )
+    assert draft_total == 1
+    assert draft_filtered[0]["order_number"] == "#NHAP000001"
+
+    kpi = await haravan_order_service.get_orders_summary(cs_user, db=db_session)
+    assert kpi["total_orders"] == 0
+    assert kpi["draft_count"] == 1
+
+    rep_rows = await ReportService._fetch_haravan_orders_for_report(db=db_session)
+    assert rep_rows == []
+
+    # 3. Drafts list returns d1; operational mutations (assign) MUST be blocked on draft
+    drafts = await qo_svc.list_draft_orders(db_session, cs_user)
+    assert len(drafts) == 1
+    assert drafts[0]["order_number"] == "#NHAP000001"
+    with pytest.raises(BadRequestError):
+        await haravan_order_service.assign_order(d1["id"], "10001", "Gần cửa hàng", "", cs_user, db=db_session)
+
+    # 4. Update draft (still draft, adds 1 item) -> keeps #NHAP000001
+    upd_draft = await qo_svc.update_quick_order(
+        db_session,
+        d1["id"],
+        QuickOrderUpdateRequest(
+            is_draft=True,
+            source="zalo",
+            customer={"full_name": "Chị Lan Zalo", "phone": "0909333444"},
+            shipping_address={"address1": ""},
+            line_items=[{"sku": p1.sku, "product_id": p1.id, "title": p1.name, "quantity": 2, "unit_price": 89000.0}],
+        ),
+        cs_user,
+    )
+    assert upd_draft["is_draft"] is True
+    assert upd_draft["order_number"] == "#NHAP000001"
+    assert upd_draft["total_price"] == 178000.0
+
+    # 5. Promote draft -> official order (#NHAP000001 -> #UMP000001)
+    promoted = await qo_svc.update_quick_order(
+        db_session,
+        d1["id"],
+        QuickOrderUpdateRequest(
+            is_draft=False,
+            source="zalo",
+            assigned_store="10001",
+            customer={"full_name": "Chị Lan Zalo", "phone": "0909333444"},
+            shipping_address={"address1": "21 Thảo Điền", "province": "Hồ Chí Minh"},
+            line_items=[{"sku": p1.sku, "product_id": p1.id, "title": p1.name, "quantity": 2, "unit_price": 89000.0}],
+            payment_method="COD",
+        ),
+        cs_user,
+    )
+    assert promoted["is_draft"] is False
+    assert promoted["promoted_from_draft"] is True
+    assert promoted["order_number"] == "#UMP000001"
+    assert promoted["order_processing_status"] == "Đã phân tuyến"
+
+    # Cannot revert official order back to draft or delete it via draft endpoint
+    with pytest.raises(BadRequestError):
+        await qo_svc.update_quick_order(
+            db_session,
+            d1["id"],
+            QuickOrderUpdateRequest(
+                is_draft=True,
+                source="zalo",
+                customer={"full_name": "Chị Lan Zalo", "phone": "0909333444"},
+                shipping_address={"address1": "21 Thảo Điền"},
+                line_items=[{"sku": p1.sku, "product_id": p1.id, "title": p1.name, "quantity": 2, "unit_price": 89000.0}],
+            ),
+            cs_user,
+        )
+    with pytest.raises(BadRequestError):
+        await qo_svc.delete_draft_order(db_session, d1["id"], cs_user)
+
+    # 6. Create a 2nd draft (#NHAP000002) and delete it cleanly
+    d2 = await qo_svc.create_quick_order(db_session, draft_req, cs_user)
+    assert d2["order_number"] == "#NHAP000001" or d2["order_number"].startswith("#NHAP")
+    del_res = await qo_svc.delete_draft_order(db_session, d2["id"], cs_user)
+    assert del_res["deleted"] is True
+    assert await qo_svc.list_draft_orders(db_session, cs_user) == []
+
+

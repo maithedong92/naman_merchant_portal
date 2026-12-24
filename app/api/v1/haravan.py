@@ -1061,14 +1061,54 @@ async def create_ump_quick_order(
     )
     return APIResponse.ok(
         data=created,
-        message=f"Đã tạo đơn nhanh {created['order_number']} thành công (lưu nội bộ UMP).",
+        message=(
+            f"Đã lưu nháp đơn {created['order_number']} thành công."
+            if created.get("is_draft")
+            else f"Đã tạo đơn nhanh {created['order_number']} thành công (lưu nội bộ UMP)."
+        ),
     )
+
+
+@router.get(
+    "/quick-orders/drafts",
+    response_model=APIResponse[List[Dict[str, Any]]],
+    summary="Danh sách đơn nháp nội bộ UMP đang lưu",
+)
+async def list_ump_quick_order_drafts(
+    limit: int = Query(50, ge=1, le=100),
+    current_user: User = Depends(get_current_user),
+    ctx: EffectiveAuthContext = Depends(require_permission("orders.quick_create")),
+    db: AsyncSession = Depends(get_db),
+):
+    from app.services.quick_order_service import quick_order_service
+
+    drafts = await quick_order_service.list_draft_orders(db=db, current_user=current_user, limit=limit)
+    return APIResponse.ok(data=drafts, message=f"Tìm thấy {len(drafts)} đơn nháp.")
+
+
+@router.delete(
+    "/quick-orders/drafts/{order_id}",
+    response_model=APIResponse[Dict[str, Any]],
+    summary="Xóa một đơn nháp nội bộ UMP",
+)
+async def delete_ump_quick_order_draft(
+    order_id: str,
+    current_user: User = Depends(get_current_user),
+    ctx: EffectiveAuthContext = Depends(require_permission("orders.quick_create")),
+    db: AsyncSession = Depends(get_db),
+):
+    from app.services.quick_order_service import quick_order_service
+
+    res = await quick_order_service.delete_draft_order(
+        db=db, order_id_or_number=order_id, current_user=current_user
+    )
+    return APIResponse.ok(data=res, message=f"Đã xóa đơn nháp {res['order_number']}.")
 
 
 @router.put(
     "/quick-orders/{order_id}",
     response_model=APIResponse[Dict[str, Any]],
-    summary="Chỉnh sửa đơn hàng nhanh nội bộ UMP sau khi tạo",
+    summary="Chỉnh sửa đơn hàng nhanh nội bộ UMP hoặc xác nhận đơn nháp thành đơn chính thức",
 )
 async def update_ump_quick_order(
     order_id: str,
@@ -1085,10 +1125,13 @@ async def update_ump_quick_order(
         payload=payload,
         current_user=current_user,
     )
-    return APIResponse.ok(
-        data=updated,
-        message=f"Đã cập nhật đơn {updated['order_number']} thành công.",
-    )
+    if updated.get("promoted_from_draft"):
+        msg = f"Đã xác nhận đơn nháp thành đơn chính thức {updated['order_number']}!"
+    elif updated.get("is_draft"):
+        msg = f"Đã lưu thay đổi đơn nháp {updated['order_number']}."
+    else:
+        msg = f"Đã cập nhật đơn {updated['order_number']} thành công."
+    return APIResponse.ok(data=updated, message=msg)
 
 
 @router.get(

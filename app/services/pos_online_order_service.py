@@ -856,7 +856,10 @@ class PosOnlineOrderService:
 
         res = await db.execute(
             select(HaravanOrder)
-            .where(or_(func.upper(HaravanOrder.order_number).in_(upper_variants), HaravanOrder.id == stripped))
+            .where(
+                HaravanOrder.order_processing_status != "Đơn nháp",
+                or_(func.upper(HaravanOrder.order_number).in_(upper_variants), HaravanOrder.id == stripped),
+            )
             .order_by(*h_order_clauses)
             .limit(1)
         )
@@ -914,13 +917,14 @@ class PosOnlineOrderService:
         res = await db.execute(
             select(HaravanOrder)
             .where(
+                HaravanOrder.order_processing_status != "Đơn nháp",
                 or_(
                     func.upper(HaravanOrder.internal["tracking_code"].as_string()).in_(upper_variants),
                     func.upper(HaravanOrder.internal["actual_tracking_code"].as_string()).in_(upper_variants),
                     func.upper(
                         HaravanOrder.payload["fulfillments"][0]["tracking_number"].as_string()
                     ).in_(upper_variants),
-                )
+                ),
             )
             .order_by(*h_order_clauses)
             .limit(1)
@@ -971,7 +975,7 @@ class PosOnlineOrderService:
         norm_channel = normalize_channel_code(channel_code) if channel_code else None
         q_clean = (q or "").strip()
 
-        h_clauses = []
+        h_clauses = [HaravanOrder.order_processing_status != "Đơn nháp"]
         u_clauses = []
         if norm_branch:
             h_clauses.append(HaravanOrder.assigned_store == norm_branch)

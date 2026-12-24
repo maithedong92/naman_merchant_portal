@@ -26,8 +26,8 @@ class QuickOrderCustomerInput(BaseModel):
     model_config = ConfigDict(str_strip_whitespace=True, allow_inf_nan=False)
 
     customer_id: Optional[str] = Field(None, max_length=80, description="ID khách hàng trong danh bạ UMP (nếu chọn từ Quick Search)")
-    full_name: str = Field(..., min_length=1, max_length=255, description="Họ và tên khách hàng")
-    phone: str = Field(..., min_length=8, max_length=32, description="Số điện thoại khách hàng")
+    full_name: str = Field("", max_length=255, description="Họ và tên khách hàng")
+    phone: str = Field("", max_length=32, description="Số điện thoại khách hàng")
     email: Optional[str] = Field(None, max_length=255, description="Email khách hàng (tùy chọn)")
 
 
@@ -36,7 +36,7 @@ class QuickOrderAddressInput(BaseModel):
 
     recipient_name: Optional[str] = Field(None, max_length=255, description="Tên người nhận (mặc định theo khách hàng)")
     phone: Optional[str] = Field(None, max_length=32, description="SĐT người nhận (mặc định theo khách hàng)")
-    address1: str = Field(..., min_length=2, max_length=500, description="Số nhà, tên đường, tòa nhà / căn hộ")
+    address1: str = Field("", max_length=500, description="Số nhà, tên đường, tòa nhà / căn hộ")
     province: Optional[str] = Field(None, max_length=120)
     province_code: Optional[str] = Field(None, max_length=32)
     district: Optional[str] = Field(None, max_length=120)
@@ -48,15 +48,19 @@ class QuickOrderAddressInput(BaseModel):
 class QuickOrderCreateRequest(BaseModel):
     model_config = ConfigDict(str_strip_whitespace=True, allow_inf_nan=False)
 
+    is_draft: bool = Field(
+        False,
+        description="True để lưu dưới dạng Đơn nháp (#NHAP..., cho phép chưa đủ thông tin khách/sản phẩm)",
+    )
     source: Literal["zalo", "phone", "fb", "web", "staff"] = Field(
         "zalo", description="Nguồn đơn hàng (zalo, phone, fb, web, staff)"
     )
     assigned_store: Optional[str] = Field(
         None, max_length=32, description="Mã chi nhánh phân tuyến ngay (10001/10004/10005/10006/10008 hoặc null)"
     )
-    customer: QuickOrderCustomerInput
-    shipping_address: QuickOrderAddressInput
-    line_items: List[QuickOrderLineItemCreate] = Field(..., min_length=1, max_length=100)
+    customer: QuickOrderCustomerInput = Field(default_factory=QuickOrderCustomerInput)
+    shipping_address: QuickOrderAddressInput = Field(default_factory=QuickOrderAddressInput)
+    line_items: List[QuickOrderLineItemCreate] = Field(default_factory=list, max_length=100)
     order_discount_type: Literal["amount", "percent"] = Field("amount")
     order_discount_value: float = Field(0.0, ge=0, le=1_000_000_000)
     shipping_fee: float = Field(0.0, ge=0, le=1_000_000_000)
@@ -70,9 +74,32 @@ class QuickOrderCreateRequest(BaseModel):
     )
 
     @model_validator(mode="after")
-    def _validate_discount_bounds(self) -> "QuickOrderCreateRequest":
+    def _validate_discount_and_completeness(self) -> "QuickOrderCreateRequest":
         if self.order_discount_type == "percent" and self.order_discount_value > 100.0:
             raise ValueError("Phần trăm giảm giá toàn đơn không được vượt quá 100%.")
+        if self.is_draft:
+            has_any_content = bool(
+                self.line_items
+                or (self.customer.full_name or "").strip()
+                or (self.customer.phone or "").strip()
+                or (self.shipping_address.address1 or "").strip()
+                or (self.delivery_note or "").strip()
+                or (self.internal_note or "").strip()
+                or (self.delivery_time or "").strip()
+            )
+            if not has_any_content:
+                raise ValueError(
+                    "Đơn nháp cần có ít nhất 1 thông tin (sản phẩm, tên/SĐT khách, địa chỉ hoặc ghi chú)."
+                )
+        else:
+            if not self.line_items:
+                raise ValueError("Vui lòng thêm ít nhất 1 sản phẩm vào đơn hàng.")
+            if not (self.customer.full_name or "").strip():
+                raise ValueError("Vui lòng nhập họ tên khách hàng.")
+            if len((self.customer.phone or "").strip()) < 8:
+                raise ValueError("Số điện thoại khách hàng phải có ít nhất 8 ký tự.")
+            if len((self.shipping_address.address1 or "").strip()) < 2:
+                raise ValueError("Vui lòng nhập địa chỉ giao hàng chi tiết (tối thiểu 2 ký tự).")
         return self
 
 
