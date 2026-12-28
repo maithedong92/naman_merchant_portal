@@ -33,6 +33,7 @@ from app.services.poppies_channel_push import (
     log_price_anomalies_blocked,
     resolve_channel_product_names,
 )
+from app.services.poppies_kit_service import is_marketplace_blocked_kit
 from app.modules.shopeemart.service import (
     SHOPEE_ALREADY_SHIPPED_ORDER_STATUSES,
     SHOPEE_ARRANGED_PACKAGE_LOGISTICS_STATUSES,
@@ -624,6 +625,7 @@ class ShopeeMartChannelAdapter(BaseChannelAdapter):
                         prod.is_active
                         and is_ch_active
                         and (mapping.is_enabled if mapping is not None else True)
+                        and (not is_marketplace_blocked_kit(prod, "SHOPEEMART"))
                     )
                     if not is_enabled:
                         skipped_disabled += 1
@@ -873,6 +875,9 @@ class ShopeeMartChannelAdapter(BaseChannelAdapter):
 
         if not getattr(product, "is_active", False) or float(effective_price or 0.0) < MIN_SAFE_CHANNEL_PRICE_VND:
             return {"skipped": True, "reason": "inactive_or_invalid_price"}
+
+        if is_marketplace_blocked_kit(product, "SHOPEEMART"):
+            return {"skipped": True, "reason": "so_clearance_kit_blocked"}
 
         mart_shop_id = shopeemart_client.get_mart_shop_id()
         if not mart_shop_id:
@@ -1279,6 +1284,7 @@ class ShopeeMartChannelAdapter(BaseChannelAdapter):
                     is_ch_active
                     and (prod_obj.is_active if prod_obj else True)
                     and (mapping_obj.is_enabled if mapping_obj is not None else True)
+                    and (not is_marketplace_blocked_kit(prod_obj if prod_obj is not None else entry_sku, "SHOPEEMART"))
                 )
 
                 # If this SKU is currently held OUT-OF-STOCK due to a prior PLATFORM_PROMO_LOCK,

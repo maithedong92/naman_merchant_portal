@@ -172,6 +172,59 @@ async def sync_channel_names_from_poppies(
     )
 
 
+@router.get("/kits", response_model=APIResponse[Dict[str, Any]])
+async def list_poppies_kits(
+    category: Optional[str] = Query(None, description="Lọc theo loại Kit: SO | COMBO | GIFT_SET | TRIAL"),
+    include_inactive: bool = Query(False, description="Bao gồm mã Kit hết hạn hoặc ngưng hoạt động"),
+    limit: int = Query(100, ge=1, le=500),
+    offset: int = Query(0, ge=0),
+    ctx: EffectiveAuthContext = Depends(require_permission("catalog.view", "channels.view", "inventory.view")),
+    db: AsyncSession = Depends(get_db),
+):
+    """
+    Xem danh sách mã Kit/SO Poppies V2 (4 prefix `281`-`284`) đã đồng bộ trong NAM-UMP,
+    kèm cấu hình thành phần BOM và trạng thái chặn đăng bán sàn TMĐT cho prefix `281` (SO).
+    """
+    res = await poppies_service.list_local_kits(
+        db=db,
+        category=category,
+        include_inactive=include_inactive,
+        limit=limit,
+        offset=offset,
+    )
+    return APIResponse.ok(data=res)
+
+
+@router.post("/kits/sync", response_model=APIResponse[Dict[str, Any]])
+async def sync_kits_from_poppies(
+    category: str = Query(
+        "POPPIES",
+        pattern="^(POPPIES|SO|COMBO|GIFT_SET|TRIAL|LEGACY_DAISY|ALL)$",
+        description="Nhóm Kit cần kéo từ Poppies (/api/v1/ump/kits). Mặc định POPPIES (281-284).",
+    ),
+    since: Optional[str] = Query(None, description="Mốc ISO datetime delta sync"),
+    include_inactive: bool = Query(False, description="Bao gồm cả mã Kit đã hết hạn/tắt"),
+    auto_propagate: bool = Query(True, description="Tự động đẩy mã Kit hợp lệ (282-284) ra các sàn TMĐT"),
+    ctx: EffectiveAuthContext = Depends(require_permission("catalog.manage")),
+    db: AsyncSession = Depends(get_db),
+):
+    """
+    Kéo thủ công danh mục Kit/SO Poppies V2 (`281`-`284`) từ `GET /api/v1/ump/kits`.
+    Tự động chặn mã `281` (`SO`) trên mọi sàn TMĐT và tính tồn kho theo BOM cho `282`/`283`/`284`.
+    """
+    res = await poppies_service.sync_kits_from_poppies(
+        db=db,
+        category=category,
+        since=since,
+        include_inactive=include_inactive,
+        auto_propagate=auto_propagate,
+    )
+    return APIResponse.ok(
+        data=res,
+        message=f"Đã đồng bộ {res.get('synced_count', 0)} mã Kit/SO ({res.get('category')}) từ Poppies ERP.",
+    )
+
+
 @router.post("/webhook/price-changed", status_code=status.HTTP_200_OK)
 async def poppies_price_change_webhook(
     request: Request,

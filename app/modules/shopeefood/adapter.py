@@ -39,6 +39,7 @@ from app.services.poppies_channels import (
     get_channel_family_codes,
     resolve_channel_from_db_result,
 )
+from app.services.poppies_kit_service import is_marketplace_blocked_kit
 from app.modules.shopeefood.service import shopeefood_client
 
 logger = logging.getLogger("naman_portal.modules.shopeefood.adapter")
@@ -384,6 +385,8 @@ class ShopeeFoodChannelAdapter(BaseChannelAdapter):
         for product, inv in sorted_rows:
             if total_added >= MAX_SHOPEEFOOD_MENU_ITEMS:
                 break
+            if is_marketplace_blocked_kit(product, "SHOPEEFOOD"):
+                continue
 
             ch_map = map_by_pid.get(str(product.id))
             erp_price = (

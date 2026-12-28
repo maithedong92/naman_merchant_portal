@@ -38,6 +38,7 @@ from app.services.poppies_channels import (
     get_channel_family_codes,
     resolve_channel_from_db_result,
 )
+from app.services.poppies_kit_service import is_marketplace_blocked_kit
 from app.modules.grabmart.schemas import (
     GrabCategory,
     GrabCurrency,
@@ -562,6 +563,8 @@ class GrabMartChannelAdapter(BaseChannelAdapter):
                 ),
             )
             for product, inv in sorted_rows:
+                if is_marketplace_blocked_kit(product, "GRAB"):
+                    continue
                 ch_map = map_by_pid.get(str(product.id))
                 erp_price = (
                     float(ch_map.custom_price)

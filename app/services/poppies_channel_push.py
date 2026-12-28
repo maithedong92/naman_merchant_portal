@@ -23,6 +23,7 @@ from app.services.poppies_channels import (
     get_channel_family_codes,
     normalize_channel_code,
 )
+from app.services.poppies_kit_service import is_marketplace_blocked_kit
 
 logger = logging.getLogger("naman_portal.poppies_channel_push")
 
@@ -376,6 +377,7 @@ async def apply_channel_governance_to_stock_items(
             prod.is_active
             and is_ch_active
             and (mapping.is_enabled if mapping is not None else True)
+            and (not is_marketplace_blocked_kit(prod, raw_channel_code))
         )
 
         conv_rate = normalize_conversion_rate(getattr(prod, "conversion_rate", 1.0))
@@ -505,6 +507,7 @@ async def propagate_skus_to_external_channel(
             "is_active": bool(p.is_active),
             "base_price": float(p.base_price or 0.0),
             "conversion_rate": normalize_conversion_rate(getattr(p, "conversion_rate", 1.0)),
+            "is_marketplace_blocked": is_marketplace_blocked_kit(p, canon_code),
         }
         for p in prods
     ]
@@ -551,6 +554,7 @@ async def propagate_skus_to_external_channel(
                 ps["is_active"]
                 and is_ch_active
                 and (mapping["is_enabled"] if mapping is not None else True)
+                and (not ps.get("is_marketplace_blocked", False))
             )
             raw_erp_price = (
                 float(mapping["custom_price"])
@@ -651,6 +655,7 @@ async def propagate_skus_to_external_channel(
                 ps["is_active"]
                 and is_ch_active
                 and (mapping["is_enabled"] if mapping is not None else True)
+                and (not ps.get("is_marketplace_blocked", False))
             )
             inv = inv_by_store_prod.get((store_id, pid))
             phys_avail = (

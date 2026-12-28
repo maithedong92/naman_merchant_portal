@@ -214,6 +214,21 @@ class PoppiesSyncWorker:
                     cttk_res = await poppies_service.sync_stock_cttk_realtime(
                         db=db, create_missing_inventories=True, batch_size=10000
                     )
+                    kits_synced = 0
+                    try:
+                        kit_sync_res = await poppies_service.sync_kits_from_poppies(
+                            db=db,
+                            category="POPPIES",
+                            include_inactive=False,
+                            auto_propagate=True,
+                        )
+                        kits_synced = int((kit_sync_res or {}).get("synced_count", 0) or 0)
+                    except Exception as kit_sync_ex:
+                        logger.warning(f"Poppies Kit/SO (281-284) pull sync skipped: {kit_sync_ex}")
+                        try:
+                            await db.rollback()
+                        except Exception:
+                            pass
                     channel_names_updated = 0
                     try:
                         cname_res = await poppies_service.sync_channel_names_from_poppies(
@@ -255,6 +270,7 @@ class PoppiesSyncWorker:
                         "stock_fail_closed": bool(cttk_res.get("fail_closed", False)),
                         "stock_error": cttk_res.get("error"),
                         "inventories_updated": cttk_res.get("inventories_updated", 0),
+                        "kits_synced": kits_synced,
                         "channel_names_updated": channel_names_updated,
                         "availability_flipped_count": len(flipped_skus),
                         "timestamp": self.last_sync_time.isoformat(),

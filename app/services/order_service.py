@@ -27,6 +27,7 @@ from app.services.poppies_channels import (
     get_channel_family_codes,
     resolve_channel_from_db_result,
 )
+from app.services.poppies_kit_service import poppies_kit_service
 
 logger = logging.getLogger("naman_portal.order_service")
 
@@ -381,7 +382,8 @@ class OrderService:
             if reserve_sku and reserve_sku != "UNKNOWN" and raw_q > 0:
                 eff_q = float(raw_q) * conv_by_sku.get(reserve_sku, 1.0)
                 qty_map[reserve_sku] = round(qty_map.get(reserve_sku, 0.0) + eff_q, 4)
-        return qty_map
+        expanded_qty_map, _ = await poppies_kit_service.expand_order_qty_map_with_db(db, qty_map)
+        return expanded_qty_map
 
     @staticmethod
     def _extract_snapshotted_reserved_qty_map(order: UnifiedOrder) -> Optional[Dict[str, float]]:
@@ -689,6 +691,12 @@ class OrderService:
                 )
                 and (order.stock_reservation_status or "NONE") == "NONE"
             ):
+                # Expand any component-backed Poppies Kit/SO (`281`-`284`) SKUs into their component SKUs
+                sku_qty_map, expanded_kit_components = await poppies_kit_service.expand_order_qty_map_with_db(
+                    db, sku_qty_map
+                )
+                if expanded_kit_components:
+                    matched_erp_skus.update(expanded_kit_components)
                 actually_reserved_map: Dict[str, float] = {}
                 if sku_qty_map:
                     sorted_skus = sorted(sku_qty_map.keys())
@@ -797,6 +805,20 @@ class OrderService:
                 if actually_reserved_map:
                     OrderService._store_reserved_qty_snapshot(order, actually_reserved_map)
                     reserved_skus_for_haravan = list(actually_reserved_map.keys())
+                    try:
+                        kit_recalc = await poppies_kit_service.recalculate_kits_stock(
+                            db,
+                            store_ids=[store_id],
+                            changed_component_skus=list(actually_reserved_map.keys()),
+                        )
+                        for mp_k in kit_recalc.get("marketplace_eligible_changed_skus") or []:
+                            if mp_k not in reserved_skus_for_haravan:
+                                reserved_skus_for_haravan.append(mp_k)
+                        for k_item in (kit_recalc.get("marketplace_changed_stock_items_by_store") or {}).get(str(store_id), []):
+                            if k_item.get("is_out_of_stock"):
+                                depleted_stock_items.append(k_item)
+                    except Exception as kit_res_ex:
+                        logger.warning(f"Bỏ qua tính lại tồn Kit sau giữ tồn đơn {order.order_code}: {kit_res_ex}")
                 order.stock_reservation_status = "RESERVED"
 
             # 7. Add Initial History Log
@@ -1231,6 +1253,23 @@ class OrderService:
                                 })
                 order.stock_reservation_status = "RELEASED"
 
+        if reservation_changed_skus:
+            try:
+                kit_recalc = await poppies_kit_service.recalculate_kits_stock(
+                    db,
+                    store_ids=[order.store_id],
+                    changed_component_skus=list(reservation_changed_skus),
+                )
+                for mp_k in kit_recalc.get("marketplace_eligible_changed_skus") or []:
+                    if mp_k not in reservation_changed_skus:
+                        reservation_changed_skus.append(mp_k)
+                if target_status == UnifiedOrderStatus.CANCELLED:
+                    for k_item in (kit_recalc.get("marketplace_changed_stock_items_by_store") or {}).get(str(order.store_id), []):
+                        if not k_item.get("is_out_of_stock"):
+                            restocked_items.append(k_item)
+            except Exception as kit_rel_ex:
+                logger.warning(f"Bỏ qua tính lại tồn Kit sau cập nhật trạng thái đơn {order.order_code}: {kit_rel_ex}")
+
         # Add history log
         history = OrderStatusHistory(
             order_id=order.id,
@@ -1407,6 +1446,21 @@ class OrderService:
                                 "is_out_of_stock": inv_obj.is_out_of_stock,
                             }
                         )
+
+        if edited_reserved_skus:
+            try:
+                kit_recalc = await poppies_kit_service.recalculate_kits_stock(
+                    db,
+                    store_ids=[order.store_id],
+                    changed_component_skus=list(edited_reserved_skus),
+                )
+                for mp_k in kit_recalc.get("marketplace_eligible_changed_skus") or []:
+                    if mp_k not in edited_reserved_skus:
+                        edited_reserved_skus.append(mp_k)
+                for k_item in (kit_recalc.get("marketplace_changed_stock_items_by_store") or {}).get(str(order.store_id), []):
+                    stock_sync_items.append(k_item)
+            except Exception as kit_ed_ex:
+                logger.warning(f"Bỏ qua tính lại tồn Kit sau sửa đơn {order.order_code}: {kit_ed_ex}")
 
         # Replace OrderItems safely when items_data is supplied
         if items_data:

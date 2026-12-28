@@ -39,6 +39,10 @@ from app.services.poppies_channel_push import (
     propagate_skus_to_external_channel,
 )
 from app.services.poppies_client import PoppiesClient, PoppiesUpstreamError
+from app.services.poppies_kit_service import (
+    classify_kit_prefix,
+    poppies_kit_service,
+)
 from app.services.poppies_matching import PoppiesMatchingMixin
 from app.services.poppies_pricing_sync import PoppiesPricingGovernanceMixin
 
@@ -901,10 +905,11 @@ class PoppiesMasterDataSyncService(PoppiesMatchingMixin, PoppiesPricingGovernanc
                     seen_qty_changed_skus.add(sku)
                     quantity_changed_skus.append(sku)
 
-        # Reconcile SKUs that previously had positive stock in DB but disappeared from Arito dbo.cttk
+        # Reconcile SKUs that previously had positive stock in DB but disappeared from Arito dbo.cttk.
+        # Virtual Poppies Kit/SO SKUs (281-284) derive stock from component SKUs below, never zero them here.
         for (st_id_str, sku), inv in inv_by_store_sku.items():
             sc = store_code_by_id.get(st_id_str)
-            if not sc or (sku, sc) in global_sums:
+            if not sc or (sku, sc) in global_sums or classify_kit_prefix(sku) is not None:
                 continue
             prev_total = float(inv.total_stock or 0.0)
             prev_avail = float(inv.available_stock or 0.0)
@@ -926,6 +931,27 @@ class PoppiesMasterDataSyncService(PoppiesMatchingMixin, PoppiesPricingGovernanc
         if stock_updated_count > 0:
             await db.commit()
 
+        # Recalculate derived Poppies Kit/SO (`281`-`284`) inventories from updated component SKUs
+        kit_recalc_updated = 0
+        try:
+            kit_recalc = await poppies_kit_service.recalculate_kits_stock(
+                db=db,
+                store_ids=target_store_ids,
+                changed_component_skus=quantity_changed_skus if (quantity_changed_skus and not create_missing_inventories) else None,
+            )
+            kit_recalc_updated = int(kit_recalc.get("inventories_updated", 0))
+            if kit_recalc_updated > 0:
+                await db.commit()
+            for mp_kit_sku in kit_recalc.get("marketplace_eligible_changed_skus") or []:
+                if mp_kit_sku not in seen_qty_changed_skus:
+                    seen_qty_changed_skus.add(mp_kit_sku)
+                    quantity_changed_skus.append(mp_kit_sku)
+                if mp_kit_sku not in seen_changed_skus:
+                    seen_changed_skus.add(mp_kit_sku)
+                    availability_changed_skus.append(mp_kit_sku)
+        except Exception as kit_ex:
+            logger.warning(f"Bỏ qua tính lại tồn kho Kit sau đồng bộ CTTK (non-blocking): {kit_ex}")
+
         await self._resolve_arito_stock_error_isolated(db=db)
 
         if quantity_changed_skus:
@@ -943,7 +969,8 @@ class PoppiesMasterDataSyncService(PoppiesMatchingMixin, PoppiesPricingGovernanc
             "fail_closed": False,
             "store_code": store_code,
             "total_cttk_records": total_records_processed,
-            "inventories_updated": stock_updated_count,
+            "inventories_updated": stock_updated_count + kit_recalc_updated,
+            "kit_inventories_updated": kit_recalc_updated,
             "availability_changed_skus": availability_changed_skus,
             "quantity_changed_skus": quantity_changed_skus,
             "elapsed_seconds": round(elapsed, 2),
@@ -1113,6 +1140,45 @@ class PoppiesMasterDataSyncService(PoppiesMatchingMixin, PoppiesPricingGovernanc
             "updated_count": updated_count,
             "external_channel_sync": ext_sync,
         }
+
+    async def sync_kits_from_poppies(
+        self,
+        db: AsyncSession,
+        *,
+        category: str = "POPPIES",
+        since: Optional[str] = None,
+        include_inactive: bool = False,
+        limit: int = 100,
+        auto_propagate: bool = True,
+    ) -> Dict[str, Any]:
+        """Pull Poppies ERP V2 Kit/SO (`281`-`284`) catalog via `GET /api/v1/ump/kits`."""
+        return await poppies_kit_service.sync_kits_from_poppies(
+            db=db,
+            client=self.client,
+            category=category,
+            since=since,
+            include_inactive=include_inactive,
+            limit=limit,
+            auto_propagate=auto_propagate,
+        )
+
+    async def list_local_kits(
+        self,
+        db: AsyncSession,
+        *,
+        category: Optional[str] = None,
+        include_inactive: bool = False,
+        limit: int = 100,
+        offset: int = 0,
+    ) -> Dict[str, Any]:
+        """List synced Poppies Kit/SO (`281`-`284`) products in local UMP catalog."""
+        return await poppies_kit_service.list_local_kits(
+            db=db,
+            category=category,
+            include_inactive=include_inactive,
+            limit=limit,
+            offset=offset,
+        )
 
 
 poppies_service = PoppiesMasterDataSyncService()

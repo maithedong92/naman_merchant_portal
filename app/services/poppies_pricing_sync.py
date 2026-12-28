@@ -11,7 +11,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import defer, selectinload
 
-from app.core.exceptions import NotFoundError
+from app.core.exceptions import NotFoundError, ValidationError
 from app.models.channel import Channel
 from app.models.product import ChannelProductMapping, Product
 from app.models.sync_log import SyncLog
@@ -27,6 +27,10 @@ from app.services.poppies_channels import (
     normalize_channel_code,
 )
 from app.services.poppies_client import PoppiesClient, PoppiesUpstreamError
+from app.services.poppies_kit_service import (
+    is_marketplace_blocked_kit,
+    is_marketplace_channel,
+)
 from app.services.poppies_webhook_handler import (
     PoppiesOutboxWebhookMixin,
     _safe_flag_modified,
@@ -234,6 +238,11 @@ class PoppiesPricingGovernanceMixin(PoppiesOutboxWebhookMixin):
             raise NotFoundError("Sản phẩm", sku)
 
         poppies_channel_code = normalize_channel_code(channel_code)
+        if is_published and is_marketplace_blocked_kit(product, poppies_channel_code):
+            raise ValidationError(
+                f"Mã Kit/SO '{product.sku}' thuộc nhóm xả kho nội bộ (prefix 281 / không mở bán sàn mặc định), "
+                f"không được phép bật bán trên kênh '{poppies_channel_code}'."
+            )
         channel = await self._get_or_create_channel(db, poppies_channel_code)
 
         mapping_stmt = select(ChannelProductMapping).where(
@@ -652,6 +661,13 @@ class PoppiesPricingGovernanceMixin(PoppiesOutboxWebhookMixin):
             for local_sku in products_by_sku.keys():
                 if local_sku not in price_map:
                     blocked_set.add(local_sku)
+
+        # Hard marketplace guard: NEVER allow `281` (SO) clearance kits to be enabled or
+        # unblocked on marketplace channels during routine pricing snapshot syncs.
+        if is_marketplace_channel(canon_code):
+            for candidate_sku in set(products_by_sku.keys()) | set(price_map.keys()):
+                if is_marketplace_blocked_kit(candidate_sku, canon_code):
+                    blocked_set.add(candidate_sku)
 
         map_stmt = select(ChannelProductMapping).where(
             ChannelProductMapping.channel_id == channel.id

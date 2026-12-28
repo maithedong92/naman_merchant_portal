@@ -39,6 +39,12 @@ from app.services.poppies_channel_push import (
     compute_channel_sellable_stock,
     normalize_conversion_rate,
 )
+from app.services.poppies_kit_service import (
+    compute_kit_component_stock,
+    get_kit_metadata,
+    is_kit_expired,
+    is_marketplace_blocked_kit,
+)
 
 logger = logging.getLogger("naman_portal.modules.shopee.catalog_sync")
 
@@ -558,6 +564,9 @@ class ShopeeCatalogPriceStockService:
                         elif not bool(prod_obj.is_active):
                             sync_eligible = False
                             ineligible_reason = "PRODUCT_INACTIVE"
+                        elif is_marketplace_blocked_kit(prod_obj, "SHOPEE"):
+                            sync_eligible = False
+                            ineligible_reason = "SO_CLEARANCE_KIT_BLOCKED"
 
                     if ve["has_promo"]:
                         promo_locked_count += 1
@@ -762,12 +771,24 @@ class ShopeeCatalogPriceStockService:
                 target_stores = _clean_store_codes(setting.source_store_codes) or list(DEFAULT_SOURCE_STORE_CODES)
 
             all_target_skus = sorted({str(p.sku).strip() for p in products if p.sku})
+            kit_comps_by_sku: Dict[str, List[Dict[str, Any]]] = {}
+            extra_comp_skus: Set[str] = set()
+            for p in products:
+                km = get_kit_metadata(p)
+                comps = km.get("components") if isinstance(km, dict) else None
+                if isinstance(comps, list) and comps and p.sku:
+                    kit_comps_by_sku[str(p.sku).strip()] = comps
+                    for comp in comps:
+                        c_sku = str(comp.get("sku") or "").strip() if isinstance(comp, dict) else ""
+                        if c_sku:
+                            extra_comp_skus.add(c_sku)
+            query_stock_skus = sorted(set(all_target_skus) | extra_comp_skus)
             stock_source = str(setting.stock_source or "UMP_POSTGRES").upper()
             try:
                 avail_by_sku_store = await self._load_branch_available_stock(
                     db,
                     store_codes=target_stores,
-                    skus=all_target_skus,
+                    skus=query_stock_skus,
                     stock_source=stock_source,
                 )
             except AritoSQLError as ex:
@@ -781,6 +802,30 @@ class ShopeeCatalogPriceStockService:
                 )
                 await db.commit()
                 raise
+
+            # Compute component-based Kit stock per store for `282`/`283`/`284` Kits
+            for p in products:
+                if not p.sku:
+                    continue
+                k_sku = str(p.sku).strip()
+                comps = kit_comps_by_sku.get(k_sku)
+                if not comps:
+                    continue
+                km = get_kit_metadata(p) or {}
+                k_exp = is_kit_expired(km)
+                k_branch = str(km.get("branch_code") or "").strip()
+                for sc in target_stores:
+                    if k_branch and sc != k_branch:
+                        avail_by_sku_store[(k_sku, sc)] = 0.0
+                    else:
+                        comp_avail = {
+                            str(c.get("sku") or "").strip(): avail_by_sku_store.get((str(c.get("sku") or "").strip(), sc), 0.0)
+                            for c in comps
+                            if isinstance(c, dict) and c.get("sku")
+                        }
+                        avail_by_sku_store[(k_sku, sc)] = compute_kit_component_stock(
+                            comps, comp_avail, is_active=bool(p.is_active), is_expired=k_exp
+                        )
 
             # Group stock payloads by item_id
             by_item: Dict[int, List[Tuple[ShopeeItemMapping, List[Dict[str, Any]], int]]] = {}
@@ -796,7 +841,12 @@ class ShopeeCatalogPriceStockService:
                 sku = str(prod.sku).strip()
                 cpm = cpm_by_pid.get(str(prod.id))
                 is_promo_locked = get_promo_price_lock(prod, "SHOPEE", sid) is not None
-                is_enabled = bool(prod.is_active) and (True if cpm is None else bool(cpm.is_enabled)) and (not is_promo_locked)
+                is_enabled = (
+                    bool(prod.is_active)
+                    and (True if cpm is None else bool(cpm.is_enabled))
+                    and (not is_promo_locked)
+                    and (not is_marketplace_blocked_kit(prod, "SHOPEE"))
+                )
                 conv_rate = normalize_conversion_rate(getattr(prod, "conversion_rate", 1.0))
 
                 seller_stock_entries: List[Dict[str, Any]] = []
@@ -1054,6 +1104,8 @@ class ShopeeCatalogPriceStockService:
             for m in mappings:
                 prod = prod_by_id.get(str(m.product_id))
                 if prod is None or not prod.sku:
+                    continue
+                if is_marketplace_blocked_kit(prod, "SHOPEE"):
                     continue
 
                 cpm = cpm_by_pid.get(str(prod.id))

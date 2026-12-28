@@ -49,6 +49,13 @@ from app.services.poppies_channel_push import (
     normalize_conversion_rate,
 )
 from app.services.poppies_channels import get_channel_family_codes
+from app.services.poppies_kit_service import (
+    compute_kit_component_stock,
+    get_kit_metadata,
+    is_kit_expired,
+    is_marketplace_blocked_kit,
+    is_so_kit_sku,
+)
 
 logger = logging.getLogger("naman_portal.haravan.inventory_sync")
 
@@ -589,6 +596,9 @@ class HaravanInventorySyncService:
             if not sku:
                 sync_eligible = False
                 ineligible_reason: Optional[str] = "missing_sku"
+            elif is_so_kit_sku(sku):
+                sync_eligible = False
+                ineligible_reason = "so_clearance_kit_blocked"
             elif internal_pid is None:
                 sync_eligible = False
                 ineligible_reason = "sku_not_in_ump"
@@ -826,9 +836,23 @@ class HaravanInventorySyncService:
                         web_disabled_pids.add(str(pid_val))
 
         # 3. Load UMP StoreInventory (total, reserved, safety) for configured source branches
+        #    Include component SKUs of any component-backed Poppies Kits (`282`-`284`)
+        kit_components_by_sku: Dict[str, List[Dict[str, Any]]] = {}
+        extra_component_skus: Set[str] = set()
+        for k_sku, k_prod in products_by_sku.items():
+            km = get_kit_metadata(k_prod)
+            comps = km.get("components") if isinstance(km, dict) else None
+            if isinstance(comps, list) and comps:
+                kit_components_by_sku[k_sku] = comps
+                for comp in comps:
+                    c_sku = str(comp.get("sku") or "").strip() if isinstance(comp, dict) else ""
+                    if c_sku:
+                        extra_component_skus.add(c_sku)
+
+        all_inv_query_skus = sorted(set(ordered_skus) | extra_component_skus)
         ump_inv_map: Dict[Tuple[str, str], Tuple[float, float, float]] = {}
-        for idx in range(0, len(ordered_skus), 1000):
-            sku_chunk = ordered_skus[idx : idx + 1000]
+        for idx in range(0, len(all_inv_query_skus), 1000):
+            sku_chunk = all_inv_query_skus[idx : idx + 1000]
             inv_rows = (
                 await db.execute(
                     select(
@@ -864,8 +888,8 @@ class HaravanInventorySyncService:
         # 4. Load physical stock from Arito Direct (FAIL-CLOSED) or UMP PostgreSQL
         if stock_source == "ARITO_DIRECT":
             arito_query_skus = (
-                ordered_skus
-                if len(ordered_skus) <= ARITO_SQL_DIRECT_FILTER_SKU_THRESHOLD
+                all_inv_query_skus
+                if len(all_inv_query_skus) <= ARITO_SQL_DIRECT_FILTER_SKU_THRESHOLD
                 else None
             )
             source_stock_map = await self.arito_client.fetch_stock_by_branches(
@@ -894,21 +918,50 @@ class HaravanInventorySyncService:
                 else 1.0
             )
             is_active = bool(prod.is_active) if prod is not None else False
+            kit_blocked = is_marketplace_blocked_kit(prod if prod is not None else sku, "WEB")
             web_published = (
-                (str(prod.id) not in web_disabled_pids)
+                (str(prod.id) not in web_disabled_pids) and (not kit_blocked)
                 if prod is not None
                 else False
             )
 
+            kit_comps = kit_components_by_sku.get(sku)
+            kit_meta = get_kit_metadata(prod) if prod is not None else None
+            kit_expired = is_kit_expired(kit_meta) if kit_meta is not None else False
+            kit_branch = str(kit_meta.get("branch_code") or "").strip() if isinstance(kit_meta, dict) else ""
+
             branches_detail: Dict[str, Dict[str, Any]] = {}
             sum_packs = 0
             for bcode in source_store_codes:
-                arito_total = max(0.0, float(source_stock_map.get((sku, bcode), 0.0)))
-                _, reserved, safety = ump_inv_map.get((sku, bcode), (0.0, 0.0, 0.0))
-                avail_b = InventoryService.compute_available_stock(
-                    arito_total, reserved, safety
-                )
-                packs_b = compute_channel_sellable_stock(avail_b, rate)
+                if kit_comps:
+                    if kit_branch and bcode != kit_branch:
+                        avail_b = 0.0
+                    else:
+                        comp_avail_b: Dict[str, float] = {}
+                        for comp in kit_comps:
+                            c_sku = str(comp.get("sku") or "").strip()
+                            if not c_sku:
+                                continue
+                            c_tot = max(0.0, float(source_stock_map.get((c_sku, bcode), 0.0)))
+                            _, c_res, c_saf = ump_inv_map.get((c_sku, bcode), (0.0, 0.0, 0.0))
+                            comp_avail_b[c_sku] = InventoryService.compute_available_stock(c_tot, c_res, c_saf)
+                        avail_b = compute_kit_component_stock(
+                            kit_comps,
+                            comp_avail_b,
+                            is_active=is_active,
+                            is_expired=kit_expired,
+                        )
+                    arito_total = avail_b
+                    reserved = 0.0
+                    safety = 0.0
+                    packs_b = int(avail_b)
+                else:
+                    arito_total = max(0.0, float(source_stock_map.get((sku, bcode), 0.0)))
+                    _, reserved, safety = ump_inv_map.get((sku, bcode), (0.0, 0.0, 0.0))
+                    avail_b = InventoryService.compute_available_stock(
+                        arito_total, reserved, safety
+                    )
+                    packs_b = compute_channel_sellable_stock(avail_b, rate)
                 sum_packs += packs_b
                 branches_detail[bcode] = {
                     "arito_total": round(arito_total, 4),
@@ -921,6 +974,9 @@ class HaravanInventorySyncService:
             if prod is None or not is_active:
                 target_qty = 0
                 eval_reason = "product_inactive_or_missing"
+            elif kit_blocked:
+                target_qty = 0
+                eval_reason = "so_clearance_kit_blocked"
             elif not web_published:
                 target_qty = 0
                 eval_reason = "web_channel_disabled"

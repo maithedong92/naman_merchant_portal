@@ -1130,5 +1130,182 @@ class PoppiesClient:
             status_code=last_status if last_status >= 500 else 503,
         )
 
+    def _is_trusted_poppies_pull_url(self, raw_url: str) -> bool:
+        """
+        Strict SSRF guard for webhook-supplied `kit_pull_url_ump`:
+        only allows Poppies trusted hosts (matching configured base URLs / poppies.namanmarket.com)
+        and paths strictly under `/api/v1/ump/kits`.
+        """
+        if not raw_url or not isinstance(raw_url, str):
+            return False
+        candidate = raw_url.strip()
+        if any(ch in candidate for ch in ("\r", "\n", "\t", " ", "\\")):
+            return False
+        try:
+            parsed = urlparse(candidate)
+        except Exception:
+            return False
+        if parsed.username or parsed.password:
+            return False
+        scheme = (parsed.scheme or "").lower()
+        host = (parsed.hostname or "").lower()
+        path = parsed.path or ""
+        if scheme not in ("https", "http") or not host:
+            return False
+        if not path.startswith("/api/v1/ump/kits") or ".." in path:
+            return False
+
+        allowed_hosts = {"poppies.namanmarket.com"}
+        allowed_http_hosts: set[str] = set()
+        for base in (self.base_url, self.pricing_base_url, self.pos_pricing_base_url):
+            try:
+                bp = urlparse(str(base or ""))
+                bh = (bp.hostname or "").lower()
+                if bh:
+                    allowed_hosts.add(bh)
+                    if (bp.scheme or "").lower() == "http":
+                        allowed_http_hosts.add(bh)
+            except Exception:
+                continue
+        if self._allow_local_fallbacks(self.pos_pricing_base_url, self.base_url, self.pricing_base_url):
+            local_hosts = {"127.0.0.1", "localhost", "host.docker.internal"}
+            allowed_hosts.update(local_hosts)
+            allowed_http_hosts.update(local_hosts)
+
+        if host not in allowed_hosts:
+            return False
+        if scheme == "http" and host not in allowed_http_hosts:
+            return False
+        return True
+
+    def _resolve_kit_pull_urls(self, kit_id: str, pull_url: Optional[str] = None) -> List[str]:
+        """Build deduplicated trusted candidate URLs for `GET /api/v1/ump/kits/{kit_id}`."""
+        encoded_id = quote(kit_id, safe="")
+        default_urls = self._get_ump_urls(f"kits/{encoded_id}")
+        if not pull_url or not isinstance(pull_url, str):
+            return default_urls
+
+        clean_pull = pull_url.strip()
+        extra_urls: List[str] = []
+        if clean_pull.startswith("/api/v1/ump/kits/") and not clean_pull.startswith("//") and ".." not in clean_pull:
+            for base_u in default_urls:
+                parsed_b = urlparse(base_u)
+                if parsed_b.scheme and parsed_b.netloc:
+                    extra_urls.append(f"{parsed_b.scheme}://{parsed_b.netloc}{clean_pull}")
+        elif self._is_trusted_poppies_pull_url(clean_pull):
+            extra_urls.append(clean_pull)
+        else:
+            logger.warning(
+                f"Từ chối kit_pull_url_ump không nằm trong whitelist Poppies (SSRF guard): {clean_pull[:120]}"
+            )
+
+        return self._dedupe_urls(extra_urls + default_urls)
+
+    async def get_kits(
+        self,
+        category: str = "POPPIES",
+        since: Optional[str] = None,
+        include_inactive: bool = False,
+        limit: int = 100,
+        offset: int = 0,
+    ) -> Dict[str, Any]:
+        """
+        Pull Poppies ERP V2 Kit/SO catalog from `GET /api/v1/ump/kits`.
+        Defaults to `category="POPPIES"` (`281`–`284` Poppies V2 kits).
+        Strictly Fail-Closed: raises `PoppiesUpstreamError` on 5xx/timeout.
+        """
+        norm_category = str(category or "POPPIES").strip().upper() or "POPPIES"
+        params: Dict[str, Any] = {
+            "category": norm_category,
+            "include_inactive": "true" if include_inactive else "false",
+            "limit": max(1, min(500, int(limit or 100))),
+            "offset": max(0, int(offset or 0)),
+        }
+        if since and str(since).strip():
+            params["since"] = str(since).strip()
+
+        client = self._get_client()
+        last_err: Optional[Exception] = None
+        last_status: int = 503
+        for url in self._get_ump_urls("kits"):
+            try:
+                resp = await client.get(url, params=params, headers=self._get_headers())
+                if resp.status_code == 200:
+                    data = resp.json()
+                    if isinstance(data, dict):
+                        return data
+                    return {"success": True, "items": data if isinstance(data, list) else []}
+                if resp.status_code == 404:
+                    continue
+                last_status = resp.status_code
+                if resp.status_code in (401, 403):
+                    raise PoppiesUpstreamError(
+                        f"Poppies từ chối xác thực khi kéo Kit/SO (HTTP {resp.status_code}).",
+                        status_code=resp.status_code,
+                    )
+                resp.raise_for_status()
+            except PoppiesUpstreamError:
+                raise
+            except httpx.TimeoutException as tex:
+                last_status = 504
+                last_err = tex
+            except Exception as ex:
+                last_err = ex
+
+        raise PoppiesUpstreamError(
+            f"Không thể kéo danh sách Kit/SO từ Poppies /api/v1/ump/kits ({last_err or 'HTTP error'}).",
+            status_code=last_status if last_status >= 500 else 503,
+            details={"category": norm_category},
+        )
+
+    async def get_kit_by_id(
+        self,
+        kit_id: str,
+        pull_url: Optional[str] = None,
+    ) -> Optional[Dict[str, Any]]:
+        """
+        Pull 1 Kit/SO detail from `GET /api/v1/ump/kits/{kit_id}` (with SSRF-validated optional `pull_url`).
+        Returns `None` on HTTP 404, raises `PoppiesUpstreamError` on 5xx/timeout (Fail-Closed).
+        """
+        clean_id = str(kit_id or "").strip()
+        if not clean_id or ".." in clean_id or not re.fullmatch(r"[A-Za-z0-9._-]+", clean_id):
+            raise ValueError("Invalid kit_id")
+
+        client = self._get_client()
+        last_err: Optional[Exception] = None
+        last_status: int = 503
+        saw_404 = False
+        for url in self._resolve_kit_pull_urls(clean_id, pull_url=pull_url):
+            try:
+                resp = await client.get(url, headers=self._get_headers())
+                if resp.status_code == 200:
+                    data = resp.json()
+                    return data if isinstance(data, dict) else None
+                if resp.status_code == 404:
+                    saw_404 = True
+                    continue
+                last_status = resp.status_code
+                if resp.status_code in (401, 403):
+                    raise PoppiesUpstreamError(
+                        f"Poppies từ chối xác thực khi kéo Kit '{clean_id}' (HTTP {resp.status_code}).",
+                        status_code=resp.status_code,
+                    )
+                resp.raise_for_status()
+            except PoppiesUpstreamError:
+                raise
+            except httpx.TimeoutException as tex:
+                last_status = 504
+                last_err = tex
+            except Exception as ex:
+                last_err = ex
+
+        if saw_404 and last_err is None:
+            return None
+        raise PoppiesUpstreamError(
+            f"Không thể kéo chi tiết Kit '{clean_id}' từ Poppies ({last_err or 'HTTP error'}).",
+            status_code=last_status if last_status >= 500 else 503,
+            details={"kit_id": clean_id},
+        )
+
 
 poppies_client = PoppiesClient()
