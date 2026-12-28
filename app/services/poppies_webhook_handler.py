@@ -560,13 +560,15 @@ class PoppiesOutboxWebhookMixin:
     ) -> Dict[str, Any]:
         """
         Process Poppies ERP Kit/SO Outbox Webhook events:
-        `KIT_SO_ISSUED`, `KIT_SO_RENEWED`, `KIT_CREATED`, `KIT_UPDATED`, `KIT_SO_SYNC_RETRY`.
+        `KIT_SO_ISSUED`, `KIT_SO_RENEWED`, `KIT_CREATED`, `KIT_UPDATED`,
+        `KIT_SO_SYNC_RETRY`, `KIT_COMPONENT_PRICE_CHANGED`.
 
         Guarantees:
         - Idempotency via `WebhookAuditLog` (with concurrent IntegrityError handling).
         - Out-of-order protection via `timestamp`.
         - Uses inline `kit_snapshot` when complete, or pulls `GET /api/v1/ump/kits/{kit_id}`
           (honoring SSRF-validated `kit_pull_url_ump`) on demand.
+        - Supports batch `affected_skus` for `KIT_COMPONENT_PRICE_CHANGED` cascade notifications.
         - NEVER auto-publishes `281` (`SO`) clearance codes to marketplaces.
         """
         ev_upper = event_type.upper()
@@ -574,7 +576,7 @@ class PoppiesOutboxWebhookMixin:
         if not isinstance(kit_snapshot, dict):
             kit_snapshot = payload.get("kitSnapshot") if isinstance(payload.get("kitSnapshot"), dict) else None
 
-        kit_id = str(
+        primary_kit_id = str(
             payload.get("kit_id")
             or payload.get("kitId")
             or payload.get("sku")
@@ -614,65 +616,90 @@ class PoppiesOutboxWebhookMixin:
             payload.get("branch_code") or payload.get("branchCode") or payload.get("store_code") or "ALL"
         ).strip()
 
-        if not kit_id:
+        raw_affected = payload.get("affected_skus") or payload.get("affectedSkus") or []
+        target_kit_ids: List[str] = []
+        if primary_kit_id:
+            target_kit_ids.append(primary_kit_id)
+        if isinstance(raw_affected, list):
+            for raw_sku in raw_affected:
+                s_val = str(raw_sku or "").strip()
+                if s_val and s_val not in target_kit_ids:
+                    if ev_upper == "KIT_COMPONENT_PRICE_CHANGED" or not primary_kit_id:
+                        target_kit_ids.append(s_val)
+
+        if not target_kit_ids:
             raise BadRequestError(f"Sự kiện {ev_upper} thiếu trường bắt buộc kit_id.")
 
-        # Determine if we should pull authoritative Kit detail from Poppies UMP Gateway
-        raw_kit_data: Optional[Dict[str, Any]] = dict(kit_snapshot) if isinstance(kit_snapshot, dict) and kit_snapshot else None
-        has_components_inline = bool(
-            isinstance(raw_kit_data, dict)
-            and any(
-                raw_kit_data.get(k)
-                for k in ("components", "kit_components", "kitComponents", "bom", "items", "component_sku", "componentSku")
-            )
-        )
-        should_pull = (raw_kit_data is None) or (
-            ev_upper in ("KIT_CREATED", "KIT_UPDATED", "KIT_SO_SYNC_RETRY") and not has_components_inline
-        )
-        if should_pull:
-            try:
-                pulled = await self.client.get_kit_by_id(kit_id, pull_url=kit_pull_url)
-                if isinstance(pulled, dict) and pulled:
-                    raw_kit_data = pulled
-            except Exception as pull_ex:
-                if raw_kit_data is None:
-                    # Fail-Closed: do NOT log WebhookAuditLog so Poppies Outbox retries cleanly
-                    logger.warning(
-                        f"Fail-Closed: không thể pull chi tiết Kit '{kit_id}' cho sự kiện {ev_upper}: {pull_ex}"
-                    )
-                    raise
-                logger.warning(
-                    f"Pull chi tiết Kit '{kit_id}' thất bại ({pull_ex}); sử dụng inline kit_snapshot dự phòng."
+        upsert_results: List[Dict[str, Any]] = []
+        skus_to_propagate: List[str] = []
+        seen_prop: set[str] = set()
+
+        for idx_kid, kid in enumerate(target_kit_ids):
+            use_inline = (kid == primary_kit_id) and isinstance(kit_snapshot, dict) and bool(kit_snapshot)
+            raw_kit_data: Optional[Dict[str, Any]] = dict(kit_snapshot) if use_inline else None
+            has_components_inline = bool(
+                isinstance(raw_kit_data, dict)
+                and any(
+                    raw_kit_data.get(k)
+                    for k in ("components", "kit_components", "kitComponents", "bom", "items", "component_sku", "componentSku")
                 )
+            )
+            should_pull = (raw_kit_data is None) or (
+                ev_upper in ("KIT_CREATED", "KIT_UPDATED", "KIT_SO_SYNC_RETRY", "KIT_COMPONENT_PRICE_CHANGED")
+                and not has_components_inline
+            )
+            if should_pull:
+                try:
+                    pulled = await self.client.get_kit_by_id(
+                        kid, pull_url=kit_pull_url if idx_kid == 0 and kid == primary_kit_id else None
+                    )
+                    if isinstance(pulled, dict) and pulled:
+                        raw_kit_data = pulled
+                except Exception as pull_ex:
+                    if raw_kit_data is None:
+                        # Fail-Closed: do NOT log WebhookAuditLog so Poppies Outbox retries cleanly
+                        logger.warning(
+                            f"Fail-Closed: không thể pull chi tiết Kit '{kid}' cho sự kiện {ev_upper}: {pull_ex}"
+                        )
+                        raise
+                    logger.warning(
+                        f"Pull chi tiết Kit '{kid}' thất bại ({pull_ex}); sử dụng inline kit_snapshot dự phòng."
+                    )
 
-        if raw_kit_data is None:
-            # 404 from Poppies with no inline snapshot -> construct minimal fallback from webhook fields
-            raw_kit_data = {
-                "kit_id": kit_id,
-                "kit_category": kit_category,
-                "to_date": to_date,
-                "branch_code": None if branch_code.upper() == "ALL" else branch_code,
-            }
+            if raw_kit_data is None:
+                raw_kit_data = {
+                    "kit_id": kid,
+                    "kit_category": kit_category if kid == primary_kit_id else None,
+                    "to_date": to_date if kid == primary_kit_id else None,
+                    "branch_code": None if branch_code.upper() == "ALL" else branch_code,
+                }
 
-        upsert_res = await poppies_kit_service.upsert_kit_from_snapshot(
-            db=db,
-            raw_kit=raw_kit_data,
-            fallback_kit_id=kit_id,
-            fallback_category=str(kit_category) if kit_category else None,
-            fallback_to_date=str(to_date) if to_date else None,
-            source_event_timestamp=incoming_ts_iso,
-            event_id=event_id or None,
-            event_type=ev_upper,
-            recalculate_stock=True,
-        )
+            u_res = await poppies_kit_service.upsert_kit_from_snapshot(
+                db=db,
+                raw_kit=raw_kit_data,
+                fallback_kit_id=kid,
+                fallback_category=str(kit_category) if (kit_category and kid == primary_kit_id) else None,
+                fallback_to_date=str(to_date) if (to_date and kid == primary_kit_id) else None,
+                source_event_timestamp=incoming_ts_iso,
+                event_id=event_id or None,
+                event_type=ev_upper,
+                recalculate_stock=True,
+            )
+            upsert_results.append(u_res)
+            if not u_res.get("skipped_out_of_order"):
+                if (not u_res.get("marketplace_blocked")) or bool(u_res.get("marketplace_deactivated")):
+                    if kid not in seen_prop:
+                        seen_prop.add(kid)
+                        skus_to_propagate.append(kid)
 
-        if upsert_res.get("skipped_out_of_order"):
+        first_res = upsert_results[0]
+        if all(r.get("skipped_out_of_order") for r in upsert_results):
             return {
                 "success": True,
                 "event_id": event_id or None,
                 "event_type": ev_upper,
-                "kit_id": kit_id,
-                "kit_category": upsert_res.get("kit_category"),
+                "kit_id": primary_kit_id or target_kit_ids[0],
+                "kit_category": first_res.get("kit_category"),
                 "skipped_out_of_order": True,
                 "processed_count": 0,
                 "external_channel_sync": [],
@@ -698,7 +725,7 @@ class PoppiesOutboxWebhookMixin:
                 "success": True,
                 "event_id": event_id or None,
                 "event_type": ev_upper,
-                "kit_id": kit_id,
+                "kit_id": primary_kit_id or target_kit_ids[0],
                 "duplicate": True,
                 "processed_count": 0,
                 "external_channel_sync": [],
@@ -710,45 +737,44 @@ class PoppiesOutboxWebhookMixin:
         # - `281` (`SO`) / `publishOnMarketplacesDefault=False`: NEVER auto-publish! Only push OOS
         #   if an accidental pre-existing marketplace mapping had to be deactivated.
         ext_sync: List[Dict[str, Any]] = []
-        should_propagate_marketplaces = (not upsert_res.get("marketplace_blocked")) or bool(
-            upsert_res.get("marketplace_deactivated")
-        )
-        if should_propagate_marketplaces:
+        if skus_to_propagate:
             for ext_ch in PROPAGATED_EXTERNAL_CHANNELS:
                 try:
                     ext_sync.extend(
                         await propagate_skus_to_external_channel(
                             db=db,
                             raw_channel_code=ext_ch,
-                            skus=[kit_id],
+                            skus=skus_to_propagate,
                             branch_code=branch_code,
                         )
                     )
                 except Exception as ext_ex:
-                    logger.warning(f"Kit webhook propagation to {ext_ch} failed for {kit_id}: {ext_ex}")
+                    logger.warning(f"Kit webhook propagation to {ext_ch} failed for {skus_to_propagate}: {ext_ex}")
             try:
                 from app.modules.haravan.inventory_sync_service import haravan_inventory_sync_service
 
-                haravan_inventory_sync_service.schedule_debounced_skus([kit_id])
+                haravan_inventory_sync_service.schedule_debounced_skus(skus_to_propagate)
             except Exception:
                 pass
 
+        processed_ids = [r["kit_id"] for r in upsert_results if not r.get("skipped_out_of_order")]
         return {
             "success": True,
             "event_id": event_id or None,
             "event_type": ev_upper,
             "channel_code": "KITS",
-            "processed_count": 1,
-            "kit_id": kit_id,
-            "kit_category": upsert_res.get("kit_category"),
-            "marketplace_blocked": bool(upsert_res.get("marketplace_blocked")),
-            "marketplace_deactivated": bool(upsert_res.get("marketplace_deactivated")),
-            "components_count": int(upsert_res.get("components_count", 0)),
-            "stock_updated_stores": int(upsert_res.get("stock_updated_stores", 0)),
+            "processed_count": len(processed_ids),
+            "kit_id": primary_kit_id or target_kit_ids[0],
+            "kit_ids": processed_ids,
+            "kit_category": first_res.get("kit_category"),
+            "marketplace_blocked": bool(first_res.get("marketplace_blocked")),
+            "marketplace_deactivated": bool(first_res.get("marketplace_deactivated")),
+            "components_count": int(first_res.get("components_count", 0)),
+            "stock_updated_stores": sum(int(r.get("stock_updated_stores", 0)) for r in upsert_results),
             "external_channel_sync": ext_sync,
             "message": (
-                f"Đã xử lý sự kiện Kit {ev_upper} cho mã {kit_id} ({upsert_res.get('kit_category')})"
-                + (" [Chặn đăng bán sàn TMĐT]." if upsert_res.get("marketplace_blocked") else ".")
+                f"Đã xử lý sự kiện Kit {ev_upper} cho {len(processed_ids)} mã ({', '.join(processed_ids[:5])})"
+                + (" [Chặn đăng bán sàn TMĐT]." if (len(processed_ids) == 1 and first_res.get("marketplace_blocked")) else ".")
             ),
         }
 

@@ -1366,3 +1366,52 @@ async def test_api_endpoints_kits_list_sync_and_webhook_auth(db_session):
         app.dependency_overrides = prev_overrides
 
 
+@pytest.mark.asyncio
+async def test_webhook_kit_component_price_changed_multi_kits_cascade(db_session):
+    """Verify `KIT_COMPONENT_PRICE_CHANGED` batch cascade pulls affected 28* kits & only propagates 282-284."""
+    await _seed_omnichannel_fixtures(db_session)
+    svc = PoppiesMasterDataSyncService()
+
+    remote_kits = {
+        "281000000901": {
+            "kit_id": "281000000901",
+            "kit_category": "SO",
+            "name": "SO Cascade 281",
+            "sale_price": 115000,
+            "components": [{"sku": "290001000001", "qty": 1, "unit": "Hộp"}],
+        },
+        "282000000902": {
+            "kit_id": "282000000902",
+            "kit_category": "COMBO",
+            "name": "Combo Cascade 282",
+            "sale_price": 379000,
+            "components": [{"sku": "290001000001", "qty": 1, "unit": "Hộp"}],
+        },
+    }
+    svc.client.get_kit_by_id = AsyncMock(side_effect=lambda kid, pull_url=None: remote_kits[kid])
+
+    with (
+        patch("app.services.poppies_webhook_handler.propagate_skus_to_external_channel", new_callable=AsyncMock, return_value=[]) as mock_prop,
+        patch("app.modules.haravan.inventory_sync_service.haravan_inventory_sync_service.schedule_debounced_skus") as mock_hrv,
+    ):
+        res = await svc.process_price_change_webhook(
+            db=db_session,
+            event_id_header="evt-cascade-001",
+            payload={
+                "event_type": "KIT_COMPONENT_PRICE_CHANGED",
+                "timestamp": datetime.now(timezone.utc).isoformat(),
+                "affected_skus": ["281000000901", "282000000902"],
+            },
+        )
+
+    assert res["success"] is True
+    assert res["processed_count"] == 2
+    assert set(res["kit_ids"]) == {"281000000901", "282000000902"}
+    # Only 282 COMBO is pushed to marketplaces; 281 SO is strictly excluded!
+    assert mock_prop.await_count == 3
+    for call in mock_prop.await_args_list:
+        assert call.kwargs["skus"] == ["282000000902"]
+    mock_hrv.assert_called_once_with(["282000000902"])
+
+
+

@@ -59,6 +59,7 @@ KIT_WEBHOOK_TYPES: frozenset[str] = frozenset(
         "KIT_CREATED",
         "KIT_UPDATED",
         "KIT_SO_SYNC_RETRY",
+        "KIT_COMPONENT_PRICE_CHANGED",
     }
 )
 
