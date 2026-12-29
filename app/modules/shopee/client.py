@@ -358,6 +358,19 @@ class ShopeeMallClient:
             "is_live_credentials": True,
         }
 
+    def generate_auth_url(self, redirect_url: str) -> str:
+        """Backward-compatible wrapper returning the signed OAuth URL string."""
+        return str(self.get_authorization_url(redirect_url)["auth_url"])
+
+    async def get_access_token(
+        self,
+        code: str,
+        shop_id: str,
+        db: Optional[AsyncSession] = None,
+    ) -> Dict[str, Any]:
+        """Backward-compatible alias for `exchange_code_for_token`."""
+        return await self.exchange_code_for_token(code=code, shop_id=shop_id, db=db)
+
     async def exchange_code_for_token(
         self,
         code: str,

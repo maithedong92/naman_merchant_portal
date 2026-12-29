@@ -82,6 +82,7 @@ _ALLOWED_SHOPEE_HOSTS = {
     "partner.shopeemobile.com",
     "partner.test-stable.shopeemobile.com",
     "openplatform.sandbox.test-stable.shopeemobile.com",
+    "openplatform.sandbox.test-stable.shopee.sg",
 }
 _WEBHOOK_MAX_SKEW_SECONDS = 300
 
@@ -279,7 +280,8 @@ async def get_shopee_auth_url(
         else:
             final_redirect = f"{str(request.base_url).rstrip('/')}/api/v1/shopee/auth/callback"
 
-    auth_url = shopee_mall_client.generate_auth_url(final_redirect)
+    auth_payload = shopee_mall_client.get_authorization_url(final_redirect)
+    auth_url = auth_payload["auth_url"] if isinstance(auth_payload, dict) else str(auth_payload)
     return APIResponse.ok(
         data={
             "auth_url": auth_url,
@@ -304,7 +306,9 @@ async def shopee_auth_callback(
         )
     try:
         await shopee_mall_client.hydrate_from_db(db)
-        await shopee_mall_client.get_access_token(code=code.strip(), shop_id=shop_id.strip())
+        await shopee_mall_client.exchange_code_for_token(
+            code=code.strip(), shop_id=shop_id.strip(), db=db
+        )
         await shopee_mall_client.persist_to_db(db)
 
         shop_name: Optional[str] = None

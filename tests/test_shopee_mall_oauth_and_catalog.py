@@ -183,3 +183,76 @@ async def test_shopee_mall_user_configurable_settings(db_session: AsyncSession):
     assert updated.max_price_drop_percent == 35.0
     assert updated.order_sync_enabled is True
     assert updated.updated_by == "admin_test"
+
+
+@pytest.mark.asyncio
+async def test_shopee_mall_oauth_router_url_and_callback(db_session: AsyncSession):
+    """Regression test: router `/auth/url` and `/auth/callback` must call valid ShopeeMallClient methods."""
+    from unittest.mock import patch
+
+    from fastapi.testclient import TestClient
+
+    from app.api.deps import get_current_user
+    from app.core.database import get_db
+    from app.main import app
+    from app.models.user import User, UserRole
+    from app.modules.shopee import router as shopee_router
+
+    ch_shopee = Channel(id="ch-sp-oauth", code="SHOPEE", name="Shopee Mall", is_active=True, config={})
+    db_session.add(ch_shopee)
+    await db_session.commit()
+
+    async def _override_get_db():
+        yield db_session
+
+    fake_admin = User(
+        id="u-sp-admin",
+        username="sp_admin",
+        email="sp_admin@namanmarket.local",
+        hashed_password="x",
+        full_name="SP Admin",
+        role=UserRole.SUPER_ADMIN,
+        is_active=True,
+        is_superuser=True,
+    )
+
+    prev_overrides = dict(app.dependency_overrides)
+    app.dependency_overrides[get_db] = _override_get_db
+    app.dependency_overrides[get_current_user] = lambda: fake_admin
+
+    cli = shopee_router.shopee_mall_client
+    prev_pid, prev_key, prev_base = cli.partner_id, cli.partner_key, cli.base_url
+    try:
+        cli.partner_id = "2045141"
+        cli.partner_key = "test_live_partner_key"
+        cli.base_url = "https://partner.shopeemobile.com"
+
+        client = TestClient(app)
+        url_resp = client.get(
+            "/api/v1/shopee/auth/url",
+            params={"redirect_url": "https://ump.namanmarket.com/api/v1/shopee/auth/callback"},
+        )
+        assert url_resp.status_code == 200
+        body = url_resp.json()["data"]
+        assert body["auth_url"].startswith("https://partner.shopeemobile.com/api/v2/shop/auth_partner?")
+        assert "partner_id=2045141" in body["auth_url"]
+
+        with (
+            patch.object(cli, "hydrate_from_db", new_callable=AsyncMock),
+            patch.object(cli, "exchange_code_for_token", new_callable=AsyncMock, return_value={"access_token": "tok"}) as mock_exch,
+            patch.object(cli, "persist_to_db", new_callable=AsyncMock),
+            patch.object(cli, "get_shop_info", new_callable=AsyncMock, return_value={"shop_name": "Nam An Market Official"}),
+            patch.object(cli, "get_warehouse_detail", new_callable=AsyncMock, return_value={"response": [{"location_id": "VN01"}]}),
+        ):
+            cb_resp = client.get(
+                "/api/v1/shopee/auth/callback",
+                params={"code": "abc123", "shop_id": "65786327"},
+            )
+            assert cb_resp.status_code == 200
+            assert "65786327" in cb_resp.text
+            assert "Nam An Market Official" in cb_resp.text
+            mock_exch.assert_awaited_once()
+    finally:
+        cli.partner_id, cli.partner_key, cli.base_url = prev_pid, prev_key, prev_base
+        app.dependency_overrides = prev_overrides
+
