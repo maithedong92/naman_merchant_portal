@@ -194,9 +194,12 @@ class ReportService:
                 continue
 
             source_raw = str(doc.get("source") or doc.get("source_name") or "haravan").lower()
-            if "shopee" in source_raw:
+            if "shopeemart" in source_raw or "shopee_mart" in source_raw:
                 ch_code = "SHOPEEMART"
-                ch_name = "Shopee E-Commerce"
+                ch_name = "ShopeeMart"
+            elif "shopee" in source_raw:
+                ch_code = "SHOPEE"
+                ch_name = "Shopee Mall"
             else:
                 ch_code = "HARAVAN"
                 ch_name = "Haravan Omnichannel"

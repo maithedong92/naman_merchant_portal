@@ -555,20 +555,153 @@ async def poll_shopee_orders(
     )
 
 
+@admin_router.get("/orders/{order_sn}/routing-context", summary="Thông tin đơn Shopee Mall + tồn kho 5 chi nhánh Arito phục vụ CS phân tuyến")
+async def get_shopee_order_routing_context(
+    order_sn: str,
+    ctx: EffectiveAuthContext = Depends(require_permission("orders.view")),
+    db: AsyncSession = Depends(get_db),
+):
+    from sqlalchemy.orm import selectinload
+    from app.models.channel import Channel
+    from app.services.arito_inventory_service import arito_service
+
+    setting = await shopee_catalog_service.get_or_create_settings(db)
+    sid = shopee_mall_client.get_active_shop_id(setting.shop_id)
+    await _assert_shopee_order_scope(db, ctx, order_sn, sid)
+
+    clean_sn = order_sn.strip()
+    row = (
+        await db.execute(
+            select(UnifiedOrder)
+            .join(Channel, Channel.id == UnifiedOrder.channel_id)
+            .where(
+                Channel.code.in_(["SHOPEE", "SHOPEE_MALL"]),
+                (UnifiedOrder.channel_order_id == clean_sn) | (UnifiedOrder.id == clean_sn),
+            )
+            .options(selectinload(UnifiedOrder.items), selectinload(UnifiedOrder.store))
+            .limit(1)
+        )
+    ).scalar_one_or_none()
+    if row is None:
+        raise HTTPException(status_code=404, detail=f"Không tìm thấy đơn Shopee Mall '{clean_sn}'.")
+
+    items_out = [
+        {
+            "sku": str(it.sku or "").strip(),
+            "title": str(it.item_name or "Sản phẩm Shopee Mall"),
+            "quantity": int(it.quantity or 1),
+            "unit_price": float(it.unit_price or 0.0),
+        }
+        for it in (row.items or [])
+    ]
+    skus = [it["sku"] for it in items_out if it["sku"] and it["sku"] != "UNKNOWN"]
+
+    arito_live_stock: Dict[str, Any] = {}
+    recommendation: Optional[Dict[str, Any]] = None
+    if skus:
+        try:
+            arito_live_stock = await arito_service.get_inventory_by_skus(skus, db=db)
+        except Exception as ex:
+            logger.warning("Shopee Mall routing-context arito_live_stock fallback for %s: %s", clean_sn, ex)
+        try:
+            recommendation = await arito_service.recommend_best_store_for_order(
+                [{"sku": it["sku"], "quantity": it["quantity"]} for it in items_out if it["sku"]],
+                db=db,
+            )
+        except Exception as ex:
+            logger.warning("Shopee Mall routing-context recommendation fallback for %s: %s", clean_sn, ex)
+
+    raw = row.raw_payload if isinstance(row.raw_payload, dict) else {}
+    return APIResponse.ok(
+        data={
+            "order_id": str(row.id),
+            "order_sn": str(row.channel_order_id),
+            "order_code": str(row.order_code),
+            "status": str(row.status.value if hasattr(row.status, "value") else row.status),
+            "current_store_code": str(row.store.code) if row.store else None,
+            "current_store_name": str(row.store.name) if row.store else None,
+            "customer_name": row.customer_name,
+            "customer_phone": row.customer_phone,
+            "delivery_address": row.delivery_address,
+            "customer_note": raw.get("message_to_seller") or None,
+            "shipping_carrier": raw.get("shipping_carrier") or None,
+            "tracking_no": raw.get("tracking_no") or None,
+            "total_amount": float(row.total_amount or 0.0),
+            "order_time": row.order_time.isoformat() if row.order_time else None,
+            "items": items_out,
+            "arito_live_stock": arito_live_stock,
+            "recommendation": recommendation,
+        },
+        message="Lấy dữ liệu tồn kho 5 chi nhánh phân tuyến đơn Shopee Mall thành công.",
+    )
+
+
 @admin_router.post("/orders/{order_sn}/ship", summary="Xác nhận chuẩn bị hàng (ship_order) lên Shopee Mall")
 async def ship_shopee_order(
     order_sn: str,
     ctx: EffectiveAuthContext = Depends(require_permission("orders.process")),
     db: AsyncSession = Depends(get_db),
 ):
+    from sqlalchemy.orm.attributes import flag_modified
+    from app.models.channel import Channel
+    from app.models.order import UnifiedOrderStatus
+    from app.schemas.order import OrderStatusUpdateSchema
+    from app.services.order_service import OrderService
+
     await shopee_mall_client.hydrate_from_db(db)
     setting = await shopee_catalog_service.get_or_create_settings(db)
     sid = shopee_mall_client.get_active_shop_id(setting.shop_id)
     await _assert_shopee_order_scope(db, ctx, order_sn, sid)
     if not sid:
         raise HTTPException(status_code=400, detail="Shopee Mall chưa kết nối OAuth.")
-    resp = await shopee_mall_client.ship_order(order_sn=order_sn.strip(), shop_id=sid)
-    return APIResponse.ok(data=resp, message=f"Đã xác nhận ship_order cho đơn Shopee Mall {order_sn}.")
+    clean_sn = order_sn.strip()
+    resp = await shopee_mall_client.ship_order(order_sn=clean_sn, shop_id=sid)
+
+    tracking_no: Optional[str] = None
+    try:
+        tn_resp = await shopee_mall_client.get_tracking_number(order_sn=clean_sn, shop_id=sid)
+        tracking_no = str((tn_resp.get("response") or {}).get("tracking_number") or "").strip() or None
+    except Exception as tn_ex:
+        logger.debug("Shopee Mall post-ship get_tracking_number skipped for %s: %s", clean_sn, tn_ex)
+
+    # Sync local UnifiedOrder status -> READY & save tracking_no for AI-POS F10
+    order = (
+        await db.execute(
+            select(UnifiedOrder)
+            .join(Channel, Channel.id == UnifiedOrder.channel_id)
+            .where(
+                Channel.code.in_(["SHOPEE", "SHOPEE_MALL"]),
+                UnifiedOrder.channel_order_id == clean_sn,
+            )
+            .limit(1)
+        )
+    ).scalar_one_or_none()
+    if order is not None:
+        if tracking_no:
+            raw = dict(order.raw_payload) if isinstance(order.raw_payload, dict) else {}
+            raw["tracking_no"] = tracking_no
+            order.raw_payload = raw
+            flag_modified(order, "raw_payload")
+        if order.status in (UnifiedOrderStatus.PENDING, UnifiedOrderStatus.ACCEPTED, UnifiedOrderStatus.PREPARING):
+            try:
+                await OrderService.update_order_status(
+                    order_id=order.id,
+                    update_data=OrderStatusUpdateSchema(
+                        new_status=UnifiedOrderStatus.READY,
+                        note=f"Xác nhận chuẩn bị hàng Shopee Mall (ship_order)" + (f" · VĐ: {tracking_no}" if tracking_no else ""),
+                        changed_by=ctx.username,
+                    ),
+                    db=db,
+                    sync_to_channel=False,
+                )
+            except Exception as st_ex:
+                logger.debug("Shopee Mall post-ship local status transition skipped for %s: %s", clean_sn, st_ex)
+        await db.commit()
+
+    return APIResponse.ok(
+        data={"shopee_response": resp, "tracking_no": tracking_no},
+        message=f"Đã xác nhận chuẩn bị hàng (ship_order) cho đơn Shopee Mall {clean_sn}.",
+    )
 
 
 @admin_router.post("/orders/{order_sn}/cancel", summary="Hủy đơn Shopee Mall")

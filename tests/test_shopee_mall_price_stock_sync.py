@@ -255,3 +255,52 @@ async def test_shopee_mall_adapter_sync_inventory_and_menu_contract(db_session: 
     assert inv_err.success is False
     assert inv_err.sync_type == "STOCK"
     assert inv_err.failed_count == 1
+
+
+@pytest.mark.asyncio
+async def test_shopee_mall_promo_lock_only_forces_oos_when_live_price_lower_than_poppies(
+    db_session: AsyncSession, tmp_path, monkeypatch
+):
+    """Shopee Mall promo-locked SKUs force stock=0 ONLY when live < Poppies (loss risk); higher live price skips OOS."""
+    monkeypatch.setattr("app.modules.shopee.client.SHOPEE_CREDENTIALS_STORE_PATH", tmp_path / "creds.json")
+    monkeypatch.setattr("app.modules.shopee.client.SHOPEE_TOKEN_STORE_PATH", tmp_path / "tokens.json")
+
+    ch = Channel(id="ch-shopee", code="SHOPEE", name="Shopee Mall", is_active=True, config={})
+    p_loss = Product(id="p-loss", sku="SKU_LOSS", name="SP Giá Sàn Thấp Hơn", base_price=100000.0, conversion_rate=1.0, is_active=True)
+    p_high = Product(id="p-high", sku="SKU_HIGH", name="SP Giá Sàn Cao Hơn", base_price=90000.0, conversion_rate=1.0, is_active=True)
+    db_session.add_all([
+        ch, p_loss, p_high,
+        ChannelProductMapping(product_id="p-loss", channel_id="ch-shopee", custom_price=100000.0, is_enabled=True),
+        ChannelProductMapping(product_id="p-high", channel_id="ch-shopee", custom_price=90000.0, is_enabled=True),
+        ShopeeItemMapping(
+            shop_id="555111", item_id=201, model_id=0, matched_sku="SKU_LOSS", product_id="p-loss",
+            item_status="NORMAL", current_shopee_price=80000.0, current_shopee_stock=12, has_ongoing_promotion=True,
+        ),
+        ShopeeItemMapping(
+            shop_id="555111", item_id=202, model_id=0, matched_sku="SKU_HIGH", product_id="p-high",
+            item_status="NORMAL", current_shopee_price=110000.0, current_shopee_stock=15, has_ongoing_promotion=True,
+        ),
+    ])
+    await db_session.commit()
+
+    client = ShopeeMallClient()
+    client.default_shop_id = "555111"
+    client.update_stock = AsyncMock(return_value={"response": {"success_list": [], "failure_list": []}})
+    client.update_price = AsyncMock(return_value={"response": {"success_list": [], "failure_list": []}})
+
+    svc = ShopeeCatalogPriceStockService(client=client)
+    await svc.update_settings(db_session, {"shop_id": "555111", "default_location_id": "VNZ"})
+
+    res = await svc.sync_price(db_session, dry_run=False)
+    assert res["skipped_promo_locked"] == 2
+    assert res["forced_oos_count"] == 1
+    assert res["promo_locked_warnings"] == 1
+    assert res["promo_locked_warning_samples"][0]["sku"] == "SKU_HIGH"
+    # update_stock MUST be called ONLY ONCE — for item 201 (SKU_LOSS) with stock=0 and location_id='VNZ'!
+    assert client.update_stock.await_count == 1
+    assert client.update_stock.await_args.args[0] == 201
+    assert client.update_stock.await_args.args[1] == [{"model_id": 0, "seller_stock": [{"stock": 0, "location_id": "VNZ"}]}]
+
+    # Verify SKU_HIGH kept its stock untouched (15)
+    m_high = (await db_session.execute(select(ShopeeItemMapping).where(ShopeeItemMapping.item_id == 202))).scalar_one()
+    assert m_high.current_shopee_stock == 15

@@ -1098,6 +1098,7 @@ class ShopeeCatalogPriceStockService:
             preview_rows: List[Dict[str, Any]] = []
             blocked_anomalies: List[Dict[str, Any]] = []
             promo_locked_drifted: List[Tuple[ShopeeItemMapping, Product, float]] = []
+            promo_locked_warnings: List[Dict[str, Any]] = []
             skipped_promo_locked = 0
             unchanged_count = 0
 
@@ -1120,12 +1121,21 @@ class ShopeeCatalogPriceStockService:
                 if bool(m.has_ongoing_promotion):
                     skipped_promo_locked += 1
                     cur_p = m.current_shopee_price
-                    if (
-                        target_price >= float(MIN_SAFE_CHANNEL_PRICE_VND)
-                        and cur_p is not None
-                        and abs(target_price - round(float(cur_p))) >= 1
-                    ):
-                        promo_locked_drifted.append((m, prod, target_price))
+                    if target_price >= float(MIN_SAFE_CHANNEL_PRICE_VND) and cur_p is not None:
+                        live_rounded = round(float(cur_p))
+                        if live_rounded < target_price:
+                            # Live Shopee price is strictly LOWER than Poppies -> risk of selling at a loss -> force OOS
+                            promo_locked_drifted.append((m, prod, target_price))
+                        elif live_rounded > target_price:
+                            # Live Shopee price is higher than Poppies -> skip OOS, alert on System Status only
+                            promo_locked_warnings.append({
+                                "sku": prod.sku,
+                                "item_id": int(m.item_id),
+                                "model_id": int(m.model_id),
+                                "current_price": float(cur_p),
+                                "target_price": target_price,
+                                "reason": "PROMO_LOCKED_LIVE_HIGHER_SKIPPED",
+                            })
                     continue
 
                 # Guardrail 1: Minimum safe floor (1,000 VND)
@@ -1247,7 +1257,11 @@ class ShopeeCatalogPriceStockService:
                             err_msg = fail_by_model.get(int(m.model_id))
                             if err_msg:
                                 did_oos = False
-                                if is_promo_price_lock_error(err_msg):
+                                is_underpriced = (
+                                    m.current_shopee_price is not None
+                                    and float(m.current_shopee_price) < float(price_val)
+                                )
+                                if is_promo_price_lock_error(err_msg) and is_underpriced:
                                     did_oos = await _force_shopee_mall_oos(m, p_obj, price_val, err_msg)
                                 failed_count += 1
                                 m.last_sync_status = "FAILED"
@@ -1274,7 +1288,11 @@ class ShopeeCatalogPriceStockService:
                         for m, price_val in entries:
                             p_obj = prod_by_id.get(str(m.product_id))
                             did_oos = False
-                            if is_plock:
+                            is_underpriced = (
+                                m.current_shopee_price is not None
+                                and float(m.current_shopee_price) < float(price_val)
+                            )
+                            if is_plock and is_underpriced:
                                 did_oos = await _force_shopee_mall_oos(m, p_obj, price_val, err_text)
                             failed_count += 1
                             m.last_sync_status = "FAILED"
@@ -1318,14 +1336,24 @@ class ShopeeCatalogPriceStockService:
                 duration_ms=duration_ms,
             )
             db.add(sync_log)
-            if not effective_dry_run and (changed_count > 0 or failed_count > 0 or blocked_anomalies):
+            if not effective_dry_run and (
+                changed_count > 0
+                or failed_count > 0
+                or blocked_anomalies
+                or forced_oos_count > 0
+                or promo_locked_warnings
+            ):
                 try:
                     from app.services.sync_monitor_service import sync_monitor_service
 
                     ev_status = (
                         "FAILED"
                         if (failed_count > 0 and pushed_count == 0)
-                        else ("PARTIAL" if (failed_count > 0 or blocked_anomalies) else "SUCCESS")
+                        else (
+                            "PARTIAL"
+                            if (failed_count > 0 or blocked_anomalies or forced_oos_count > 0 or promo_locked_warnings)
+                            else "SUCCESS"
+                        )
                     )
                     err_msg = (
                         errors[0]["error"]
@@ -1333,7 +1361,12 @@ class ShopeeCatalogPriceStockService:
                         else (
                             f"PRICE_ANOMALY_BLOCKED: {len(blocked_anomalies)} SKU bị chặn"
                             if blocked_anomalies
-                            else None
+                            else (
+                                f"PROMO_PRICE_LOCK: {forced_oos_count} SKU thấp hơn Poppies đã ép hết hàng, "
+                                f"{len(promo_locked_warnings)} SKU cao hơn Poppies được bỏ qua."
+                                if (forced_oos_count > 0 or promo_locked_warnings)
+                                else None
+                            )
                         )
                     )
                     await sync_monitor_service.record_sync_event(
@@ -1341,7 +1374,7 @@ class ShopeeCatalogPriceStockService:
                         channel_code="SHOPEE",
                         sync_type="PRICE",
                         status=ev_status,
-                        sku_count=changed_count + len(blocked_anomalies),
+                        sku_count=changed_count + len(blocked_anomalies) + forced_oos_count + len(promo_locked_warnings),
                         success_count=pushed_count,
                         failed_count=failed_count + len(blocked_anomalies),
                         trigger_source=triggered_by,
@@ -1349,14 +1382,21 @@ class ShopeeCatalogPriceStockService:
                             f"Shopee Mall sync giá: {pushed_count} OK, {failed_count} lỗi API, "
                             f"{len(blocked_anomalies)} chặn bất thường"
                             + (
-                                f" · Đã tự chuyển hết hàng (tồn=0) {forced_oos_count} SKU do sàn khóa giá CTKM."
+                                f" · Đã tự chuyển hết hàng (tồn=0) {forced_oos_count} SKU do sàn khóa giá CTKM thấp hơn Poppies."
                                 if forced_oos_count > 0
+                                else ""
+                            )
+                            + (
+                                f" · Bỏ qua {len(promo_locked_warnings)} SKU đang CTKM có giá sàn cao hơn Poppies."
+                                if promo_locked_warnings
                                 else ""
                             )
                         ),
                         root_cause_detail=err_msg,
                         error_source="UMP_PRICE_GUARD" if (blocked_anomalies and not errors) else None,
-                        items_sample=(errors + blocked_anomalies)[:25] if (errors or blocked_anomalies) else None,
+                        items_sample=(errors + blocked_anomalies + promo_locked_warnings)[:25]
+                        if (errors or blocked_anomalies or promo_locked_warnings)
+                        else None,
                         duration_ms=duration_ms,
                     )
                 except Exception as mon_ex:
@@ -1373,6 +1413,8 @@ class ShopeeCatalogPriceStockService:
                 "blocked_anomalies": len(blocked_anomalies),
                 "blocked_samples": blocked_anomalies[:50],
                 "skipped_promo_locked": skipped_promo_locked,
+                "promo_locked_warnings": len(promo_locked_warnings),
+                "promo_locked_warning_samples": promo_locked_warnings[:50],
                 "forced_oos_count": forced_oos_count,
                 "failed": failed_count,
                 "errors": errors[:50],

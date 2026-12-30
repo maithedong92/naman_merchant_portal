@@ -287,33 +287,72 @@ class ShopeeMallChannelAdapter(BaseChannelAdapter):
             )
             items_data.append({
                 "sku": sku,
-                "name": name[:255],
+                "item_name": name[:255],
                 "quantity": qty,
                 "unit_price": unit_price,
                 "channel_item_id": str(it.get("item_id") or ""),
             })
 
-        merged_raw = {
+        packages = detail_obj.get("package_list") if isinstance(detail_obj.get("package_list"), list) else []
+        first_pkg = packages[0] if packages and isinstance(packages[0], dict) else {}
+        tracking_no = str(
+            detail_obj.get("tracking_no")
+            or first_pkg.get("tracking_number")
+            or data.get("tracking_no")
+            or ""
+        ).strip()
+        if (
+            not tracking_no
+            and raw_status in ("PROCESSED", "SHIPPED", "TO_CONFIRM_RECEIVE", "COMPLETED")
+            and shop_id
+            and self.client.has_valid_token(shop_id)
+        ):
+            try:
+                tn_resp = await self.client.get_tracking_number(
+                    order_sn=order_sn,
+                    package_number=str(first_pkg.get("package_number") or "").strip() or None,
+                    shop_id=shop_id,
+                )
+                tracking_no = str((tn_resp.get("response") or {}).get("tracking_number") or "").strip()
+            except Exception as tn_ex:
+                logger.debug("Shopee Mall get_tracking_number skipped for %s: %s", order_sn, tn_ex)
+
+        order_time = datetime.now(timezone.utc)
+        raw_create_time = detail_obj.get("create_time") or data.get("create_time")
+        if raw_create_time is not None:
+            try:
+                ct_int = int(raw_create_time)
+                if ct_int > 0:
+                    order_time = datetime.fromtimestamp(ct_int, tz=timezone.utc)
+            except (TypeError, ValueError, OSError):
+                pass
+
+        merged_raw: Dict[str, Any] = {
             "shop_id": shop_id,
             "order_sn": order_sn,
             "order_status": raw_status,
             "shipping_carrier": shipping_carrier,
             "cod": detail_obj.get("cod"),
             "payment_method": detail_obj.get("payment_method"),
-            "package_list": detail_obj.get("package_list") or [],
+            "message_to_seller": detail_obj.get("message_to_seller"),
+            "package_list": packages,
             "item_list": raw_items,
             "webhook": payload,
         }
+        if tracking_no:
+            merged_raw["tracking_no"] = tracking_no
 
         default_store_code = str(setting.default_order_store_code or "10008").strip() or "10008"
         order_data = {
+            "display_order_id": order_sn,
             "customer_name": customer_name,
             "customer_phone": customer_phone,
             "delivery_address": delivery_address,
             "customer_note": customer_note,
             "total_amount": total_amount,
-            "subtotal": total_amount,
-            "status": target_status,
+            "subtotal_amount": total_amount,
+            "initial_status": target_status,
+            "order_time": order_time,
             "raw_payload": merged_raw,
         }
 
@@ -338,9 +377,11 @@ class ShopeeMallChannelAdapter(BaseChannelAdapter):
             )
             return {"code": 500, "message": str(ex), "created": False}
 
-        # Existing order: preserve store_id (CS routing), refresh raw_payload and advance status if needed
+        # Existing order: preserve store_id (CS routing) & existing tracking_no, refresh raw_payload and advance status if needed
         if not created:
             prev_raw = dict(order.raw_payload) if isinstance(order.raw_payload, dict) else {}
+            if not merged_raw.get("tracking_no") and prev_raw.get("tracking_no"):
+                merged_raw["tracking_no"] = prev_raw["tracking_no"]
             prev_raw.update(merged_raw)
             order.raw_payload = prev_raw
             try:

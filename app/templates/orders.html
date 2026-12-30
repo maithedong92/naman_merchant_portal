@@ -691,6 +691,10 @@
 
         <!-- Controls: Sync, Audio, Auto-refresh, Refresh -->
         <div class="flex flex-wrap items-center gap-2 text-xs">
+            <button id="btn-poll-shopeemall" onclick="triggerShopeeMallPoll()" class="{% if not (can is defined and can('orders.dispatch')) %}hidden {% endif %}px-3.5 py-2 rounded-xl bg-white border border-slate-200/80 hover:bg-slate-50 text-slate-700 apple-shadow transition-all font-semibold flex items-center space-x-1.5" title="Quét & đối soát đơn hàng Shopee Mall mới nhất qua Open Platform API">
+                <svg id="shopeemall-poll-spinner" class="w-4 h-4 text-[#ee4d2d]" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15"/></svg>
+                <span>Quét Shopee Mall</span>
+            </button>
             <button id="btn-poll-shopeemart" onclick="triggerShopeeMartPoll()" class="{% if not (can is defined and can('orders.dispatch')) %}hidden {% endif %}px-3.5 py-2 rounded-xl bg-white border border-slate-200/80 hover:bg-slate-50 text-slate-700 apple-shadow transition-all font-semibold flex items-center space-x-1.5" title="Quét & đối soát đơn hàng ShopeeMart mới nhất">
                 <svg id="shopeemart-poll-spinner" class="w-4 h-4 text-pink-600" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15"/></svg>
                 <span>Quét ShopeeMart</span>
@@ -2081,6 +2085,8 @@
     let currentOrdersCache = [];
     let currentHaravanOrderId = null;
     let currentHaravanOrderDetail = null;
+    let currentAssignModalMode = 'haravan';
+    let currentShopeeMallAssignSn = null;
 
     function getOrderCaps() {
         return {
@@ -2123,25 +2129,156 @@
         }
     }
 
-    async function promptReassignShopeeMallStore(orderSn) {
-        const target = prompt(`Nhập mã chi nhánh điều phối cho đơn Shopee Mall ${orderSn} (10001, 10004, 10005, 10006, 10008):`, '10008');
-        if (!target || !target.trim()) return;
+    async function shipShopeeMallOrder(orderSn) {
+        if (!orderSn) return;
+        if (!confirm(`Xác nhận Chuẩn bị hàng (ship_order) cho đơn Shopee Mall #${orderSn} lên Shopee?`)) return;
         try {
-            const res = await authFetch(`/api/v1/shopee/orders/${encodeURIComponent(orderSn)}/reassign-store`, {
+            showToast(`Đang gửi xác nhận chuẩn bị hàng cho đơn #${orderSn}...`, 'info');
+            const res = await authFetch(`/api/v1/shopee/orders/${encodeURIComponent(orderSn)}/ship`, {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ store_code: target.trim(), note: 'CS điều phối trên UMP' })
             });
             const json = await res.json().catch(() => ({}));
             if (!res.ok || !json.success) {
-                showToast(json.message || json.detail || 'Điều phối chi nhánh thất bại.', 'error');
+                showToast(json.message || json.detail || 'Xác nhận chuẩn bị hàng Shopee Mall thất bại.', 'error');
                 return;
             }
-            showToast(json.message || 'Đã chuyển chi nhánh xử lý đơn Shopee Mall!', 'success');
-            if (typeof loadOrders === 'function') loadOrders();
+            const trackingNo = json.data && json.data.tracking_no ? ` · VĐ: ${json.data.tracking_no}` : '';
+            showToast((json.message || `Đã xác nhận chuẩn bị hàng đơn #${orderSn}!`) + trackingNo, 'success');
+            if (typeof loadOrdersFeed === 'function') loadOrdersFeed(true);
         } catch (e) {
-            showToast(`Lỗi: ${e.message}`, 'error');
+            showToast(`Lỗi chuẩn bị hàng Shopee Mall: ${e.message}`, 'error');
         }
+    }
+
+    async function openShopeeMallAssignModal(orderSn) {
+        if (!orderSn) return;
+        currentAssignModalMode = 'shopee_mall';
+        currentShopeeMallAssignSn = orderSn;
+        currentHaravanOrderId = null;
+        currentHaravanOrderDetail = null;
+
+        const modal = document.getElementById('haravan-assign-modal');
+        const subtitle = document.getElementById('assign-modal-order-subtitle');
+        const summary = document.getElementById('assign-modal-order-summary');
+        const tbody = document.getElementById('assign-modal-stock-tbody');
+        const recBox = document.getElementById('assign-modal-recommendation-box');
+
+        subtitle.textContent = `Đang tải tồn kho 5 chi nhánh Arito ERP cho đơn Shopee Mall #${orderSn}...`;
+        summary.innerHTML = `<div class="col-span-3 text-center text-gray-400">Đang tải thông tin...</div>`;
+        tbody.innerHTML = `<tr><td colspan="7" class="p-6 text-center text-gray-400">Đang đối chiếu tồn kho Arito ERP 5 chi nhánh...</td></tr>`;
+        recBox.classList.add('hidden');
+        modal.classList.remove('hidden');
+        modal.style.display = 'flex';
+
+        try {
+            const res = await authFetch(`/api/v1/shopee/orders/${encodeURIComponent(orderSn)}/routing-context`);
+            const json = await res.json().catch(() => ({}));
+            if (!res.ok || !json.success || !json.data) {
+                showToast(json.message || json.detail || 'Không thể tải thông tin phân tuyến đơn Shopee Mall.', 'error');
+                closeHaravanAssignModal();
+                return;
+            }
+            const o = json.data;
+            const orderTimeLabel = o.order_time ? new Date(o.order_time).toLocaleString('vi-VN') : '--';
+            subtitle.textContent = `Shopee Mall #${o.order_sn} (${o.order_code}) · ĐVVC: ${o.shipping_carrier || '--'} · Đặt lúc: ${orderTimeLabel}`;
+
+            summary.innerHTML = `
+                <div><span class="text-[#787774]">Khách hàng:</span> <strong class="text-[#37352F]">${escapeHtml(o.customer_name || 'Khách Shopee Mall')}</strong></div>
+                <div><span class="text-[#787774]">Chi nhánh hiện tại:</span> <strong class="text-[#EE4D2D]">${escapeHtml(o.current_store_name || o.current_store_code || 'Chờ phân tuyến')}</strong></div>
+                <div><span class="text-[#787774]">Tổng tiền:</span> <span class="font-bold font-mono text-[#37352F]">${formatVND(o.total_amount)}</span></div>
+                <div class="col-span-1 sm:col-span-3"><span class="text-[#787774]">Địa chỉ giao:</span> <span class="text-[#37352F]">${escapeHtml(o.delivery_address || 'Theo vận đơn Shopee')}</span></div>
+                ${o.customer_note ? `<div class="col-span-1 sm:col-span-3 text-[#CB912F]"><strong>Ghi chú khách:</strong> ${escapeHtml(o.customer_note)}</div>` : ''}
+            `;
+
+            const liveStock = o.arito_live_stock || {};
+            const lineItems = o.items || [];
+            const readBranchStock = (skuStock, code) => {
+                if (skuStock && skuStock.branches && skuStock.branches[code]) {
+                    const br = _extractStockBreakdownEntry(skuStock.branches[code]);
+                    if (br) return br;
+                }
+                if (skuStock && skuStock.raw_location_details) {
+                    const det = _extractStockBreakdownEntry(skuStock.raw_location_details[code + 'A'])
+                        || _extractStockBreakdownEntry(skuStock.raw_location_details[code]);
+                    if (det) return det;
+                }
+                if (skuStock && skuStock.raw_locations) {
+                    const raw = _extractStockBreakdownEntry(skuStock.raw_locations[code + 'A'])
+                        || _extractStockBreakdownEntry(skuStock.raw_locations[code]);
+                    if (raw) return raw;
+                }
+                return { total: 0, reserved: 0, net: 0, safety: 0, available: 0 };
+            };
+
+            let tbodyHtml = '';
+            lineItems.forEach(it => {
+                const sku = it.sku || '';
+                const reqQty = Number(it.quantity || 1);
+                const skuStock = liveStock[sku] || { branches: {} };
+                const getCell = (stkInfo) => {
+                    const info = (stkInfo && typeof stkInfo === 'object')
+                        ? stkInfo
+                        : { total: Number(stkInfo || 0), reserved: 0, net: Number(stkInfo || 0), safety: 0, available: Number(stkInfo || 0) };
+                    const ok = info.net >= reqQty;
+                    const totalDisp = formatOrderStockQty(info.total);
+                    const reservedDisp = formatOrderStockQty(info.reserved);
+                    const netDisp = formatOrderStockQty(info.net);
+                    const safetyDisp = formatOrderStockQty(info.safety);
+                    const availDisp = formatOrderStockQty(info.available);
+                    const displayStk = (info.total > 0 || info.reserved > 0)
+                        ? (info.reserved > 0 ? `${totalDisp}-${reservedDisp}` : totalDisp)
+                        : '-';
+                    const tip = `Thực: ${totalDisp} | Giữ: ${reservedDisp} | Còn (Thực−Giữ): ${netDisp} | An toàn: ${safetyDisp} | Khả dụng: ${availDisp}`;
+                    return `<td class="px-2 py-1.5 text-center whitespace-nowrap ${ok ? 'text-[#448361] font-semibold bg-[#EDF3EC]/70' : 'text-[#D44C47] font-medium bg-[#FDEBEC]/70'}" title="${tip}">${displayStk}</td>`;
+                };
+                tbodyHtml += `
+                    <tr>
+                        <td class="px-3 py-1.5">
+                            <div class="font-medium text-[#37352F] text-[12px]">${escapeHtml(it.title)}</div>
+                            <span class="text-[10px] text-[#787774] font-mono">SKU: ${escapeHtml(sku || 'Chưa gán SKU')}</span>
+                        </td>
+                        <td class="px-2 py-1.5 text-center font-bold text-[#37352F]">${reqQty}</td>
+                        ${getCell(readBranchStock(skuStock, '10001'))}
+                        ${getCell(readBranchStock(skuStock, '10004'))}
+                        ${getCell(readBranchStock(skuStock, '10005'))}
+                        ${getCell(readBranchStock(skuStock, '10006'))}
+                        ${getCell(readBranchStock(skuStock, '10008'))}
+                    </tr>
+                `;
+            });
+            tbody.innerHTML = tbodyHtml || `<tr><td colspan="7" class="p-4 text-center text-[#787774]">Đơn hàng không có mặt hàng nào.</td></tr>`;
+
+            const rec = o.recommendation;
+            if (rec && rec.recommended_store) {
+                const safeRecStore = escapeHtml(rec.recommended_store);
+                recBox.innerHTML = `
+                    <div class="flex items-center space-x-2">
+                        <span class="text-base">💡</span>
+                        <span>Gợi ý hệ thống: Chi nhánh <strong>${escapeHtml(rec.store_name)} (${safeRecStore})</strong> có đủ <strong>${Number(rec.fulfilled_items_count || 0)}/${Number(rec.total_items_count || 0)}</strong> sản phẩm theo tồn Thực − Giữ.</span>
+                    </div>
+                    <button data-store="${safeRecStore}" onclick="selectAssignStore(this.dataset.store)" class="px-2.5 py-1 rounded-md bg-[#2F3437] hover:bg-[#191919] text-white font-medium text-[11px] shrink-0 transition-colors">
+                        ⚡ Chọn chi nhánh này
+                    </button>
+                `;
+                recBox.classList.remove('hidden');
+            }
+
+            const storeSelect = document.getElementById('assign-select-store');
+            if (storeSelect) {
+                storeSelect.value = o.current_store_code || (rec && rec.recommended_store) || '10008';
+            }
+            const noteInput = document.getElementById('assign-input-note');
+            if (noteInput) noteInput.value = '';
+        } catch (e) {
+            console.error(e);
+            showToast(`Lỗi tải dữ liệu phân tuyến Shopee Mall: ${e.message}`, 'error');
+            closeHaravanAssignModal();
+        }
+    }
+
+    async function promptReassignShopeeMallStore(orderSn) {
+        return openShopeeMallAssignModal(orderSn);
     }
 
     function getEffectiveHaravanStatus(order) {
@@ -2448,6 +2585,8 @@
             return `<span class="px-1.5 py-0.5 rounded-md text-[10px] font-extrabold bg-emerald-50 text-emerald-700 border border-emerald-200">GrabMart</span>`;
         } else if (c === 'SHOPEEMART' || c === 'SHOPEE_MART' || c === 'SHOPEE_FRESH') {
             return `<span class="px-1.5 py-0.5 rounded-md text-[10px] font-extrabold bg-rose-50 text-rose-700 border border-rose-200">ShopeeMart</span>`;
+        } else if (c === 'SHOPEE' || c === 'SHOPEE_MALL') {
+            return `<span class="px-1.5 py-0.5 rounded-md text-[10px] font-extrabold bg-[#FFF1EB] text-[#EE4D2D] border border-[#FFD6C8]">Shopee Mall</span>`;
         } else if (c === 'HARAVAN') {
             return `<span class="px-1.5 py-0.5 rounded-md text-[10px] font-extrabold bg-blue-50 text-blue-700 border border-blue-200">Haravan</span>`;
         }
@@ -3159,8 +3298,11 @@
                     <div class="orders-actions-group">
                         ${caps.canCancel && isPending ? `<button data-id="${safeOrderId}" data-code="${safeOrderCode}" onclick="openCancelModal(this.dataset.id, this.dataset.code)" class="px-2 py-1 rounded-md border border-rose-200 hover:bg-rose-50 text-rose-700 text-[11px] font-bold whitespace-nowrap">Hủy</button>` : ''}
                         ${caps.canProcess && isPending ? `<button data-id="${safeOrderId}" onclick="transitionOrderStatus(this.dataset.id, 'ACCEPTED', 'Xác nhận tiếp nhận đơn')" class="px-2 py-1 rounded-lg bg-slate-900 hover:bg-slate-800 text-white font-bold text-[11px] whitespace-nowrap">Xác Nhận</button>` : ''}
-                        ${caps.canProcess && isAccepted ? `<button data-id="${safeOrderId}" onclick="transitionOrderStatus(this.dataset.id, 'READY', 'Đã soạn hàng xong, sẵn sàng bàn giao')" class="px-2 py-1 rounded-lg bg-emerald-700 hover:bg-emerald-600 text-white font-bold text-[11px] whitespace-nowrap">Báo Xong</button>` : ''}
+                        ${caps.canProcess && isAccepted && !isShopeeMallChannel(o.channel_code) ? `<button data-id="${safeOrderId}" onclick="transitionOrderStatus(this.dataset.id, 'READY', 'Đã soạn hàng xong, sẵn sàng bàn giao')" class="px-2 py-1 rounded-lg bg-emerald-700 hover:bg-emerald-600 text-white font-bold text-[11px] whitespace-nowrap">Báo Xong</button>` : ''}
+                        ${caps.canProcess && isAccepted && isShopeeMallChannel(o.channel_code) ? `<button data-sn="${safeAwbSn}" onclick="shipShopeeMallOrder(this.dataset.sn)" class="px-2 py-1 rounded-lg bg-[#EE4D2D] hover:bg-[#D73211] text-white font-bold text-[11px] whitespace-nowrap" title="Xác nhận chuẩn bị hàng (ship_order) lên Shopee Mall">Chuẩn Bị Hàng</button>` : ''}
+                        ${caps.canDispatch && isShopeeMallChannel(o.channel_code) && o.status !== 'DELIVERED' && o.status !== 'CANCELLED' ? `<button data-sn="${safeAwbSn}" onclick="openShopeeMallAssignModal(this.dataset.sn)" class="px-2 py-1 rounded-md border border-slate-300 hover:bg-slate-100 text-slate-800 text-[11px] font-bold whitespace-nowrap" title="Phân tuyến chi nhánh theo tồn kho 5 kho Arito">Phân Tuyến</button>` : ''}
                         ${caps.canProcess && isReady ? `<button data-id="${safeOrderId}" onclick="transitionOrderStatus(this.dataset.id, 'PICKED_UP', 'Đã bàn giao đơn hàng cho tài xế')" class="px-2 py-1 rounded-lg bg-blue-700 hover:bg-blue-600 text-white font-bold text-[11px] whitespace-nowrap">Giao Xế</button>` : ''}
+                        ${isShopeeMallChannel(o.channel_code) ? `<button data-sn="${safeAwbSn}" onclick="downloadShopeeMallAwbPdf(this.dataset.sn)" class="px-2 py-1 rounded-md bg-[#FFF1EB] hover:bg-[#FFE2D6] text-[#EE4D2D] border border-[#FFD6C8] text-[11px] font-bold whitespace-nowrap" title="Tải phiếu vận đơn AWB PDF gốc Shopee">AWB PDF</button>` : ''}
                         ${isShopeeMartChannel(o.channel_code) ? `<button data-sn="${safeAwbSn}" onclick="openShopeeAwbModal(this.dataset.sn)" class="px-2 py-1 rounded-md bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 text-[11px] font-bold whitespace-nowrap">AWB</button>` : ''}
                     </div>
                 `;
@@ -3442,15 +3584,31 @@
                     ${caps.canCancel && isAccepted ? `
                         <button data-id="${safeOrderId}" data-code="${safeOrderCode}" onclick="openCancelModal(this.dataset.id, this.dataset.code)" class="px-2 py-1 rounded-md border border-rose-200 hover:bg-rose-50 text-rose-700 text-[11px] font-bold transition-all whitespace-nowrap">Hủy</button>
                     ` : ''}
-                    ${caps.canProcess && isAccepted ? `
+                    ${caps.canProcess && isAccepted && !isShopeeMallChannel(o.channel_code) ? `
                         <button data-id="${safeOrderId}" onclick="transitionOrderStatus(this.dataset.id, 'READY', 'Đã soạn hàng xong, sẵn sàng bàn giao')" class="px-2 py-1 rounded-lg bg-emerald-700 hover:bg-emerald-600 text-white font-bold text-[11px] shadow-xs transition-all hover:scale-105 active:scale-95 whitespace-nowrap">
                             Báo Xong
+                        </button>
+                    ` : ''}
+                    ${caps.canProcess && isAccepted && isShopeeMallChannel(o.channel_code) ? `
+                        <button data-sn="${safeAwbSn}" onclick="shipShopeeMallOrder(this.dataset.sn)" class="px-2 py-1 rounded-lg bg-[#EE4D2D] hover:bg-[#D73211] text-white font-bold text-[11px] shadow-xs transition-all hover:scale-105 active:scale-95 whitespace-nowrap" title="Xác nhận chuẩn bị hàng (ship_order) lên Shopee Mall">
+                            Chuẩn Bị Hàng
+                        </button>
+                    ` : ''}
+                    ${caps.canDispatch && isShopeeMallChannel(o.channel_code) && o.status !== 'DELIVERED' && o.status !== 'CANCELLED' ? `
+                        <button data-sn="${safeAwbSn}" onclick="openShopeeMallAssignModal(this.dataset.sn)" class="px-2 py-1 rounded-md border border-slate-300 hover:bg-slate-100 text-slate-800 text-[11px] font-bold transition-all whitespace-nowrap" title="Phân tuyến chi nhánh theo tồn kho 5 kho Arito">
+                            Phân Tuyến
                         </button>
                     ` : ''}
 
                     ${caps.canProcess && isReady ? `
                         <button data-id="${safeOrderId}" onclick="transitionOrderStatus(this.dataset.id, 'PICKED_UP', 'Đã bàn giao đơn hàng cho tài xế')" class="px-2 py-1 rounded-lg bg-purple-700 hover:bg-purple-600 text-white font-bold text-[11px] shadow-xs transition-all hover:scale-105 active:scale-95 whitespace-nowrap">
                             Giao Xế
+                        </button>
+                    ` : ''}
+
+                    ${isShopeeMallChannel(o.channel_code) ? `
+                        <button data-sn="${safeAwbSn}" onclick="downloadShopeeMallAwbPdf(this.dataset.sn)" class="px-2 py-1 rounded-md bg-[#FFF1EB] hover:bg-[#FFE2D6] text-[#EE4D2D] border border-[#FFD6C8] text-[11px] font-bold transition-all whitespace-nowrap" title="Tải phiếu vận đơn AWB PDF gốc Shopee">
+                            AWB PDF
                         </button>
                     ` : ''}
 
@@ -3905,6 +4063,16 @@
                     <!-- Bottom Row: Action Buttons -->
                     <div class="pt-3.5 border-t border-slate-100 flex flex-wrap items-center justify-between gap-2.5">
                         <div class="flex items-center space-x-2">
+                            ${isShopeeMallChannel(o.channel_code) ? `
+                                <button data-sn="${escapeHtml(o.channel_order_id || o.display_order_id)}" onclick="downloadShopeeMallAwbPdf(this.dataset.sn)" class="px-3 py-1.5 rounded-xl bg-[#FFF1EB] hover:bg-[#FFE2D6] text-xs font-bold text-[#EE4D2D] border border-[#FFD6C8] transition-all flex items-center space-x-1">
+                                    <span>AWB PDF</span>
+                                </button>
+                                ${caps.canDispatch && o.status !== 'DELIVERED' && o.status !== 'CANCELLED' ? `
+                                <button data-sn="${escapeHtml(o.channel_order_id || o.display_order_id)}" onclick="openShopeeMallAssignModal(this.dataset.sn)" class="px-3 py-1.5 rounded-xl border border-slate-300 hover:bg-slate-100 text-xs font-bold text-slate-800 transition-all">
+                                    Phân Tuyến
+                                </button>
+                                ` : ''}
+                            ` : ''}
                             ${isShopeeMartChannel(o.channel_code) ? `
                                 <button data-sn="${escapeHtml(o.channel_order_id || o.display_order_id)}" onclick="openShopeeAwbModal(this.dataset.sn)" class="px-3 py-1.5 rounded-xl bg-pink-50 hover:bg-pink-100 text-xs font-bold text-pink-700 border border-pink-200 transition-all flex items-center space-x-1">
                                     <span>Vận Đơn AWB</span>
@@ -3933,9 +4101,14 @@
                                     Hủy Đơn
                                 </button>
                             ` : ''}
-                            ${caps.canProcess && isAccepted ? `
+                            ${caps.canProcess && isAccepted && !isShopeeMallChannel(o.channel_code) ? `
                                 <button data-id="${escapeHtml(o.id)}" onclick="transitionOrderStatus(this.dataset.id, 'READY', 'Món ăn đã đóng gói xong')" class="px-4 py-2 rounded-xl bg-emerald-700 hover:bg-emerald-600 text-white text-xs font-bold transition-all shadow-sm hover:scale-105 active:scale-95 flex items-center space-x-1">
                                     <span>Báo Sẵn Sàng</span>
+                                </button>
+                            ` : ''}
+                            ${caps.canProcess && isAccepted && isShopeeMallChannel(o.channel_code) ? `
+                                <button data-sn="${escapeHtml(o.channel_order_id || o.display_order_id)}" onclick="shipShopeeMallOrder(this.dataset.sn)" class="px-4 py-2 rounded-xl bg-[#EE4D2D] hover:bg-[#D73211] text-white text-xs font-bold transition-all shadow-sm hover:scale-105 active:scale-95 flex items-center space-x-1">
+                                    <span>Chuẩn Bị Hàng</span>
                                 </button>
                             ` : ''}
 
@@ -6166,11 +6339,16 @@
             <div class="flex flex-wrap items-center gap-2">
                 ${isShopeeMallChannel(order.channel_code) ? `
                     <button data-sn="${safeSn}" onclick="downloadShopeeMallAwbPdf(this.dataset.sn)" class="px-3 py-1.5 rounded-lg bg-[#FFF1EB] hover:bg-[#FFE2D6] text-[12px] font-semibold text-[#EE4D2D] border border-[#FFD6C8] transition-colors flex items-center space-x-1">
-                        <span>🏷️</span><span>Tải AWB PDF Shopee Mall</span>
+                        <span>🏷️</span><span>In AWB PDF Shopee Mall</span>
                     </button>
-                    ${caps.canDispatch ? `
-                    <button data-sn="${safeSn}" onclick="promptReassignShopeeMallStore(this.dataset.sn)" class="px-3 py-1.5 rounded-lg bg-white hover:bg-slate-50 border border-slate-300 text-[12px] font-semibold text-slate-700 transition-colors flex items-center space-x-1">
-                        <span>🏬</span><span>Chuyển Chi Nhánh</span>
+                    ${canMutatePlatform && (order.status === 'ACCEPTED' || order.status === 'PREPARING') ? `
+                    <button data-sn="${safeSn}" onclick="shipShopeeMallOrder(this.dataset.sn)" class="px-3 py-1.5 rounded-lg bg-[#EE4D2D] hover:bg-[#D73211] text-white text-[12px] font-semibold transition-colors flex items-center space-x-1 shadow-sm">
+                        <span>📦</span><span>Chuẩn Bị Hàng (Ship)</span>
+                    </button>
+                    ` : ''}
+                    ${caps.canDispatch && order.status !== 'DELIVERED' && order.status !== 'CANCELLED' ? `
+                    <button data-sn="${safeSn}" onclick="closeDetailsModal(); openShopeeMallAssignModal(this.dataset.sn)" class="px-3 py-1.5 rounded-lg bg-white hover:bg-slate-50 border border-slate-300 text-[12px] font-semibold text-slate-700 transition-colors flex items-center space-x-1">
+                        <span>🏬</span><span>Phân Tuyến 5 Kho</span>
                     </button>
                     ` : ''}
                 ` : ''}
@@ -6326,6 +6504,8 @@
 
     // 1. Open Assign Modal with Live Arito ERP Stock
     async function openHaravanAssignModal(orderId) {
+        currentAssignModalMode = 'haravan';
+        currentShopeeMallAssignSn = null;
         currentHaravanOrderId = orderId;
         const modal = document.getElementById('haravan-assign-modal');
         const subtitle = document.getElementById('assign-modal-order-subtitle');
@@ -6492,6 +6672,8 @@
     }
 
     function closeHaravanAssignModal() {
+        currentAssignModalMode = 'haravan';
+        currentShopeeMallAssignSn = null;
         currentHaravanOrderId = null;
         currentHaravanOrderDetail = null;
         const modal = document.getElementById('haravan-assign-modal');
@@ -6502,11 +6684,39 @@
     }
 
     async function executeHaravanAssign() {
-        if (!currentHaravanOrderId) return;
         const storeCode = document.getElementById('assign-select-store').value;
         const reason = document.getElementById('assign-select-reason').value;
         const note = document.getElementById('assign-input-note').value.trim();
 
+        if (currentAssignModalMode === 'shopee_mall') {
+            if (!currentShopeeMallAssignSn) return;
+            const btn = document.getElementById('btn-confirm-assign');
+            btn.disabled = true;
+            try {
+                const fullNote = [reason, note].filter(Boolean).join(' · ') || 'CS phân tuyến trên UMP';
+                const res = await authFetch(`/api/v1/shopee/orders/${encodeURIComponent(currentShopeeMallAssignSn)}/reassign-store`, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ store_code: storeCode, note: fullNote }),
+                });
+                const json = await res.json().catch(() => ({}));
+                if (res.ok && json.success) {
+                    showToast(json.message || `Đã phân tuyến đơn Shopee Mall cho chi nhánh ${storeCode}!`, 'success');
+                    closeHaravanAssignModal();
+                    loadOrdersFeed(true);
+                } else {
+                    showToast(`Lỗi phân tuyến Shopee Mall: ${json.message || json.detail || 'Thất bại'}`, 'error');
+                }
+            } catch (e) {
+                console.error(e);
+                showToast('Lỗi mạng khi phân tuyến đơn Shopee Mall.', 'error');
+            } finally {
+                btn.disabled = false;
+            }
+            return;
+        }
+
+        if (!currentHaravanOrderId) return;
         const btn = document.getElementById('btn-confirm-assign');
         btn.disabled = true;
 
@@ -7173,6 +7383,7 @@
         if (c === 'GRABMART' || c === 'GRAB' || c === 'GRAB_MART') return 'GrabMart';
         if (c === 'SHOPEEFOOD' || c === 'SHOPEE_FOOD') return 'ShopeeFood';
         if (c === 'SHOPEEMART' || c === 'SHOPEE_MART' || c === 'SHOPEE_FRESH') return 'ShopeeMart';
+        if (c === 'SHOPEE' || c === 'SHOPEE_MALL') return 'Shopee Mall';
         return c || 'Đối tác';
     }
 
@@ -8162,6 +8373,28 @@
         }
     });
 
+    async function triggerShopeeMallPoll() {
+        const btn = document.getElementById('btn-poll-shopeemall');
+        const spinner = document.getElementById('shopeemall-poll-spinner');
+        if (btn) btn.disabled = true;
+        if (spinner) spinner.classList.add('animate-spin');
+        try {
+            const res = await authFetch('/api/v1/shopee/orders/poll?hours_back=24', { method: 'POST' });
+            const data = await res.json();
+            if (res.ok && data.success) {
+                showToast(data.message || 'Đã quét & đối soát đơn Shopee Mall thành công!', 'success');
+                loadOrdersFeed(true);
+            } else {
+                showToast(data.message || data.detail || 'Lỗi khi quét đơn Shopee Mall', 'error');
+            }
+        } catch (e) {
+            showToast('Lỗi mạng khi quét đơn Shopee Mall', 'error');
+        } finally {
+            if (btn) btn.disabled = false;
+            if (spinner) spinner.classList.remove('animate-spin');
+        }
+    }
+
     async function triggerShopeeMartPoll() {
         const btn = document.getElementById('btn-poll-shopeemart');
         const spinner = document.getElementById('shopeemart-poll-spinner');
@@ -8915,11 +9148,13 @@
         const unassignedBtnEl = document.getElementById('btn-unassigned-filter');
         const btnSyncHaravan = document.getElementById('btn-sync-haravan');
         const btnPollShopee = document.getElementById('btn-poll-shopeemart');
+        const btnPollShopeeMall = document.getElementById('btn-poll-shopeemall');
         const revTabTitle = document.getElementById('kpi-completed-title');
 
         const canDispatchOrders = window.can('orders.dispatch');
         if (btnSyncHaravan) btnSyncHaravan.classList.toggle('hidden', !canDispatchOrders);
         if (btnPollShopee) btnPollShopee.classList.toggle('hidden', !canDispatchOrders);
+        if (btnPollShopeeMall) btnPollShopeeMall.classList.toggle('hidden', !canDispatchOrders);
         if (revTabTitle) {
             revTabTitle.textContent = window.can('reports.view_financial') ? '5. Doanh Thu Ngày' : '5. Hoàn Tất Ngày';
         }

@@ -225,9 +225,24 @@ class HaravanOrderService:
 
     @staticmethod
     def _not_haravan_shopee_source_clause():
+        """
+        Suppress ONLY Haravan `source='shopee'` orders whose `order_number` already exists
+        in `unified_orders` under Shopee Mall (`SHOPEE` / `SHOPEE_MALL`).
+        In-flight legacy Haravan Shopee orders created before cutover remain visible to CS.
+        """
+        from app.models.channel import Channel
+        from app.models.order import UnifiedOrder
+
+        mirrored_shopee_sns = (
+            select(UnifiedOrder.channel_order_id)
+            .join(Channel, Channel.id == UnifiedOrder.channel_id)
+            .where(func.upper(Channel.code).in_(["SHOPEE", "SHOPEE_MALL"]))
+        )
         return or_(
             HaravanOrder.source.is_(None),
             func.lower(HaravanOrder.source) != "shopee",
+            HaravanOrder.order_number.is_(None),
+            func.ltrim(HaravanOrder.order_number, "#").notin_(mirrored_shopee_sns),
         )
 
     def _build_common_clauses(

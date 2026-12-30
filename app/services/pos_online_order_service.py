@@ -830,6 +830,23 @@ class PosOnlineOrderService:
             selectinload(UnifiedOrder.items),
         )
 
+    @staticmethod
+    async def _is_shopee_mall_direct_enabled(db: AsyncSession) -> bool:
+        try:
+            from app.models.shopee_mapping import ShopeeSyncSetting
+
+            row = (
+                await db.execute(
+                    select(
+                        ShopeeSyncSetting.order_sync_enabled,
+                        ShopeeSyncSetting.dedupe_haravan_shopee_orders,
+                    ).where(ShopeeSyncSetting.id == "default")
+                )
+            ).first()
+            return bool(row and row[0] and row[1])
+        except Exception:
+            return False
+
     @classmethod
     async def lookup_online_order(
         cls,
@@ -847,6 +864,31 @@ class PosOnlineOrderService:
 
         upper_variants = sorted({cleaned.upper(), stripped.upper(), f"#{stripped.upper()}"})
         norm_branch = normalize_branch_code(branch_code)
+        prefer_direct_shopee = await cls._is_shopee_mall_direct_enabled(db)
+
+        # 0. When Shopee Mall direct sync is active, prioritize UnifiedOrder (SHOPEE) over Haravan mirror
+        if prefer_direct_shopee:
+            res = await db.execute(
+                cls._unified_query()
+                .where(
+                    UnifiedOrder.channel.has(func.upper(Channel.code).in_(["SHOPEE", "SHOPEE_MALL"])),
+                    or_(
+                        func.upper(UnifiedOrder.order_code).in_(upper_variants),
+                        func.upper(UnifiedOrder.channel_order_id).in_(upper_variants),
+                    ),
+                )
+                .order_by(UnifiedOrder.created_at.desc())
+                .limit(1)
+            )
+            direct_shopee_hit = res.scalar_one_or_none()
+            if direct_shopee_hit is not None:
+                matched_by = (
+                    "order_code"
+                    if str(direct_shopee_hit.order_code or "").upper() in upper_variants
+                    else "channel_order_id"
+                )
+                by_id, by_sku, cpm_map = await _batch_load_products(db, [], [direct_shopee_hit])
+                return _serialize_unified_order(direct_shopee_hit, matched_by, by_id, by_sku, cpm_map)
 
         # 1. Haravan exact order_number or id
         h_order_clauses = []
@@ -914,6 +956,26 @@ class PosOnlineOrderService:
             return _serialize_unified_order(chosen, "display_order_id", by_id, by_sku, cpm_map)
 
         # 4. Tracking code / fulfillment / Shopee package fallback
+        if prefer_direct_shopee:
+            res = await db.execute(
+                cls._unified_query()
+                .where(
+                    UnifiedOrder.channel.has(func.upper(Channel.code).in_(["SHOPEE", "SHOPEE_MALL"])),
+                    or_(
+                        func.upper(UnifiedOrder.raw_payload["tracking_no"].as_string()).in_(upper_variants),
+                        func.upper(
+                            UnifiedOrder.raw_payload["package_list"][0]["package_number"].as_string()
+                        ).in_(upper_variants),
+                    ),
+                )
+                .order_by(UnifiedOrder.created_at.desc())
+                .limit(1)
+            )
+            direct_track_hit = res.scalar_one_or_none()
+            if direct_track_hit is not None:
+                by_id, by_sku, cpm_map = await _batch_load_products(db, [], [direct_track_hit])
+                return _serialize_unified_order(direct_track_hit, "tracking_code", by_id, by_sku, cpm_map)
+
         res = await db.execute(
             select(HaravanOrder)
             .where(
@@ -1026,8 +1088,18 @@ class PosOnlineOrderService:
 
         by_id, by_sku, cpm_map = await _batch_load_products(db, haravan_rows, unified_rows)
 
+        unified_order_keys = {
+            str(u.channel_order_id or "").lstrip("#").strip().upper()
+            for u in unified_rows
+            if u.channel_order_id
+        }
+
         merged: List[NormalizedOnlineOrder] = []
         for h in haravan_rows:
+            h_src = str(h.source or "").strip().lower()
+            h_num = str(h.order_number or h.id or "").lstrip("#").strip().upper()
+            if h_src == "shopee" and h_num and h_num in unified_order_keys:
+                continue
             merged.append(_serialize_haravan_order(h, matched_by="order_number", products_by_sku=by_sku))
         for u in unified_rows:
             merged.append(_serialize_unified_order(u, "channel_order_id", by_id, by_sku, cpm_map))
