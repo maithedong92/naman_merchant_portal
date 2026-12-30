@@ -11,6 +11,7 @@ Completely isolated from ShopeeMart (`SHOPEEMART`) and Haravan (`HARAVAN`):
 
 from __future__ import annotations
 
+import asyncio
 from datetime import datetime, timezone
 import logging
 import math
@@ -428,7 +429,8 @@ class ShopeeCatalogPriceStockService:
         if not sid:
             raise ValidationError("Chưa cấu hình hoặc chưa kết nối OAuth shop_id cho Shopee Mall.")
 
-        # 1. Discover item_ids across NORMAL and UNLIST
+        # 1. Discover item_ids across NORMAL and UNLIST (pure HTTP — do NOT hold open DB transaction!)
+        await db.rollback()
         all_item_ids: List[int] = []
         seen_ids: Set[int] = set()
         item_status_map: Dict[int, str] = {}
@@ -458,58 +460,20 @@ class ShopeeCatalogPriceStockService:
                 if not items:
                     break
 
-        # 2. Load UMP Products for SKU matching
-        products = (await db.execute(select(Product))).scalars().all()
-        prod_by_exact: Dict[str, Product] = {}
-        prod_by_upper: Dict[str, Product] = {}
-        for p in products:
-            if p.sku:
-                clean = str(p.sku).strip()
-                prod_by_exact[clean] = p
-                prod_by_upper[clean.upper()] = p
+        # 2. Fetch item base info in batches of 50 & expand models concurrently (pure HTTP, outside DB txn)
+        fetched_items: List[Dict[str, Any]] = []
+        model_sem = asyncio.Semaphore(8)
 
-        # Load existing ShopeeItemMapping rows for this shop
-        existing_rows = (
-            await db.execute(select(ShopeeItemMapping).where(ShopeeItemMapping.shop_id == sid))
-        ).scalars().all()
-        existing_by_key: Dict[Tuple[int, int], ShopeeItemMapping] = {
-            (int(r.item_id), int(r.model_id)): r for r in existing_rows
-        }
+        async def _fetch_item_variants(item: Dict[str, Any]) -> Dict[str, Any]:
+            item_id = int(item["item_id"])
+            item_name = str(item.get("item_name") or "").strip()[:500] or None
+            item_sku = str(item.get("item_sku") or "").strip()[:100] or None
+            item_status = str(item.get("item_status") or item_status_map.get(item_id, "NORMAL")).upper()
+            has_model = bool(item.get("has_model"))
 
-        # Load ChannelProductMapping for SHOPEE to backfill channel_item_id
-        shopee_channel = await self._resolve_shopee_channel(db)
-        cpm_by_product_id: Dict[str, ChannelProductMapping] = {}
-        if shopee_channel is not None:
-            cpm_rows = (
-                await db.execute(
-                    select(ChannelProductMapping).where(ChannelProductMapping.channel_id == shopee_channel.id)
-                )
-            ).scalars().all()
-            cpm_by_product_id = {str(r.product_id): r for r in cpm_rows}
-
-        matched_count = 0
-        unmatched_count = 0
-        upserted_count = 0
-        promo_locked_count = 0
-        now_utc = datetime.now(timezone.utc)
-
-        # 3. Fetch item base info in batches of 50 & expand models when has_model=True
-        for idx in range(0, len(all_item_ids), 50):
-            batch_ids = all_item_ids[idx : idx + 50]
-            base_resp = await self.client.get_item_base_info(batch_ids, shop_id=sid)
-            item_list = (base_resp.get("response") or {}).get("item_list") or []
-
-            for item in item_list:
-                if not isinstance(item, dict) or not item.get("item_id"):
-                    continue
-                item_id = int(item["item_id"])
-                item_name = str(item.get("item_name") or "").strip()[:500] or None
-                item_sku = str(item.get("item_sku") or "").strip()[:100] or None
-                item_status = str(item.get("item_status") or item_status_map.get(item_id, "NORMAL")).upper()
-                has_model = bool(item.get("has_model"))
-
-                variant_entries: List[Dict[str, Any]] = []
-                if has_model:
+            variant_entries: List[Dict[str, Any]] = []
+            if has_model:
+                async with model_sem:
                     try:
                         m_resp = await self.client.get_model_list(item_id, shop_id=sid)
                         models = (m_resp.get("response") or {}).get("model") or []
@@ -530,78 +494,137 @@ class ShopeeCatalogPriceStockService:
                     except Exception as ex:
                         logger.warning("Shopee Mall get_model_list failed for item %s: %s", item_id, ex)
 
-                if not variant_entries:
-                    price_val, has_promo = _extract_price_and_promo(item.get("price_info"))
-                    stock_val, loc_map = _extract_stock_info(item.get("stock_info_v2"))
-                    variant_entries.append({
-                        "model_id": 0,
-                        "model_sku": None,
-                        "model_name": None,
-                        "price": price_val,
-                        "stock": stock_val,
-                        "loc_map": loc_map,
-                        "has_promo": has_promo,
-                    })
+            if not variant_entries:
+                price_val, has_promo = _extract_price_and_promo(item.get("price_info"))
+                stock_val, loc_map = _extract_stock_info(item.get("stock_info_v2"))
+                variant_entries.append({
+                    "model_id": 0,
+                    "model_sku": None,
+                    "model_name": None,
+                    "price": price_val,
+                    "stock": stock_val,
+                    "loc_map": loc_map,
+                    "has_promo": has_promo,
+                })
 
-                for ve in variant_entries:
-                    model_id = int(ve["model_id"])
-                    candidate_sku = ve["model_sku"] or item_sku
-                    prod_obj: Optional[Product] = None
-                    if candidate_sku:
-                        prod_obj = prod_by_exact.get(candidate_sku) or prod_by_upper.get(candidate_sku.upper())
+            return {
+                "item_id": item_id,
+                "item_name": item_name,
+                "item_sku": item_sku,
+                "item_status": item_status,
+                "variants": variant_entries,
+            }
 
-                    sync_eligible = True
-                    ineligible_reason: Optional[str] = None
-                    if prod_obj is None:
+        for idx in range(0, len(all_item_ids), 50):
+            batch_ids = all_item_ids[idx : idx + 50]
+            base_resp = await self.client.get_item_base_info(batch_ids, shop_id=sid)
+            item_list = [
+                it for it in ((base_resp.get("response") or {}).get("item_list") or [])
+                if isinstance(it, dict) and it.get("item_id")
+            ]
+            if item_list:
+                batch_fetched = await asyncio.gather(*(_fetch_item_variants(it) for it in item_list))
+                fetched_items.extend(batch_fetched)
+
+        # 3. Short DB transaction: load Products/Mappings, upsert in memory, commit in < 1s
+        setting = await self.get_or_create_settings(db)
+        products = (await db.execute(select(Product))).scalars().all()
+        prod_by_exact: Dict[str, Product] = {}
+        prod_by_upper: Dict[str, Product] = {}
+        for p in products:
+            if p.sku:
+                clean = str(p.sku).strip()
+                prod_by_exact[clean] = p
+                prod_by_upper[clean.upper()] = p
+
+        existing_rows = (
+            await db.execute(select(ShopeeItemMapping).where(ShopeeItemMapping.shop_id == sid))
+        ).scalars().all()
+        existing_by_key: Dict[Tuple[int, int], ShopeeItemMapping] = {
+            (int(r.item_id), int(r.model_id)): r for r in existing_rows
+        }
+
+        shopee_channel = await self._resolve_shopee_channel(db)
+        cpm_by_product_id: Dict[str, ChannelProductMapping] = {}
+        if shopee_channel is not None:
+            cpm_rows = (
+                await db.execute(
+                    select(ChannelProductMapping).where(ChannelProductMapping.channel_id == shopee_channel.id)
+                )
+            ).scalars().all()
+            cpm_by_product_id = {str(r.product_id): r for r in cpm_rows}
+
+        matched_count = 0
+        unmatched_count = 0
+        upserted_count = 0
+        promo_locked_count = 0
+        now_utc = datetime.now(timezone.utc)
+
+        for f_item in fetched_items:
+            item_id = int(f_item["item_id"])
+            item_name = f_item["item_name"]
+            item_sku = f_item["item_sku"]
+            item_status = f_item["item_status"]
+
+            for ve in f_item["variants"]:
+                model_id = int(ve["model_id"])
+                candidate_sku = ve["model_sku"] or item_sku
+                prod_obj: Optional[Product] = None
+                if candidate_sku:
+                    prod_obj = prod_by_exact.get(candidate_sku) or prod_by_upper.get(candidate_sku.upper())
+
+                sync_eligible = True
+                ineligible_reason: Optional[str] = None
+                if prod_obj is None:
+                    sync_eligible = False
+                    ineligible_reason = "UNMATCHED_SKU"
+                    unmatched_count += 1
+                else:
+                    matched_count += 1
+                    if item_status != "NORMAL":
                         sync_eligible = False
-                        ineligible_reason = "UNMATCHED_SKU"
-                        unmatched_count += 1
-                    else:
-                        matched_count += 1
-                        if item_status != "NORMAL":
-                            sync_eligible = False
-                            ineligible_reason = f"ITEM_STATUS_{item_status}"
-                        elif not bool(prod_obj.is_active):
-                            sync_eligible = False
-                            ineligible_reason = "PRODUCT_INACTIVE"
-                        elif is_marketplace_blocked_kit(prod_obj, "SHOPEE"):
-                            sync_eligible = False
-                            ineligible_reason = "SO_CLEARANCE_KIT_BLOCKED"
+                        ineligible_reason = f"ITEM_STATUS_{item_status}"
+                    elif not bool(prod_obj.is_active):
+                        sync_eligible = False
+                        ineligible_reason = "PRODUCT_INACTIVE"
+                    elif is_marketplace_blocked_kit(prod_obj, "SHOPEE"):
+                        sync_eligible = False
+                        ineligible_reason = "SO_CLEARANCE_KIT_BLOCKED"
 
-                    if ve["has_promo"]:
-                        promo_locked_count += 1
+                if ve["has_promo"]:
+                    promo_locked_count += 1
 
-                    row = existing_by_key.get((item_id, model_id))
-                    if row is None:
-                        row = ShopeeItemMapping(
-                            shop_id=sid,
-                            item_id=item_id,
-                            model_id=model_id,
-                        )
-                        db.add(row)
-                        existing_by_key[(item_id, model_id)] = row
+                row = existing_by_key.get((item_id, model_id))
+                if row is None:
+                    row = ShopeeItemMapping(
+                        shop_id=sid,
+                        item_id=item_id,
+                        model_id=model_id,
+                    )
+                    db.add(row)
+                    existing_by_key[(item_id, model_id)] = row
 
-                    row.item_sku = item_sku
-                    row.model_sku = ve["model_sku"]
-                    row.matched_sku = prod_obj.sku if prod_obj is not None else candidate_sku
-                    row.product_id = prod_obj.id if prod_obj is not None else None
-                    row.item_name = item_name
-                    row.model_name = ve["model_name"]
-                    row.item_status = item_status
-                    row.current_shopee_price = ve["price"]
-                    row.current_shopee_stock = ve["stock"]
-                    row.location_stocks_json = ve["loc_map"] or None
-                    row.has_ongoing_promotion = bool(ve["has_promo"])
-                    row.sync_eligible = sync_eligible
-                    row.ineligible_reason = ineligible_reason
-                    row.shopee_updated_at = now_utc
-                    upserted_count += 1
+                row.item_sku = item_sku
+                row.model_sku = ve["model_sku"]
+                row.matched_sku = prod_obj.sku if prod_obj is not None else candidate_sku
+                row.product_id = prod_obj.id if prod_obj is not None else None
+                row.item_name = item_name
+                row.model_name = ve["model_name"]
+                row.item_status = item_status
+                row.current_shopee_price = ve["price"]
+                row.current_shopee_stock = ve["stock"]
+                row.location_stocks_json = ve["loc_map"] or None
+                row.has_ongoing_promotion = bool(ve["has_promo"])
+                row.sync_eligible = sync_eligible
+                row.ineligible_reason = ineligible_reason
+                row.shopee_updated_at = now_utc
+                upserted_count += 1
 
-                    # Link ChannelProductMapping.channel_item_id when empty
-                    if prod_obj is not None and str(prod_obj.id) in cpm_by_product_id:
-                        cpm = cpm_by_product_id[str(prod_obj.id)]
-                        if not cpm.channel_item_id:
-                            cpm.channel_item_id = str(item_id)
+                # Link ChannelProductMapping.channel_item_id when empty
+                if prod_obj is not None and str(prod_obj.id) in cpm_by_product_id:
+                    cpm = cpm_by_product_id[str(prod_obj.id)]
+                    if not cpm.channel_item_id:
+                        cpm.channel_item_id = str(item_id)
 
         setting.shop_id = sid
         setting.last_catalog_sync_at = now_utc
@@ -904,7 +927,7 @@ class ShopeeCatalogPriceStockService:
             now_utc = datetime.now(timezone.utc)
 
             if not effective_dry_run and by_item:
-                for item_id, entries in by_item.items():
+                for batch_idx, (item_id, entries) in enumerate(by_item.items(), start=1):
                     stock_list_payload = [
                         {"model_id": int(m.model_id), "seller_stock": seller_stock}
                         for m, seller_stock, _ in entries
@@ -946,6 +969,8 @@ class ShopeeCatalogPriceStockService:
                             m.last_sync_status = "FAILED"
                             m.last_sync_error = err_text
                         errors.append({"item_id": item_id, "error": err_text})
+                    if batch_idx % 50 == 0:
+                        await db.commit()
 
                 setting.last_stock_sync_at = now_utc
                 setting.last_error = errors[0]["error"] if errors else None
@@ -1237,7 +1262,7 @@ class ShopeeCatalogPriceStockService:
                     m_lock.last_sync_error = reason_txt[:500]
 
             if not effective_dry_run and by_item:
-                for item_id, entries in by_item.items():
+                for batch_idx, (item_id, entries) in enumerate(by_item.items(), start=1):
                     price_list_payload = [
                         {"model_id": int(m.model_id), "original_price": float(price_val)}
                         for m, price_val in entries
@@ -1304,6 +1329,8 @@ class ShopeeCatalogPriceStockService:
                                 "forced_oos": did_oos,
                                 "error": err_text,
                             })
+                    if batch_idx % 50 == 0:
+                        await db.commit()
 
                 setting.last_price_sync_at = now_utc
                 setting.last_error = errors[0]["error"] if errors else None
