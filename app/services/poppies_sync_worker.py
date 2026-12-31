@@ -28,6 +28,7 @@ logger = logging.getLogger("naman_portal.poppies.worker")
 ADVISORY_LOCK_KEY = 20261107
 FULL_RECONCILE_EVERY_N_CYCLES = 144
 FULL_RECONCILE_MAX_AGE_SECONDS = 86400
+MASTER_DATA_SYNC_INTERVAL_SECONDS = 21600  # Pull active Poppies master SKUs (01+03) every 6 hours
 
 
 class PoppiesSyncWorker:
@@ -123,6 +124,55 @@ class PoppiesSyncWorker:
                     if not branch_codes:
                         logger.warning("Poppies sync skipped: no active branches found.")
                         return {"success": True, "skipped": True, "reason": "no_active_branches"}
+
+                    # Periodic Poppies Master Data pull so newly created SKUs (01/03) appear before pricing snapshots
+                    master_data_summary: Optional[Dict[str, Any]] = None
+                    store_cfg_snap = config_by_code.get("STORE") or {}
+                    last_md_raw = store_cfg_snap.get("last_master_data_sync_at")
+                    md_due = is_full_cycle or (not isinstance(last_md_raw, str) or not last_md_raw.strip())
+                    if not md_due:
+                        try:
+                            md_dt = datetime.fromisoformat(last_md_raw.replace("Z", "+00:00"))
+                            if md_dt.tzinfo is None:
+                                md_dt = md_dt.replace(tzinfo=timezone.utc)
+                            md_due = (
+                                (datetime.now(timezone.utc) - md_dt).total_seconds()
+                                >= MASTER_DATA_SYNC_INTERVAL_SECONDS
+                            )
+                        except Exception:
+                            md_due = True
+                    if md_due:
+                        try:
+                            md_status_filter = "ALL" if is_full_cycle else "01,03"
+                            master_data_summary = await poppies_service.sync_master_data_from_poppies(
+                                db=db,
+                                branch_code=branch_codes[0],
+                                status_filter=md_status_filter,
+                                limit=1000,
+                                fetch_all=True,
+                                max_pages=60,
+                                auto_propagate=False,
+                            )
+                            store_row = (
+                                await db.execute(select(Channel).where(Channel.code == "STORE").limit(1))
+                            ).scalar_one_or_none()
+                            if store_row is not None:
+                                from sqlalchemy.orm.attributes import flag_modified
+
+                                new_cfg = dict(store_row.config or {})
+                                new_cfg["last_master_data_sync_at"] = datetime.now(timezone.utc).isoformat()
+                                store_row.config = new_cfg
+                                flag_modified(store_row, "config")
+                                await db.commit()
+                                # If new products were created, trigger full snapshot on channels this cycle
+                                if int((master_data_summary or {}).get("products_created", 0) or 0) > 0:
+                                    is_full_cycle = True
+                        except Exception as md_ex:
+                            logger.warning(f"Poppies periodic Master Data pull skipped: {md_ex}")
+                            try:
+                                await db.rollback()
+                            except Exception:
+                                pass
 
                     synced_channels = {}
                     overdue_full_used = False

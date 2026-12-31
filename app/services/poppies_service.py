@@ -316,69 +316,83 @@ class PoppiesMasterDataSyncService(PoppiesMatchingMixin, PoppiesPricingGovernanc
         limit: int = 250,
         offset: int = 0,
         fetch_all: bool = False,
-        max_pages: int = 25,
+        max_pages: int = 100,
         auto_propagate: bool = True,
     ) -> Dict[str, Any]:
         """
         Pull SKU snapshot from Poppies ERP and synchronize into local PostgreSQL database.
         Inserts/updates:
         1. Categories (categories)
-        2. Master Products (products)
+        2. Master Products (products) — supports single status ('01'), CSV ('01,03'), or 'ALL' ('01','03','02')
         3. Multi-Store Physical Inventories (store_inventories) for 10001, 10004, 10005, 10006
         """
         start_time = datetime.now(timezone.utc)
+        raw_sf = str(status_filter or "01").strip()
+        if raw_sf.upper() == "ALL":
+            status_filters = ["01", "03", "02"]
+        else:
+            status_filters = [tok.strip() for tok in raw_sf.split(",") if tok.strip()] or ["01"]
+
         logger.info(
-            f"Starting Poppies Master Data sync: branch={branch_code}, status={status_filter}, "
+            f"Starting Poppies Master Data sync: branch={branch_code}, status={status_filters}, "
             f"limit={limit}, offset={offset}, fetch_all={fetch_all}"
         )
 
         # 1. Fetch all requested Poppies snapshot HTTP pages BEFORE opening DB row locks
         fetched_pages: List[Tuple[int, Dict[str, Any]]] = []
         total_fetched = 0
-        current_offset = offset
         page_count = 0
 
-        while True:
-            page_count += 1
-            logger.info(
-                f"Fetching Poppies snapshot page {page_count}: offset={current_offset}, limit={limit}"
-            )
-
-            try:
-                snap_res = await self.client.get_snapshot(
-                    branch_code=branch_code,
-                    status_filter=status_filter,
-                    limit=limit,
-                    offset=current_offset,
+        for sf in status_filters:
+            current_offset = offset if len(status_filters) == 1 else 0
+            while True:
+                page_count += 1
+                logger.info(
+                    f"Fetching Poppies snapshot page {page_count}: status={sf}, offset={current_offset}, limit={limit}"
                 )
-            except Exception as ex:
-                if page_count == 1:
-                    logger.warning(
-                        f"Poppies master-data/snapshot unavailable ({ex}); "
-                        "falling back to STORE pricing snapshot + CTTK records."
+
+                try:
+                    snap_res = await self.client.get_snapshot(
+                        branch_code=branch_code,
+                        status_filter=sf,
+                        limit=limit,
+                        offset=current_offset,
                     )
-                    return await self.sync_catalog_from_store_pricing_snapshot(
-                        db=db, branch_code=branch_code
-                    )
-                logger.error(f"Failed to fetch Poppies snapshot at offset {current_offset}: {ex}")
-                raise
+                except Exception as ex:
+                    if page_count == 1:
+                        logger.warning(
+                            f"Poppies master-data/snapshot unavailable ({ex}); "
+                            "falling back to STORE pricing snapshot + CTTK records."
+                        )
+                        return await self.sync_catalog_from_store_pricing_snapshot(
+                            db=db, branch_code=branch_code
+                        )
+                    logger.error(f"Failed to fetch Poppies snapshot status={sf} offset={current_offset}: {ex}")
+                    raise
 
-            items: List[Dict[str, Any]] = snap_res.get("items", [])
-            total_available = snap_res.get("total", 0)
-            if not items:
+                items: List[Dict[str, Any]] = snap_res.get("items", [])
+                if not items:
+                    break
+
+                fetched_pages.append((current_offset, snap_res))
+                total_fetched += len(items)
+
+                raw_total = snap_res.get("total")
+                has_explicit_total = raw_total is not None and int(raw_total) > 0
+                reached_total = has_explicit_total and (current_offset + len(items)) >= int(raw_total)
+                reached_short_page = (not has_explicit_total) and (len(items) < limit)
+
+                if (
+                    not fetch_all
+                    or page_count >= max_pages
+                    or reached_total
+                    or reached_short_page
+                ):
+                    break
+
+                current_offset += len(items)
+            if page_count >= max_pages:
                 break
-
-            fetched_pages.append((current_offset, snap_res))
-            total_fetched += len(items)
-
-            if (
-                not fetch_all
-                or page_count >= max_pages
-                or (current_offset + len(items)) >= total_available
-            ):
-                break
-
-            current_offset += len(items)
 
         products_created = 0
         products_updated = 0
@@ -406,8 +420,19 @@ class PoppiesMasterDataSyncService(PoppiesMatchingMixin, PoppiesPricingGovernanc
             prod_res_all = await db.execute(select(Product))
             prod_cache: Dict[str, Product] = {p.sku: p for p in prod_res_all.scalars().all()}
 
+            fetched_skus = sorted(
+                {
+                    str(it.get("skuCode") or "").strip()
+                    for _, sp in fetched_pages
+                    for it in (sp.get("items") or [])
+                    if str(it.get("skuCode") or "").strip()
+                }
+            )
+            inv_stmt = select(StoreInventory)
+            if 0 < len(fetched_skus) <= 4000:
+                inv_stmt = inv_stmt.where(StoreInventory.sku.in_(fetched_skus))
             inv_res_all = await db.execute(
-                select(StoreInventory)
+                inv_stmt
                 .order_by(StoreInventory.store_id.asc(), StoreInventory.sku.asc())
                 .with_for_update()
             )
@@ -417,7 +442,7 @@ class PoppiesMasterDataSyncService(PoppiesMatchingMixin, PoppiesPricingGovernanc
 
             for batch_offset, snap_res in fetched_pages:
                 items = snap_res.get("items", [])
-                total_available = snap_res.get("total", 0)
+                total_available = snap_res.get("total") or snap_res.get("count") or len(items)
 
                 for item in items:
                     sku_code = str(item.get("skuCode") or "").strip()
@@ -434,8 +459,11 @@ class PoppiesMasterDataSyncService(PoppiesMatchingMixin, PoppiesPricingGovernanc
 
                     unit_name = str(item.get("unitName") or "Cái").strip() or "Cái"
                     pricing = item.get("pricing") or {}
-                    base_price = float(
-                        pricing.get("baseSalePriceVat") or pricing.get("baseNetSalePrice") or 0.0
+                    base_price = max(
+                        0.0,
+                        float(
+                            pricing.get("baseSalePriceVat") or pricing.get("baseNetSalePrice") or 0.0
+                        ),
                     )
 
                     ecommerce = item.get("ecommerce") or {}
@@ -456,7 +484,9 @@ class PoppiesMasterDataSyncService(PoppiesMatchingMixin, PoppiesPricingGovernanc
                         )
                     conv_source = str(raw_conv_source or "DEFAULT").strip().upper()[:32] or "DEFAULT"
 
-                    is_active = str(item.get("status") or "01").strip() == "01"
+                    # Poppies status contract: '01' (Kinh doanh) & '03' (Khóa Mua — bán nốt tồn) are sellable; '02' (Khóa) is inactive
+                    raw_status = str(item.get("status") or "01").strip()
+                    is_active = raw_status in ("01", "03")
                     is_fresh = bool(item.get("isFresh", False))
 
                     # Category Resolution
@@ -479,6 +509,8 @@ class PoppiesMasterDataSyncService(PoppiesMatchingMixin, PoppiesPricingGovernanc
                     product = prod_cache.get(sku_code)
 
                     metadata = {
+                        "status": raw_status,
+                        "statusLabel": item.get("statusLabel"),
                         "posCode": item.get("posCode"),
                         "codeType": item.get("codeType"),
                         "isFresh": is_fresh,

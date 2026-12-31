@@ -279,6 +279,85 @@ async def test_sync_master_data_from_poppies_reads_conversion_rate_ignores_unit_
     assert existing_prod.conversion_rate_source == "ECOM_OVERRIDE"
 
 
+@pytest.mark.asyncio
+async def test_sync_master_data_from_poppies_paginates_without_total_and_handles_01_03_02():
+    """Pagination must continue when Poppies returns 'count' (no 'total'); 01/03 stay active and 02 is inactive."""
+    db = _make_mock_db()
+    store = Store(id="st-1", code="10001", name="TD", is_active=True)
+    cat = Category(id="cat-1", code="bach_hoa_tong_hop", name="Bách Hóa Tổng Hợp", sequence=1)
+    db.execute = AsyncMock(
+        side_effect=[
+            _scalars_result([store]),
+            _scalars_result([cat]),
+            _scalars_result([]),
+            _scalars_result([]),
+        ]
+    )
+
+    service = PoppiesMasterDataSyncService()
+    service.client = MagicMock()
+    # Poppies /api/v1/ump/master-data/snapshot returns 'count' (NO 'total' key!)
+    service.client.get_snapshot = AsyncMock(
+        side_effect=[
+            # status=01 page 1 (full page = 2 items -> must fetch page 2!)
+            {
+                "count": 2,
+                "items": [
+                    {"skuCode": "SKU-01-A", "productName": "SP Active A", "status": "01", "pricing": {"baseSalePriceVat": 50000}},
+                    {"skuCode": "SKU-01-B", "productName": "SP Active B", "status": "01", "pricing": {"baseSalePriceVat": 60000}},
+                ],
+            },
+            # status=01 page 2 (short page = 1 < limit=2 -> stops status 01)
+            {
+                "count": 1,
+                "items": [
+                    {"skuCode": "SKU-01-C", "productName": "SP Active C", "status": "01", "pricing": {"baseSalePriceVat": 70000}},
+                ],
+            },
+            # status=03 page 1 (Khóa Mua -> MUST remain is_active=True!)
+            {
+                "count": 1,
+                "items": [
+                    {"skuCode": "SKU-03-A", "productName": "SP Khoa Mua", "status": "03", "statusLabel": "Khóa Mua", "pricing": {"baseSalePriceVat": 80000}},
+                ],
+            },
+            # status=02 page 1 (Khóa -> MUST be is_active=False; negative price clamped to 0!)
+            {
+                "count": 1,
+                "items": [
+                    {"skuCode": "SKU-02-A", "productName": "SP Khoa", "status": "02", "statusLabel": "Khóa", "pricing": {"baseSalePriceVat": -3000}},
+                ],
+            },
+        ]
+    )
+
+    res = await service.sync_master_data_from_poppies(
+        db,
+        branch_code="10001",
+        status_filter="ALL",
+        limit=2,
+        fetch_all=True,
+        auto_propagate=False,
+    )
+    assert res["success"] is True
+    assert res["total_fetched"] == 5
+    assert res["products_created"] == 5
+    assert service.client.get_snapshot.await_count == 4
+
+    added_by_sku = {
+        c.args[0].sku: c.args[0]
+        for c in db.add.call_args_list
+        if isinstance(c.args[0], Product)
+    }
+    assert added_by_sku["SKU-01-C"].is_active is True
+    assert added_by_sku["SKU-01-C"].metadata_json["status"] == "01"
+    assert added_by_sku["SKU-03-A"].is_active is True
+    assert added_by_sku["SKU-03-A"].metadata_json["status"] == "03"
+    assert added_by_sku["SKU-02-A"].is_active is False
+    assert added_by_sku["SKU-02-A"].metadata_json["status"] == "02"
+    assert float(added_by_sku["SKU-02-A"].base_price) == 0.0
+
+
 # ---------------------------------------------------------------------------
 # 4. sync_channel_pricing_snapshot
 # ---------------------------------------------------------------------------
