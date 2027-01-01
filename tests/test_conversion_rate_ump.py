@@ -289,6 +289,13 @@ async def test_sync_master_data_from_poppies_paginates_without_total_and_handles
         side_effect=[
             _scalars_result([store]),
             _scalars_result([cat]),
+            # 4 pages x (Product query + StoreInventory query)
+            _scalars_result([]),
+            _scalars_result([]),
+            _scalars_result([]),
+            _scalars_result([]),
+            _scalars_result([]),
+            _scalars_result([]),
             _scalars_result([]),
             _scalars_result([]),
         ]

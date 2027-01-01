@@ -4,6 +4,7 @@ Combines Master Data / CTTK pull sync with Canonical 13-Channel Pricing Governan
 """
 
 from datetime import datetime, timezone
+import gc
 import logging
 from typing import Any, Dict, List, Optional, Tuple
 from sqlalchemy import or_, select
@@ -338,10 +339,20 @@ class PoppiesMasterDataSyncService(PoppiesMatchingMixin, PoppiesPricingGovernanc
             f"limit={limit}, offset={offset}, fetch_all={fetch_all}"
         )
 
-        # 1. Fetch all requested Poppies snapshot HTTP pages BEFORE opening DB row locks
-        fetched_pages: List[Tuple[int, Dict[str, Any]]] = []
+        # 1. Stream each Poppies snapshot page one-by-one so large catalogs (01/03/02 = 30k+ SKUs)
+        #    never load all Product/StoreInventory rows into RAM simultaneously (prevents container OOM).
         total_fetched = 0
         page_count = 0
+        products_created = 0
+        products_updated = 0
+        categories_created = 0
+        inventories_updated = 0
+        channel_names_updated = 0
+        price_or_conv_changed_skus: List[str] = []
+
+        store_id_by_code: Optional[Dict[str, Any]] = None
+        cat_id_by_code: Dict[str, Any] = {}
+        cat_id_by_name: Dict[str, Any] = {}
 
         for sf in status_filters:
             current_offset = offset if len(status_filters) == 1 else 0
@@ -374,75 +385,46 @@ class PoppiesMasterDataSyncService(PoppiesMatchingMixin, PoppiesPricingGovernanc
                 if not items:
                     break
 
-                fetched_pages.append((current_offset, snap_res))
                 total_fetched += len(items)
-
-                raw_total = snap_res.get("total")
-                has_explicit_total = raw_total is not None and int(raw_total) > 0
-                reached_total = has_explicit_total and (current_offset + len(items)) >= int(raw_total)
-                reached_short_page = (not has_explicit_total) and (len(items) < limit)
-
-                if (
-                    not fetch_all
-                    or page_count >= max_pages
-                    or reached_total
-                    or reached_short_page
-                ):
-                    break
-
-                current_offset += len(items)
-            if page_count >= max_pages:
-                break
-
-        products_created = 0
-        products_updated = 0
-        categories_created = 0
-        inventories_updated = 0
-        channel_names_updated = 0
-        pending_channel_names: Dict[Tuple[str, str], Tuple[Optional[str], Optional[str], str]] = {}
-        price_or_conv_changed_skus: List[str] = []
-
-        if fetched_pages:
-            # 2. Load physical stores & reference caches and lock StoreInventory rows in deterministic order
-            stores_stmt = select(Store).order_by(Store.code)
-            stores_res = await db.execute(stores_stmt)
-            all_stores = stores_res.scalars().all()
-            store_map_by_code: Dict[str, Store] = {s.code: s for s in all_stores}
-
-            cat_stmt = select(Category)
-            cat_res = await db.execute(cat_stmt)
-            existing_categories = cat_res.scalars().all()
-            cat_cache: Dict[str, Category] = {c.code: c for c in existing_categories}
-            cat_name_cache: Dict[str, Category] = {
-                c.name.strip().lower(): c for c in existing_categories
-            }
-
-            prod_res_all = await db.execute(select(Product))
-            prod_cache: Dict[str, Product] = {p.sku: p for p in prod_res_all.scalars().all()}
-
-            fetched_skus = sorted(
-                {
-                    str(it.get("skuCode") or "").strip()
-                    for _, sp in fetched_pages
-                    for it in (sp.get("items") or [])
-                    if str(it.get("skuCode") or "").strip()
-                }
-            )
-            inv_stmt = select(StoreInventory)
-            if 0 < len(fetched_skus) <= 4000:
-                inv_stmt = inv_stmt.where(StoreInventory.sku.in_(fetched_skus))
-            inv_res_all = await db.execute(
-                inv_stmt
-                .order_by(StoreInventory.store_id.asc(), StoreInventory.sku.asc())
-                .with_for_update()
-            )
-            inv_cache: Dict[Tuple[str, str], StoreInventory] = {
-                (str(i.store_id), str(i.product_id)): i for i in inv_res_all.scalars().all()
-            }
-
-            for batch_offset, snap_res in fetched_pages:
-                items = snap_res.get("items", [])
+                batch_offset = current_offset
                 total_available = snap_res.get("total") or snap_res.get("count") or len(items)
+
+                # Load tiny reference caches once (as plain IDs so per-page commits never expire them)
+                if store_id_by_code is None:
+                    stores_res = await db.execute(select(Store).order_by(Store.code))
+                    store_id_by_code = {s.code: s.id for s in stores_res.scalars().all()}
+
+                    cat_res = await db.execute(select(Category))
+                    existing_categories = cat_res.scalars().all()
+                    cat_id_by_code = {c.code: c.id for c in existing_categories}
+                    cat_id_by_name = {c.name.strip().lower(): c.id for c in existing_categories}
+
+                page_skus = sorted(
+                    {
+                        str(it.get("skuCode") or "").strip()
+                        for it in items
+                        if str(it.get("skuCode") or "").strip()
+                    }
+                )
+
+                prod_stmt = select(Product)
+                if page_skus:
+                    prod_stmt = prod_stmt.where(Product.sku.in_(page_skus))
+                prod_res_page = await db.execute(prod_stmt)
+                prod_cache: Dict[str, Product] = {p.sku: p for p in prod_res_page.scalars().all()}
+
+                inv_stmt = select(StoreInventory)
+                if page_skus:
+                    inv_stmt = inv_stmt.where(StoreInventory.sku.in_(page_skus))
+                inv_res_page = await db.execute(
+                    inv_stmt
+                    .order_by(StoreInventory.store_id.asc(), StoreInventory.sku.asc())
+                    .with_for_update()
+                )
+                inv_cache: Dict[Tuple[str, str], StoreInventory] = {
+                    (str(i.store_id), str(i.product_id)): i for i in inv_res_page.scalars().all()
+                }
+                pending_channel_names: Dict[Tuple[str, str], Tuple[Optional[str], Optional[str], str]] = {}
 
                 for item in items:
                     sku_code = str(item.get("skuCode") or "").strip()
@@ -492,18 +474,19 @@ class PoppiesMasterDataSyncService(PoppiesMatchingMixin, PoppiesPricingGovernanc
                     # Category Resolution
                     cat_name = str(item.get("categoryName") or "Bách Hóa Tổng Hợp").strip()
                     cat_code = slugify_category_code(cat_name)
-                    category = cat_cache.get(cat_code) or cat_name_cache.get(cat_name.lower())
+                    category_id = cat_id_by_code.get(cat_code) or cat_id_by_name.get(cat_name.lower())
 
-                    if not category:
+                    if category_id is None:
                         category = Category(
                             code=cat_code,
                             name=cat_name,
-                            sequence=len(cat_cache) + 1,
+                            sequence=len(cat_id_by_code) + 1,
                         )
                         db.add(category)
                         await db.flush()
-                        cat_cache[cat_code] = category
-                        cat_name_cache[cat_name.lower()] = category
+                        category_id = category.id
+                        cat_id_by_code[cat_code] = category_id
+                        cat_id_by_name[cat_name.lower()] = category_id
                         categories_created += 1
 
                     product = prod_cache.get(sku_code)
@@ -535,7 +518,7 @@ class PoppiesMasterDataSyncService(PoppiesMatchingMixin, PoppiesPricingGovernanc
                             conversion_rate=normalize_conversion_rate(raw_conv_rate),
                             conversion_rate_source=conv_source,
                             image_url=image_url,
-                            category_id=category.id,
+                            category_id=category_id,
                             is_active=is_active,
                             metadata_json=metadata,
                         )
@@ -565,7 +548,7 @@ class PoppiesMasterDataSyncService(PoppiesMatchingMixin, PoppiesPricingGovernanc
                             price_or_conv_changed_skus.append(sku_code)
                         if image_url:
                             product.image_url = image_url
-                        product.category_id = category.id
+                        product.category_id = category_id
                         product.is_active = is_active
                         existing_meta = (
                             dict(product.metadata_json)
@@ -587,10 +570,10 @@ class PoppiesMasterDataSyncService(PoppiesMatchingMixin, PoppiesPricingGovernanc
                     tthh_info = item.get("tthh") or {}
                     khoa_rieng_dict = tthh_info.get("khoaRieng") or {}
 
-                    for sc, store_obj in store_map_by_code.items():
+                    for sc, store_id_val in store_id_by_code.items():
                         is_branch_locked = bool(khoa_rieng_dict.get(sc, False))
 
-                        inv_key = (str(store_obj.id), str(product.id))
+                        inv_key = (str(store_id_val), str(product.id))
                         store_inv = inv_cache.get(inv_key)
 
                         if not store_inv:
@@ -599,7 +582,7 @@ class PoppiesMasterDataSyncService(PoppiesMatchingMixin, PoppiesPricingGovernanc
                                 4,
                             )
                             store_inv = StoreInventory(
-                                store_id=store_obj.id,
+                                store_id=store_id_val,
                                 product_id=product.id,
                                 sku=product.sku,
                                 total_stock=0.0,
@@ -619,20 +602,48 @@ class PoppiesMasterDataSyncService(PoppiesMatchingMixin, PoppiesPricingGovernanc
                                 store_inv.last_synced_at = datetime.now(timezone.utc)
                                 inventories_updated += 1
 
-                await db.flush()
+                if pending_channel_names:
+                    page_ch_updated, _ = await self._apply_channel_name_updates_to_mappings(
+                        db=db,
+                        prod_by_sku=prod_cache,
+                        updates=pending_channel_names,
+                    )
+                    channel_names_updated += page_ch_updated
+
+                await db.commit()
                 logger.info(
-                    f"Prepared Poppies batch: offset={batch_offset}, items={len(items)}, "
+                    f"Committed Poppies batch: status={sf}, offset={batch_offset}, items={len(items)}, "
                     f"total_fetched={total_fetched}/{total_available}"
                 )
 
-            if pending_channel_names:
-                channel_names_updated, _ = await self._apply_channel_name_updates_to_mappings(
-                    db=db,
-                    prod_by_sku=prod_cache,
-                    updates=pending_channel_names,
-                )
+                raw_total = snap_res.get("total")
+                has_explicit_total = raw_total is not None and int(raw_total) > 0
+                reached_total = has_explicit_total and (current_offset + len(items)) >= int(raw_total)
+                reached_short_page = (not has_explicit_total) and (len(items) < limit)
+                next_offset = current_offset + len(items)
 
-            await db.commit()
+                # Free page ORM objects before pulling the next page
+                prod_cache.clear()
+                inv_cache.clear()
+                pending_channel_names.clear()
+                if fetch_all:
+                    try:
+                        db.expunge_all()
+                    except Exception:
+                        pass
+                    gc.collect()
+
+                if (
+                    not fetch_all
+                    or page_count >= max_pages
+                    or reached_total
+                    or reached_short_page
+                ):
+                    break
+
+                current_offset = next_offset
+            if page_count >= max_pages:
+                break
 
         unique_price_conv_changed = list(dict.fromkeys(price_or_conv_changed_skus))
         propagated_channels: List[str] = []
